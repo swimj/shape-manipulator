@@ -84,7 +84,7 @@ def valid_request(frame: dict, *, history_end: int = 0) -> bool:
 def valid_attach(frame: dict) -> bool:
     keys = {"type", "protocol", "existing", "resume", "stream", "after"}
     if "if_detached" in frame:
-        if frame["if_detached"] is not True or frame.get("existing") is not True:
+        if frame["if_detached"] is not True or (frame.get("existing") is not True and not frame.get("stream")):
             return False
         keys.add("if_detached")
     if (frame.keys() != keys or frame["type"] != "attach"
@@ -97,7 +97,7 @@ def valid_attach(frame: dict) -> bool:
         return False
     if frame["existing"]:
         return resume is None
-    if stream is not None:  # Guarded upgrade resume, always at the start of a new stream.
+    if stream is not None:  # Guarded resume, always at the start of a new stream.
         return is_uuid(resume) and frame["after"] == 0
     return resume is None or is_uuid(resume)
 
@@ -122,12 +122,25 @@ def _record(path: Path) -> dict:
             end = decode(f.read(4096))
     except FileNotFoundError:
         return {}
-    return {k: end[k] for k in ("stream", "session", "text", "reason") if isinstance(end.get(k), str)}
+    record = {k: end[k] for k in ("stream", "session", "text", "reason") if isinstance(end.get(k), str)}
+    if isinstance(end.get("deliberate_stop"), bool):
+        record["deliberate_stop"] = end["deliberate_stop"]
+    elif "deliberate_stop" not in end and record.get("reason") == "upgrade":
+        # An installed update may be picking up the previous host's clean reload.
+        # No other legacy end record distinguishes Stop without parsing prose.
+        record["deliberate_stop"] = False
+    return record
 
 
 def absent(home: Path, stream: str | None) -> dict:
     last = last_end(home) if stream else {}
     return {"type": "absent", "running": False, **(last if stream == last.get("stream") else {})}
+
+
+def can_resume(home: Path, stream: str, session: str) -> bool:
+    last = last_conversation(home)
+    return (last.get("deliberate_stop") is False and last.get("stream") == stream
+            and last.get("session") == session and is_uuid(stream) and is_uuid(session))
 
 
 def handover(end: dict, stream: str, session: str) -> bool:
@@ -323,7 +336,7 @@ def run(args) -> int:
     try:
         if args.status:
             reply = query(home, "status")
-            if reply is None:
+            if reply is None or (reply.get("type") == "status" and not reply["running"]):
                 reply = {"type": "status", "running": False, **last_conversation(home)}
             if reply.get("type") != "status":
                 raise ConnectionError
@@ -336,7 +349,8 @@ def run(args) -> int:
             start = args.attach
             if start and args.stream:
                 private_home(home)
-                start = handover(last_end(home), args.stream, hello["resume"])
+                start = (can_resume(home, args.stream, hello["resume"]) if args.if_detached
+                         else handover(last_end(home), args.stream, hello["resume"]))
             if not connect(home, sock, start):
                 print(json.dumps(absent(home, args.stream)))
             elif stream := handshake(sock, hello):

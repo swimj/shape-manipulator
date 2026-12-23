@@ -53,6 +53,7 @@ class Session:
         self.closed = asyncio.Event()
         self.end = {}
         self.reason = ""
+        self.deliberate_stop = False
         self.conversation_id = None
         self.chat: chief_host.Conversation | None = None
         self.history: History | None = None
@@ -62,9 +63,10 @@ class Session:
         self.timer: asyncio.TimerHandle | None = None
         self.timeout = 0
 
-    def stop(self, reason: str):
+    def stop(self, reason: str, *, deliberate: bool = False):
         if not self.stopped.is_set():
             self.reason = reason
+            self.deliberate_stop = deliberate
             self.stopped.set()
             self.recheck.set()
             if self.chat and reason != "upgrade":
@@ -124,19 +126,20 @@ class Session:
                 self.upgrade()  # A message, approval or Stop may have won during the check.
 
     def record_end(self, code: int):
-        self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason}
+        self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason,
+                    "deliberate_stop": self.deliberate_stop}
         if self.reason == "upgrade":
             if code:
-                self.end["text"] = "Chief host failed to shut down for reload. Open Chief again to resume."
+                self.end["text"] = "Chief host failed to shut down for reload."
             else:
-                self.end.update(reason="upgrade", text="Chief host stopped for reload. Open Chief again to resume.")
+                self.end.update(reason="upgrade", text="Chief host stopped for reload.")
         try:
             launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
             with suppress(OSError):
                 (self.home / wire.CURRENT).unlink(missing_ok=True)
         except OSError:
             if self.end.pop("reason", None):
-                self.end["text"] = "Could not record the chief host handover. Open Chief again to resume."
+                self.end["text"] = "Could not record the chief host handover."
 
     def matches(self, hello: dict) -> bool:
         stream = hello["stream"]
@@ -145,6 +148,8 @@ class Session:
             # crash since the relay's check must invalidate the handover.
             if hello["existing"]:
                 return False
+            if hello.get("if_detached"):
+                return wire.can_resume(self.home, stream, hello["resume"])
             return stream is None or wire.handover(wire.last_end(self.home), stream, hello["resume"])
         return (stream is None or stream == self.continued_from
                 or (hello["existing"] and stream == self.stream))
@@ -361,13 +366,16 @@ class Session:
                     writer.write(wire.encode(attach or {"outcome": "stream_changed"}))
                     return
                 grant = hello["grant"]
-                automatic = hello["open"]["mode"] == "reconnect"
+                automatic = hello["open"]["mode"] in ("reconnect", "auto_resume")
                 hello = attach
             if not wire.valid_attach(hello):
                 return
             if self.stopped.is_set():
                 await self.closed.wait()
             stream = hello["stream"]
+            if hello.get("if_detached") and self.writer and not self.stopped.is_set():
+                writer.write(wire.encode({"type": "absent", "running": True, "reason": "attached"}))
+                return
             if self.stopped.is_set() or not self.matches(hello):
                 writer.write(wire.encode(wire.absent(self.home, stream)))
                 return
@@ -377,19 +385,16 @@ class Session:
                 writer.write(wire.encode({"type": "error", "text": "Invalid chief host session cursor."}))
                 return
             if not self.started.is_set():
+                # Only an upgrade confirms continuity of the old display cursor.
+                if stream and wire.handover(wire.last_end(self.home), stream, hello["resume"]):
+                    self.continued_from = stream
                 (self.home / wire.LAST_END).unlink(missing_ok=True)
-                self.continued_from = stream
                 self.conversation_id = hello["resume"]
                 self.started.set()
             elif hello["resume"] and hello["resume"] != self.conversation_id:
                 writer.write(wire.encode({"type": "error", "text": "The chief host is running another conversation."}))
                 return
             if old := self.writer:
-                # A status check on a different SSH connection cannot reserve the
-                # stream. Check ownership here, without yielding before assignment.
-                if hello.get("if_detached"):
-                    writer.write(wire.encode({"type": "absent", "running": True, "reason": "attached"}))
-                    return
                 with suppress(OSError):
                     old.write(wire.encode({"type": "taken_over", "owner": "device" if grant else "mac",
                                            "text": "Another client took over this chief host session."}))
@@ -413,7 +418,7 @@ class Session:
                     return
                 self.devices.activity()
                 if request["type"] == "stop":
-                    self.stop("Chief host stopped.")
+                    self.stop("Chief host stopped.", deliberate=True)
                     await self.closed.wait()
                     return
                 if not self.client:
@@ -460,10 +465,9 @@ class Session:
                 launch, cfg = await asyncio.to_thread(chief_host.prepare, args, builder, stack)
                 self.launch = launch
                 self.conversation_id = launch.session.id
-                # Discovery after a hard exit needs only these UUIDs. This is
-                # never an end record or permission to relaunch automatically.
+                # A crash permits a guarded resume but never confirms display continuity.
                 launchd._replace_file(self.home / wire.CURRENT, wire.encode(
-                    {"stream": self.stream, "session": self.conversation_id}))
+                    {"stream": self.stream, "session": self.conversation_id, "deliberate_stop": False}))
                 self.timeout = cfg.policy["chief_idle_seconds"]
                 self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)
                 if args.resume:
