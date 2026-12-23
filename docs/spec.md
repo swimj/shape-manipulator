@@ -10,7 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in Terminal, in the Mac app's hosted chat shared with the phone, in review beside a proposal in Work and in a Codex sync. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app can use the service for reads, live updates, packet decisions, hand-in reviews and settings saves. Mac Chief chat stays on SSH.
+- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app uses the connection selected in Preferences for Chief chat, reads, live updates, packet decisions, hand-in reviews and settings saves.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -63,7 +63,7 @@ flowchart TB
   Apple -->|visible notification| Phone
   Serve -->|loopback| Client
   App["Mac app · laptop"] -->|SSH| Decide
-  App -->|optional reads, updates and confirmed changes| Serve
+  App -->|optional chat, reads, updates and confirmed changes| Serve
   App -->|SSH| Config
   App -->|SSH| Relay["chief-host relay"]
   Relay -->|private socket| Chief
@@ -342,7 +342,8 @@ on temporary failures. Never send private parser or subprocess diagnostics.
 `GET /v1/projects` returns the latest observed `cursor` and ordered
 `projects` array. Optional native fields `mini_id`, `device_id`, `can_write`,
 `can_chat` and `receipt_only: true` identify the pairing, its current grants
-and support for receipt lookups. Each project entry has `project` (the instance directory name),
+and support for receipt lookups. Native `mac_chat: true` advertises Mac path
+display and compact receipt-only chat recovery. Each project entry has `project` (the instance directory name),
 `status` and `through_seq`. An optional opaque `history_id` follows the project
 in baselines and changes. The observer preserves it across restarts, config
 edits and temporary unavailability. Assign a new one for a new discovery,
@@ -534,6 +535,11 @@ except for file batches. Reject duplicate and unknown keys. Control requests
 have a 1 KiB limit. Use canonical lowercase UUIDs for sessions, streams,
 leases and permission IDs. None of the chat protocol travels on `/v1/updates`.
 
+The Mac sends `X-Sm-Mini` with the verified mini ID on every chat request.
+Reject a different ID with 409 `different_mini`. This selects the Mac's
+display and receipt format only on the native bearer route. The ID grants
+no access. Browser requests always use the phone format.
+
 **Find and open a conversation**
 
 `GET /chat` returns `running` and the current `session` and `stream` UUIDs,
@@ -570,7 +576,9 @@ The host assigns the writer and a fresh `lease` in one event-loop turn.
 A foreground open or user input protects control for 60 seconds. The active device
 can send `POST /chat/renew` during interaction such as typing. Avoid timer
 renewals while inactive. Messages, approval answers, turn controls and
-history requests count as activity. Automatic reconnects rotate the lease
+user-initiated history requests count as activity. The Mac sends
+`passive:true` on automatic history reads, including catch-up and continuation
+through empty pages. Automatic reconnects rotate the lease
 without extending the deadline. SSH keepalives, status, replay and Chief
 output leave it unchanged. Expiry alone leaves the reader
 connected. The next foreground open can take over immediately. A deliberate SSH attachment always takes
@@ -605,8 +613,10 @@ Each SSE event name equals the JSON data's `type`. Keep complete frames only.
   cursor rules to avoid duplicating that prefix.
 * Forward only public host fields. Exclude account details, role tokens,
   upload paths, raw tool input and results, thinking and private diagnostics.
-  Apply credential and local path filtering to display strings, including
-  permission summaries and history. Keep possible sensitive values together
+  Always redact credentials in display strings, including permission
+  summaries and history. Preserve local paths as in SSH for a paired Mac
+  with chat access. On the phone and other requests without the Mac header,
+  replace local paths with `[local path]`. Keep possible sensitive values together
   across SDK deltas. Use socket backpressure and a three-second HTTP send
   deadline. Slow devices can reconnect from their cursor.
 
@@ -650,9 +660,20 @@ even when the stream has ended. Reject conflicts and keep expired IDs reserved.
 The host reserves the hashed key in the live stream before acting and
 retains the outcome through disconnects and HTTP service restarts. Record
 only the outcome code alongside the binding in the private registry. When
-the reply is lost, repeat the same request with the same device and ID.
-For the browser route, `X-Sm-Replay: 1` limits that retry to receipt
-recovery. If the ID has no binding, reserve it under the same project
+the reply is lost, look up the receipt with the same device, path, stream,
+request ID and `X-Sm-Replay: 1`. Allow this header only for a message,
+permission, interrupt or stop. The phone repeats the original body.
+
+On the Mac, save a compact JSON lookup before sending. Omit the lease.
+For permission retain `id` and `allow`. For messages replace `text` with
+`text_sha256` over its UTF-8 bytes. For uploads also keep the ordered `files`
+metadata and include `sha256` over the concatenated file bytes. Use lowercase
+hex for both. Compute these same fields independently on the service from
+the original command for the binding. An ordinary command requires a lease,
+so a compact lookup can never run as a command. Full-body receipt lookups
+also work on the native route.
+
+If the ID has no binding, reserve it under the same project
 send lock and return `409 request_not_received` for it, even on a late
 arrival of the original. Never dispatch a new action from a retry.
 For an existing binding with no recorded result, query only the original
@@ -2870,9 +2891,10 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 Development and release builds copy the committed `macos/Tangram.icns` into `Contents/Resources/` and fail if the file is missing or empty. The icon contains PNGs for 16, 32, 128, 256 and 512 points at both 1x and 2x. Only `macos/make_icon.py` renders the artwork from `macos/Tangram.swift`.
 
 **Connection.** Preferences (⌘,) selects SSH by default. The selected connection
-handles reads, packet actions, hand-in reviews and settings batches including
-resets and an optional restart. Chief chat always uses SSH. Switching modes preserves the sign-in, project,
-navigation, saved views, Inbox history, cleared IDs and banner coverage.
+handles Chief chat, reads, packet actions, hand-in reviews and settings batches
+including resets and an optional restart. Switching modes preserves the sign-in,
+project, navigation, saved views, Inbox history, cleared IDs and banner coverage.
+Keep the same chat model, transcript, reading position, draft and attachments.
 Sign Out removes the local credential and explicitly selects SSH.
 
 Compare the service's `mini_id` with the read-only `sm client mini-id` over
@@ -2884,8 +2906,8 @@ again. An existing sign-in without verification gets the check on opening,
 including when the original pairing omitted the ID. A mismatch stops service
 use for that host. Remember it until a successful check. Use a different SSH
 host for another mini. If the check can't finish, an existing pairing keeps
-its reads. Offer Retry check and withhold service changes. Once verified,
-SSH outages don't block service changes. Check the mini ID on live baselines.
+its reads. Offer Retry check and withhold service changes and chat. Once
+verified, SSH outages don't block either. Check the mini ID on live baselines.
 
 Accept a bare Tailscale hostname or its HTTPS origin on port 443.
 For the [dedicated Service](../README.md#private-https-from-another-device),
@@ -2908,7 +2930,12 @@ In service mode read both grants from the live baseline and opt in to
 Preferences. With no write permission keep reads and explain disabled
 controls with the exact `sm client grant-write DEVICE_ID` command and the
 warning that Go can start agents on the mini. Require receipt-only support
-for writes. Ask Justin to update sm on an older mini.
+for writes. Require `mac_chat` and receipt-only support for service chat.
+Ask Justin to update sm on an older mini. Without chat permission, display
+`sm client grant-chat DEVICE_ID` with this Mac's ID and explain that this Mac
+can ask Chief to run commands in every project. Keep write access independent.
+On chat permission loss, close chat without stopping Chief, answering pending
+permissions or clearing the draft. Apply grant changes without relaunching.
 
 For each [confirmed change](#confirmed-changes), atomically save the target
 and serialized body before sending. Keep separate 0600 files in a private
@@ -3290,29 +3317,39 @@ The pane stays open through Back to Work, opening another packet and refreshing
 the selected packet by ID after a decision. Only another Discuss adds a packet
 to the draft. Close the pane to use the full width for Work. The pane choice
 stays in memory per project. Switching between the pane and Chief (⌘1) keeps
-one relay, transcript, draft and set of controls. In a short stacked pane a
+one connection, transcript, draft and set of controls. In a short stacked pane a
 pending approval temporarily takes the composer's space to show the command.
 
 [See a review beside the brief](proposal-review.png) or
 [below the brief in a narrow window](proposal-review-narrow.png).
 
 A restored Chief view shows any saved transcript at once. While Chief is visible,
-restoration (including Back and Esc), activation, wake, network changes and
-transport retries can reattach to an existing host. The app checks `chief-host --status` first. It waits for a
-running host to detach and uses `--reattach --if-detached` when supported.
-These paths never launch or resume Claude. Stop, a takeover and an incompatible
-protocol suppress automatic attachment. A lost connection backs off from one to
-15 seconds. The app uses a dedicated SSH process with the same host validation,
-quoting and pinned installation as snapshots.
+restoration (including Back and Esc), activation, wake, network or connection
+changes and transport retries can reattach to a running host. They never take
+control from another device, even when idle, or launch or resume Claude. Stop,
+takeover and an incompatible protocol suppress automatic attachment. A lost
+connection backs off from one to 15 seconds.
 
-Only explicitly choosing Chief, including ⌘1 or Discuss with Chief, can resume a stopped host. The app
-tries `--reattach` first. On absence it checks `--status` and tries a newly running
-host once. Otherwise it uses `--attach --resume` with the saved conversation UUID,
-falling back to the chief host's last `session` in `chief-end.json` if the saved
-value is missing or invalid. Reopening after Stop requests that same UUID directly.
-The app ignores modification times and terminal transcripts. With no conversation
-it offers **Start a new conversation**. Only that action uses `--attach` without
-a resume ID. The chief host supplies the new UUID.
+Only explicitly choosing Chief, including ⌘1 or Discuss with Chief, can resume
+a stopped host or take control from another device. With no hosted conversation
+offer **Start a new conversation**. Ignore transcript modification times and
+Terminal sessions. Use the selected transport exclusively.
+
+* With the [client service](#chief-chat-over-https), discover with `GET /chat`.
+  For a running stream use `takeover` on deliberate open and `reconnect` for
+  automatic attachment. Stop on displacement. For a deliberate resume use
+  the last hosted pair of UUIDs returned by discovery, even when only a
+  session ID was saved locally. Only a fresh start uses `start`. Use a
+  dedicated SSE response for chat. Renew only on real interaction, such
+  as typing or scrolling.
+* With SSH, use a dedicated process with the same host validation, quoting
+  and pinned install as snapshots. Automatic paths check `chief-host --status`
+  and wait for a detached host, using `--reattach --if-detached` when supported.
+  On deliberate open try `--reattach` first. On absence check `--status` and
+  try a newly running host once. Otherwise use `--attach --resume` with the
+  saved conversation UUID, falling back to the last hosted session if the
+  saved value is missing or invalid. After Stop request that same UUID
+  directly. Only a fresh start uses `--attach` without a resume ID.
 
 If replay leaves a resumed chat empty, the app asks for the last six
 user or assistant messages and their tool calls. Scrolling to the top loads
@@ -3331,7 +3368,8 @@ Stop shuts down the chief host. During a turn, the app asks for confirmation fir
 The More menu offers **Start a new conversation** while stopped or connected.
 Confirmation warns that an active turn will end and pending permissions will be
 denied. For a live session the app sends `stop` and waits for `ended` before
-opening a fresh conversation. Loss of the relay or takeover cancels that launch.
+opening a fresh conversation. For HTTPS also require a positive Stop receipt.
+Loss of the stream or takeover cancels that launch.
 During reconnects, the transcript stays scrollable with the same quiet update time. The composer
 stays editable and explains that sending is unavailable.
 
@@ -3350,22 +3388,32 @@ paste files or a screenshot. Each removable chip shows the name, size and an
 image thumbnail when available. The app keeps a private in-memory copy of each
 selection with the draft. It checks a maximum of 10 files, 10 MiB each and
 20 MiB combined before uploading. The app sends the copies only on submission.
-Until the chief host echoes the message, the composer keeps the text and files
-together. On rejection or a reconnect with no echo, Justin can retry manually.
+Keep the submitted text and files until the SSH echo or the service's positive
+delivery receipt. Allow 90 seconds for an upload request to cover the service's
+60-second upload window and host acknowledgement.
 
-Hiding Chief, switching projects, closing the window and sleep close the relay.
+For service chat, save one [compact lookup](#chief-chat-over-https) per project
+in a 0600 file under `PendingChanges/Chief` with the same pairing scope and
+private directory rules as changes. Fail closed if it cannot be saved. Check
+only the receipt on reply loss or reopening with a pending record. Report a
+missed request separately from uncertain delivery. Keep the draft on either.
+Block new commands until delivery is known or Justin reviews an unknown outcome.
+Delete the recovery record on confirmation, refusal or that review.
+
+Hiding Chief, switching projects, closing the window and sleep close the stream.
 Hidden chats make no requests. Reattachment to a known stream requests only
 events after the committed sequence. Duplicates are ignored. A rejected cursor
 can retry from zero. Replacements are staged until `caught_up`, including any
 numbered events after a reset. A resumed empty stream can wait for its first
 history page before replacing the displayed conversation. The app enables input
 only after replay and subscription confirmation. It never queues or retries
-messages, uploads or permission decisions. If a relay closes before a user echo,
+messages, uploads or permission decisions. If an SSH relay closes before a user echo,
 the app warns about uncertain delivery and restores the text to an empty composer.
 
 A clean idle reload, including a settings change, ends the host with
 `reason="upgrade"`. Only an explicit open with a matching stream and conversation
-can request `--attach --resume <session> --stream <old-stream>`. If the app saw
+can request a handover using service `resume` or SSH
+`--attach --resume <session> --stream <old-stream>`. If the app saw
 the old stream's end after catch-up and the new host confirms `continued_from`
 and the same conversation, the app retains the displayed prefix and history
 cursor and starts numbering the new stream from zero. A reset replaces only this
@@ -4022,7 +4070,7 @@ receives `taken_over` and disconnects. The socket's `attach` and `attached`
 frames both require `protocol=3`. The relay and app reject an unversioned or
 incompatible attachment before processing replay.
 
-For a message with files, the app writes an `upload` JSON line to the same SSH
+For a message with files over SSH, the app writes an `upload` JSON line to the same SSH
 process with the text and a `files` array of names and byte lengths. Exactly
 those bytes follow in order. The relay consumes the binary data itself and
 checks the limits before buffering. A partial transfer creates no files.

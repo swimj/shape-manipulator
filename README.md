@@ -25,7 +25,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions, hand-in reviews and [Lock Screen notifications](#iphone-notifications). The Mac app can use the service for reads, live updates, packet decisions, hand-in reviews and settings saves. Mac Chief chat uses SSH.
+The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions, hand-in reviews and [Lock Screen notifications](#iphone-notifications). The Mac app uses the connection selected in Preferences for Chief chat, reads, live updates, packet decisions, hand-in reviews and settings saves.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -1023,12 +1023,13 @@ uses that same host and conversation as the Mac app. Checking
 Only one device controls each project's chat. After 60 seconds without
 input, opening the running chat on another device can take over without a
 prompt. You can also take over immediately. The previous device sees the
-takeover and can take it back. The Mac app still takes over on a deliberate
-SSH connection. Disconnecting leaves Chief working and any approval pending.
+takeover and can take it back. On the Mac, choosing Chief (⌘1) or Discuss
+takes control immediately over either connection. An automatic reconnect
+leaves the phone in control even after the minute expires. Disconnecting leaves Chief working and any approval pending.
 
 A client saves the stream and last displayed sequence to recover missed
-output. After a lost send or approval reply, repeat the same request ID and
-contents. If the service returns `delivery_unknown`, check the conversation
+output. After a lost send, approval, interrupt or stop reply, the apps look
+up the original receipt. If the service returns `delivery_unknown`, check the conversation
 before deciding whether to try again. A device can send up to 10 files in
 one message, 10 MiB each and 20 MiB total.
 
@@ -1052,7 +1053,7 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
-For live updates and changes over HTTPS, set up the [private client service](#private-client-service) and
+For chat, live updates and changes over HTTPS, set up the [private client service](#private-client-service) and
 its [Tailscale Service](#private-https-from-another-device) on the **same mini**.
 Keep the SSH host in Preferences. The Mac compares the service’s ID with
 `sm client mini-id` over SSH before sending the code or linking saved data.
@@ -1065,18 +1066,21 @@ Use a different host or alias for a different mini.
    code within five minutes and choose **Sign In**.
 3. Check **Using client service** and the project menu. A read-only pairing
    covers all projects, hand-in details and model choices. Preferences shows
-   both write and chat permissions. **Chief chat on the Mac always uses SSH**,
-   even with chat permission.
+   both write and chat permissions. Match the device ID with `sm client devices`
+   on the mini before granting either permission.
 4. To enable packet decisions, hand-in reviews and settings saves, including
-   resets and the optional server restart, match the device ID in Preferences
-   with `sm client devices` on the mini. Run the displayed
-   `sm client grant-write DEVICE_ID` there. **Go can start agents on the mini.**
-   Granting or removing access takes effect while the app is running.
+   resets and the optional server restart, run `sm client grant-write DEVICE_ID`
+   there. **Go can start agents on the mini.**
+5. For Chief and Discuss with Chief in Work, run the displayed
+   `sm client grant-chat DEVICE_ID` on the mini. **Chat lets this Mac ask
+   Chief to run commands in every project**, even with write access off.
+   Grant changes take effect while the app runs. Removing chat permission
+   disconnects this Mac and keeps Chief running and the draft intact.
 
 An existing sign-in gets the same check after updating. If SSH is unavailable
 for that check, you can still read. Choose **Retry check** in Preferences once
 SSH works. A mismatch stops the service for that host. Once verified, the
-same host and address can use the service during SSH outages. If the mini
+same host and address can use the service for normal operation without SSH. If the mini
 lacks support, update sm on the mini and restart the client service.
 
 If sign-in fails, Preferences shows what to check. For a saved view, hover
@@ -1092,8 +1096,9 @@ If a proxy may apply to the Service URL, the app suggests trying a
 [`*.ts.net` proxy exception](#private-https-from-another-device). The hint
 alone doesn't establish the cause. The app leaves those settings alone.
 
-Use **Connection** and **Apply** to switch reads and changes between the client service and
-SSH without losing the sign-in, selection, saved views or Inbox history.
+Use **Connection** and **Apply** to switch Chief chat, reads and changes between
+the client service and SSH. The sign-in, selection, saved views and Inbox history
+stay in place, along with the chat transcript, reading position, draft and files.
 The app never switches automatically. **Sign Out** deletes the Keychain
 item and selects SSH. To invalidate a device on the mini, find its ID with
 `sm client devices` and run `sm client revoke DEVICE_ID`. The app pauses
@@ -1278,9 +1283,10 @@ the host is free and retries dropped connections. You can read and draft offline
 Send is disabled until the chat is live. If delivery is uncertain, check the transcript before
 sending again. The app never resends a message on its own.
 
-To resume a stopped host, choose **Chief** or press **⌘1**. The app uses the
-saved conversation ID, falling back to the host's last conversation when needed.
-With neither, choose **Start a new conversation** to begin. A fresh start removes
+To resume a stopped host, choose **Chief** or press **⌘1**. The service
+resumes the last hosted conversation on the mini. SSH can also use a
+conversation ID saved on the Mac. Terminal Chief is separate. With no hosted
+conversation, choose **Start a new conversation** to begin. A fresh start removes
 the previous local transcript. A deliberate second attachment takes over and
 disconnects the first.
 
@@ -1302,7 +1308,15 @@ with Read. The mini keeps the uploaded copies for 30 days.
 
 You can select and copy text in Markdown messages. Expand a tool summary to see
 each call. For a pending approval, read the reason and check the command before
-choosing **Allow** or **Deny**.
+choosing **Allow** or **Deny**. Both Mac connections show the mini’s local
+paths in messages and prompts. The phone replaces them with `[local path]`.
+Credentials stay redacted on both devices.
+
+With the client service selected, the Mac saves a private receipt lookup before
+sending a message, upload, permission answer, interrupt or stop. It contains
+no message text or file contents. Only confirmed delivery clears the submitted
+draft and files. If the outcome stays uncertain, check the conversation before
+choosing **I’ve checked** and deciding whether to send again.
 
 The chief host stops when idle if its launch changes. This includes a
 new sm release, updated instructions, adding a managed service, a new attachment

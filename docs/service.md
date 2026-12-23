@@ -61,14 +61,16 @@ blocking = true
 
 ## 2. Enable the job
 
-In the Mac app, the connection selected in Preferences handles project reads,
+In the Mac app, the connection selected in Preferences handles Chief chat, project reads,
 packet decisions, hand-in reviews and settings saves, including runbook edits,
 resets and the optional restart of the project's `sm serve` process. To use
 the [private client service](../README.md#private-client-service), verify the
-same mini over SSH and grant the Mac write access on the mini. A failed service
-request stays on that connection. The Mac reports the save and restart results
-separately. Chief chat still uses SSH. Deploying or restarting the app described
-by the runbook is a separate operation.
+same mini over SSH. Grant the Mac write access on the mini for settings
+changes. Independently, `sm client grant-chat DEVICE_ID` lets this Mac ask
+Chief to run commands in every project. Once verified, the Mac can use the
+service without SSH. A failed request stays on that connection. The Mac reports
+the save and restart results separately. Deploying or restarting the app
+described by the runbook is a separate operation.
 
 Check the [project checkout and base branch](onboarding.md). After the
 runbook merges, tell the chief to set `service.runbook` and approve the edit.

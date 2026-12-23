@@ -34,6 +34,8 @@ def valid_open(data: dict) -> bool:
 def valid_command(item: dict) -> bool:
     if item == {"type": "renew"}:
         return True
+    if item.get("type") == "history" and item.get("passive") is True:
+        item = {k: v for k, v in item.items() if k != "passive"}
     if item.get("type") == "message":
         if "attachments" in item or len(wire.encode(item)) > MESSAGE_LIMIT:
             return False  # Only the host chooses file references for device uploads.
@@ -126,7 +128,8 @@ class Devices:
         if kind in ("history", "renew"):
             if key is not None:
                 raise ValueError
-            self.activity()
+            if not item.get("passive"):
+                self.activity()
             if kind == "renew":
                 return {"outcome": "renewed"}
             if not host.history or item["before"] > host.history.end:

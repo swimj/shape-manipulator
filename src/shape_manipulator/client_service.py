@@ -314,10 +314,14 @@ def application(bind: Settings) -> Router:
             return _error(400, "invalid_parameters")
         if request.method != ("POST" if action else "GET"):
             return _error(405, "method_not_allowed")
-        replay = phone and "x-sm-replay" in request.headers
-        if replay and action not in ("message", "permission", "interrupt", "stop"):
+        replay = "x-sm-replay" in request.headers
+        if replay and (action not in ("message", "permission", "interrupt", "stop")
+                       or not phone and request.headers.getlist("x-sm-replay") != ["1"]):
             return _error(400, "invalid_request")
-        bridge = client_chat.Chat(store, digest, project)
+        mac = not phone and "x-sm-mini" in request.headers
+        if mac and request.headers.getlist("x-sm-mini") != [store.mini_id]:
+            return _error(409, "different_mini")
+        bridge = client_chat.Chat(store, digest, project, mac=mac)
         await bridge.authorize()
         if not action:
             body = await run_in_threadpool(bridge.status)
@@ -431,7 +435,7 @@ def application(bind: Settings) -> Router:
                 projects = await asyncio.to_thread(store.projects)
                 projects.update(session)
                 if not phone:
-                    projects.update(mini_id=store.mini_id, receipt_only=True)
+                    projects.update(mini_id=store.mini_id, receipt_only=True, mac_chat=True)
                 return JSONResponse(projects, headers=NO_STORE)
             cursors = request.headers.getlist("last-event-id")
             if len(cursors) > 1:

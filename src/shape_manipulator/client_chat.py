@@ -81,15 +81,24 @@ async def upload(request: Request) -> tuple[dict, bytearray]:
         raise WriteRefused(400, "invalid_upload") from None
 
 
-def _command(kind: str, data: dict, payload: bytearray | None) -> dict:
-    if not wire.is_uuid(data.get("lease")) or not wire.is_uuid(data.get("stream")):
+def _command(kind: str, data: dict, payload: bytearray | None, *, receipt: bool = False) -> dict:
+    if not wire.is_uuid(data.get("stream")) or (not receipt and not wire.is_uuid(data.get("lease"))):
         raise ValueError
-    fields = {"lease", "stream"}
+    fields = {"stream"} if receipt else {"lease", "stream"}
     if kind not in ("renew", "history"):
         key = data.get("request_id")
         if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key):
             raise ValueError
         fields.add("request_id")
+    if receipt and kind == "message":
+        fields.add("text_sha256")
+        if "files" in data:
+            chief_uploads.upload_size(data["files"])
+            fields.update(("files", "sha256"))
+        if data.keys() != fields or any(not isinstance(data[k], str) or not re.fullmatch("[0-9a-f]{64}", data[k])
+                                        for k in fields if k.endswith("sha256")):
+            raise ValueError
+        return {}
     if "type" in data or ("files" in data) != (payload is not None):
         raise ValueError
     item = {"type": kind, **{k: v for k, v in data.items() if k not in fields}}
@@ -112,8 +121,9 @@ async def _connect(home: Path, start: bool):
 
 
 class Chat:
-    def __init__(self, store: ClientStore, digest: bytes, project: str):
+    def __init__(self, store: ClientStore, digest: bytes, project: str, *, mac: bool = False):
         self.store, self.digest, self.project = store, digest, project
+        self.mac = mac
 
     async def authorize(self):
         self.device, self.grant = await asyncio.to_thread(self.store.chat, self.digest)
@@ -132,9 +142,10 @@ class Chat:
                     raise ValueError
                 result[key] = value
         result = inspection.client_public(result, self.cfg)
-        for key in ("text", "reason", "tool"):
-            if key in result:
-                result[key] = LOCAL_PATH.sub("[local path]", result[key])
+        if not self.mac:
+            for key in ("text", "reason", "tool"):
+                if key in result:
+                    result[key] = LOCAL_PATH.sub("[local path]", result[key])
         return result
 
     def status(self) -> dict:
@@ -222,12 +233,17 @@ class Chat:
                 return wire.decode(await reader.readline())
 
     async def command(self, kind: str, data: dict, payload: bytearray | None, *, replay_only: bool = False) -> dict:
+        # Mac receipts have no lease, message text or file bytes. Even a service
+        # that ignores the replay header cannot execute one as a command.
+        receipt = self.mac and replay_only and "lease" not in data and payload is None
         try:
-            item = _command(kind, data, payload)
+            if "passive" in data and not self.mac:
+                raise ValueError
+            item = _command(kind, data, payload, receipt=receipt)
         except (ValueError, RecursionError):
             raise WriteRefused(400, "invalid_request") from None
         frame = {"type": "client_command", "stream": data["stream"], "grant": self.grant,
-                 "lease": data["lease"], "key": None, "request": item}
+                 "lease": data.get("lease"), "key": None, "request": item}
         if kind in ("renew", "history"):
             await self.check()
             reply = await self.exchange(frame)
@@ -243,6 +259,8 @@ class Chat:
         # The attachment can change across retries. The device, target stream,
         # request, ordered file metadata and exact bytes cannot.
         fingerprint = {k: v for k, v in data.items() if k != "lease"}
+        if self.mac and kind == "message" and not receipt:
+            fingerprint["text_sha256"] = hashlib.sha256(fingerprint.pop("text").encode()).hexdigest()
         if payload is not None:
             fingerprint["sha256"] = await asyncio.to_thread(lambda: hashlib.sha256(payload).hexdigest())
         req = WriteRequest.create(self.device, self.project, "chat." + kind, fingerprint)
