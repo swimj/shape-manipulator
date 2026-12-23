@@ -77,7 +77,7 @@ Python installs and blocks GitHub. In auto mode, review the extra hosts requeste
 for each command. In manual mode the sandbox asks when the command connects.
 Use `sm -i <project> chief --no-bash`
 for one session or `sm -i <project> config policy.chief_shell false` for the
-next terminal launch and when the Mac resumes Chief after an idle stop.
+next terminal launch and the automatic hosted reload when idle.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
 
 You can ask the chief to change this instance's packet routes, service tier,
@@ -138,7 +138,7 @@ same conversation. Startup and reload use the same chief prompt and server instr
 If a chief tool was added, removed or changed, the chief asks you to exit and run
 `sm -i <project> chief --continue` to reopen the conversation with the current tools.
 A terminal session whose chief tool descriptions lack a version stamp also needs
-this command. The Mac app resumes a visible chat automatically in the foreground after an idle stop.
+this command. The mini reloads the hosted conversation automatically when idle.
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
@@ -311,7 +311,7 @@ choice is unavailable. Other Claude roles accept a model ID or `opus`, `sonnet`
 or `haiku` and the levels `low`, `medium`, `high`, `xhigh` or `max`.
 A whole command in `[agents]` appears as **custom** and controls that role directly.
 
-Chief loads the changes on resume after an idle stop, or on terminal launch or resume.
+Hosted Chief reloads automatically when idle. Terminal Chief uses changes at launch or resume.
 Other roles pick up settings at their next run. Check `sm -i demo runs` or Recent
 activity for the recorded agent, model and effort. `sm runs` also shows token counts.
 
@@ -561,7 +561,7 @@ The project owns backups and migrations. The old server stays live through
 those steps. Rollback restores code only.
 
 Run `sm -i demo install-launchd` in the mini's desktop session to install the job.
-The server reads the setting on next use. Chief loads the new tools on resume after an idle stop.
+The server reads the setting on next use. Hosted Chief reloads the new tools automatically when idle.
 For a terminal chief, exit and run `sm -i demo chief --continue`.
 Once the old launcher is retired and the job is loaded, tell the chief
 “ship it” to deploy the latest merged code, or give it a specific commit.
@@ -931,7 +931,8 @@ Terminal chats, syncs and research threads stay separate.
 * The phone opens the Mac app’s running conversation. After a minute without
   input on the Mac, you get control immediately. Otherwise tap **Take over**
   to move it here. Choose **Take over** on the Mac to take it back.
-  When Chief is stopped, choose whether to resume or start fresh.
+  The phone reconnects after a reload. When Chief is stopped, check the
+  reason and choose whether to resume or start fresh.
 * Return adds a line. Tap the arrow to send. Use the paperclip for up to
   10 photos or files, 10 MiB each and 20 MiB total. You can send files alone.
   The mini keeps uploaded copies for 30 days.
@@ -1015,7 +1016,7 @@ and keep its other access. To return a device to read-only access, remove
 both grants. To block all access use `sm client revoke DEVICE_ID`.
 
 Keep the mini signed in to the desktop and Claude Code signed in to your
-subscription. Install the project's on-demand Chief host with
+subscription. Install the project's Chief host with
 `sm -i <project> install-launchd`. The [chat API](docs/spec.md#chief-chat-over-https)
 uses that same host and conversation as the Mac app. Checking
 `GET /v1/projects/{project}/chat` never launches Claude.
@@ -1234,8 +1235,8 @@ When a catalog is unavailable, use **Retry catalogs** or type the values. The mi
 still validates each save. A model without a tier list accepts a typed tier.
 
 Each row says when the change takes effect. A requested restart waits for active work
-to finish. Chief model, effort, shell and idle timeout changes apply on resume after
-an idle stop. Timers, sync frequency and other settings outside the `sm config` edit list
+to finish. Hosted Chief reloads model, effort, shell and idle timeout changes
+automatically when idle. Timers, sync frequency and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
 
 To diagnose a stall, run this on the laptop. Each SSH command has a request ID linking its start, result and any forced kill. A timeout marked “remote shell reached” means the laptop received the mini’s marker just before it invoked `sm`. Look for successful heartbeats during that snapshot read to help narrow down where it stalled.
@@ -1269,17 +1270,19 @@ Open **Recent activity** for events, hand-off steers and run costs. To join a pa
 
 **Chief** opens the Mac app's experimental chat view for the selected project.
 On the mini, the project's chief host (`sm chief-host`) runs Claude and keeps the
-conversation live even if the app disconnects. Install its on-demand LaunchAgent
+conversation live even if every device disconnects. Install its LaunchAgent
 with `sm -i <project> install-launchd` or `sm upgrade`. Stay signed in to the
 mini's desktop so Claude Code can use the login Keychain. Sign Claude Code in to
-a subscription there.
+a subscription there. Once you start a hosted conversation, the project's
+server brings it back after a crash or desktop login. It resumes the same
+conversation without sending a message, running a turn or claiming control.
 
 Chief shows your saved conversation immediately, even offline. The app keeps the
 displayed messages and tool names in the private read cache for each host and
 project. When the Mac app is in front, Chief resumes your last hosted conversation
 automatically in the Chief tab or beside a proposal. This works on launch, Back,
-Esc, project switch, wake, network recovery and after the host stops for an
-upgrade or idle timeout. You can read and draft offline.
+Esc, project switch, wake, network recovery and after a reload or an
+optional idle timeout. You can read and draft offline.
 Send is disabled until the chat is live. If delivery is uncertain, check the transcript before
 sending again. The app never resends a message on its own.
 
@@ -1321,13 +1324,12 @@ no message text or file contents. Only confirmed delivery clears the submitted
 draft and files. If the outcome stays uncertain, check the conversation before
 choosing **I’ve checked** and deciding whether to send again.
 
-The chief host stops when idle if its launch changes. This includes a
+The mini reloads Chief automatically if its launch changes. This includes a
 new sm release, updated instructions, adding a managed service, a new attachment
 grant and changes to permission mode, shell access or the idle timeout. It waits for the turn
-and any pending approvals to finish. Visible chat resumes with the new
-settings when the Mac app is in front. The app continues the transcript after
-a confirmed handover or reloads
-it from the host if it missed the end of the old session. Restarting the server
+and any pending approvals to finish. No device needs to be connected.
+The app continues the transcript after a confirmed handover or reloads it
+from the host if it missed the end of the old session. Restarting the server
 or saving unrelated settings leaves the chat running if the launch is unchanged.
 
 **Interrupt** stops a turn. **Stop** shuts down the chief host and denies pending
@@ -1343,10 +1345,14 @@ To continue in a terminal, press **Stop**. On the mini, find the stopped chat's
 Exit the terminal chief before resuming in the app.
 
 Run `sm -i <project> chief-host --status` to check the chief host's sm version,
-conversation ID, attachment, pending requests and detached idle time.
-A detached chief host times out after 12 hours
-idle or waiting for permission. A working turn can continue. To set a two-hour
-timeout, use Settings or run
-`sm -i <project> config policy.chief_idle_seconds 7200`.
+conversation ID, attachment, pending requests and detached idle time. After three
+failed restarts, status and chat show the reason. Resolve it and choose **Resume**.
+
+By default the host stays up indefinitely. A saved `policy.chief_idle_seconds`
+still stops it after that many seconds detached and idle or waiting for approval.
+Expiry denies waiting approvals. A working turn has no deadline. To set a two-hour
+timeout, run `sm -i <project> config policy.chief_idle_seconds 7200`.
+To keep Chief running, reset that row in Project Settings or run
+`sm -i <project> config policy.chief_idle_seconds --clear`.
 
 **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Opening Wiki loads this data on demand. The app saves a copy for each host and project and refreshes it when the wiki changes. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

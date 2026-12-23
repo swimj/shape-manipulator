@@ -86,7 +86,7 @@ or its local fallback. If warned, check the path and refresh the base before
 deploying. The setting is saved even if verification fails.
 
 The server reads the setting on next use. The chief needs a reload for the
-service tools. Chief loads them on resume after an idle stop. For the terminal chief, exit
+service tools. Hosted Chief reloads them automatically when idle. For the terminal chief, exit
 and run `sm -i demo chief --continue`.
 
 Installing the job is a separate step outside the chief's tools. From the

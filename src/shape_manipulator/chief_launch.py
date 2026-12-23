@@ -21,7 +21,7 @@ from .config import Config
 from .dispatch import CommandError
 from .store import Store, dumps, now_iso
 
-HOST_RELOAD = "The chief host stops at the next idle point. A visible chat in the foreground Mac app resumes with the new settings."
+HOST_RELOAD = "The mini reloads Chief automatically at the next idle point, after the turn and all approvals finish."
 
 
 @dataclass(frozen=True)
