@@ -95,6 +95,17 @@ def command(capsys, *args):
     return capsys.readouterr().out.strip()
 
 
+def test_mini_id_is_read_only_and_available_before_pairing(capsys):
+    assert cli.main(["client", "mini-id"]) == 1
+    assert not client_store.directory().exists()
+    store = client_store.ClientStore()
+    before = store.path.read_bytes()
+    ident = command(capsys, "client", "mini-id")
+    assert store.path.read_bytes() == before
+    assert len(ident) == 32 and ident == store.exchange(store.pair("Mac"))["mini_id"]
+    assert client_store.ClientStore().mini_id == ident
+
+
 def test_write_permission_is_local_and_opt_in_across_upgrade(capsys):
     store = client_store.ClientStore()
     device = store.exchange(store.pair("Laptop"))
@@ -132,6 +143,9 @@ def test_reads_match_cli_across_projects(mini, tmp_path, capsys, monkeypatch):
         assert "ready" in command(capsys, "client", "status")
         client.headers.update(login(client))
         listed = client.get("projects").json()
+        assert listed["mini_id"] == client.get("health").json()["mini_id"] == command(capsys, "client", "mini-id")
+        assert listed["receipt_only"] and not listed["can_write"] and not listed["can_chat"]
+        assert listed["device_id"] == client_store.ClientStore().devices()[0]["id"]
         names = [line.split()[0] for line in command(capsys, "instances").splitlines()]
         assert [p["project"] for p in listed["projects"]] == names == ["alpha", "beta"]
         for cfg in mini:

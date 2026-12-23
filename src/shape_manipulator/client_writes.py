@@ -23,7 +23,7 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
     key = data.get("request_id")
     _require(isinstance(key, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)))
     _require(data.get("confirmed") is True)
-    fields = data.keys() - {"request_id", "confirmed"}
+    fields = data.keys() - {"request_id", "confirmed", "mini_id"}
     action = data.get("action")
     if packet:
         seen = data.get("seen_through")
@@ -39,7 +39,6 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
         field = "summary" if action == "accept" else "reason"
         value = data.get(field, "")
         _require(fields <= {"action", field} and isinstance(value, str))
-        _require(action == "accept" or bool(value.strip()))
         return app_actions.review(handin, action, value)
 
     _require(fields <= {"revision", "edits", "restart"})
@@ -51,6 +50,9 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
 
 def change(registry: ClientStore, digest: bytes, device: str, project: str,
            packet: str | None, handin: str | None, data: dict, *, replay_only: bool = False) -> tuple[int, dict]:
+    # Macs include this optional field on both sends. A pre-replay service
+    # rejects the unknown field even if it ignores the recovery header.
+    _require(data.get("mini_id", registry.mini_id) == registry.mini_id)
     name, kwargs = _call(data, packet, handin)
     if project not in config.instances(include_unreadable=True):
         raise WriteRefused(404, "unknown_project")
@@ -60,7 +62,7 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
     if name == "settings":
         from .client_settings import save
 
-        return save(registry, digest, req, home, data)
+        return save(registry, digest, req, home, data, replay_only=replay_only)
 
     # Never hold a project writer across a harvester wait, Git or a worker wake.
     with agents.locked(home, "harvester", wait=True) if name == "pr_rebase" else nullcontext():

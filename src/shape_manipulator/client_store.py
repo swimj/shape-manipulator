@@ -21,7 +21,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import config
-from .store import dumps, now_iso, utc_iso
+from .store import dumps, now_iso, open_reader, utc_iso
 
 PAIR_MINUTES = 5
 HISTORY = 2048
@@ -70,6 +70,15 @@ class WriteRequest:
 
 def directory() -> Path:
     return config.root().resolve() / ".client"
+
+
+def mini_id() -> str:
+    """The SSH probe must not create or migrate a registry."""
+    with closing(open_reader(directory() / "client.db")) as db:
+        row = db.execute("SELECT mini_id FROM identity WHERE singleton=1").fetchone()
+        if not row:
+            raise ValueError("Start the client service on this mini first")
+        return row[0]
 
 
 def prepare() -> Path:
@@ -145,6 +154,9 @@ class ClientStore:
                     PRIMARY KEY (subscription, history, channel)
                 );
             """)
+            # A first pairing must be able to compare identities before sending the code.
+            db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (secrets.token_hex(16),))
+            self.mini_id = db.execute("SELECT mini_id FROM identity WHERE singleton=1").fetchone()[0]
 
     @contextmanager
     def _connect(self):
@@ -181,10 +193,7 @@ class ClientStore:
             token = ("sm-device.web_" if phone else "sm-device.") + secrets.token_urlsafe(32)
             db.execute("INSERT INTO devices(id,name,digest,created) VALUES (?,?,?,?)",
                        (device, row["name"], _digest(token), now))
-            # Let a device pin its existing local cache to this registry across pairings.
-            db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (secrets.token_hex(16),))
-            mini_id = db.execute("SELECT mini_id FROM identity").fetchone()[0]
-            return {"device_id": device, "token": token, "mini_id": mini_id}
+            return {"device_id": device, "token": token, "mini_id": self.mini_id}
 
     def devices(self) -> list[dict]:
         with self._connect() as db:
@@ -193,7 +202,7 @@ class ClientStore:
                 " chat_grants.device IS NOT NULL AS can_chat FROM devices LEFT JOIN writers ON id=writers.device"
                 " LEFT JOIN chat_grants ON id=chat_grants.device ORDER BY created")]
 
-    def phone_session(self, digest: bytes, *, touch: bool = True) -> dict | None:
+    def session(self, digest: bytes, *, touch: bool = True) -> dict | None:
         with self._connect() as db:
             if touch:
                 db.execute("UPDATE devices SET last_used=? WHERE digest=?", (utc_iso(datetime.now(UTC)), digest))

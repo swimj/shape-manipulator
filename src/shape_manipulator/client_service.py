@@ -214,7 +214,7 @@ async def _pair(request: Request, store: ClientStore, *, phone: bool = False) ->
 
 
 async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: Callable[[], bool], *,
-                  phone: bool = False):
+                  report_access: bool = False):
     if cursor is None:
         baseline = await asyncio.to_thread(store.projects)
         cursor = baseline["cursor"]
@@ -224,8 +224,8 @@ async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: 
     while fresh():
         checked = time.monotonic()
         touch = time.monotonic() - touched >= 60
-        if phone:
-            session = await asyncio.to_thread(store.phone_session, digest, touch=touch)
+        if report_access:
+            session = await asyncio.to_thread(store.session, digest, touch=touch)
             if not session:
                 return
             if session != access:
@@ -369,10 +369,10 @@ def application(bind: Settings) -> Router:
         if not phone and request.method == "GET" and path == "/v1/health" and not query:
             if not fresh():
                 return _error(503, "unavailable")
-            return JSONResponse({"service": "sm-client", "version": 1}, headers=NO_STORE)
+            return JSONResponse({"service": "sm-client", "version": 1, "mini_id": store.mini_id}, headers=NO_STORE)
         if phone:
             digest = client_phone.credential(request)
-            session = digest and await asyncio.to_thread(store.phone_session, digest)
+            session = digest and await asyncio.to_thread(store.session, digest)
             if not session:
                 return _error(401, "unauthorized")
             if request.method == "POST":
@@ -390,7 +390,8 @@ def application(bind: Settings) -> Router:
         else:
             headers = request.headers.getlist("authorization")
             digest = bearer_hash(headers[0]) if len(headers) == 1 else None
-            if not digest or not await asyncio.to_thread(store.authorize, digest):
+            session = digest and await asyncio.to_thread(store.session, digest)
+            if not session:
                 return _error(401, "unauthorized")
         if match := client_chat.PATH.fullmatch(path):
             return await chat(request, digest, *match.groups(), phone=phone)
@@ -399,10 +400,13 @@ def application(bind: Settings) -> Router:
                 return _error(400, "invalid_parameters")
             device = await asyncio.to_thread(store.writer, digest)
             data = await _json(request, 64 * 1024)
-            if phone and (not (match[2] or match[3])
+            if phone and ("mini_id" in data or not (match[2] or match[3])
+                          or (match[3] and data.get("action") == "dismiss" and not str(data.get("reason", "")).strip())
                           or (match[2] and data.get("action") not in client_phone.PACKET_ACTIONS)):
                 return _error(400, "invalid_request")
-            replay = phone and "x-sm-replay" in request.headers
+            replay = "x-sm-replay" in request.headers
+            if replay and not phone and request.headers.getlist("x-sm-replay") != ["1"]:
+                return _error(400, "invalid_request")
             async with writes.setdefault(match[1], asyncio.Lock()):
                 try:
                     status, body = await run_in_threadpool(client_writes.change, store, digest, device,
@@ -422,13 +426,16 @@ def application(bind: Settings) -> Router:
                 return _error(503, "unavailable")
             if path == "/v1/projects":
                 projects = await asyncio.to_thread(store.projects)
-                if phone:
-                    projects.update(session)
+                projects.update(session)
+                if not phone:
+                    projects.update(mini_id=store.mini_id, receipt_only=True)
                 return JSONResponse(projects, headers=NO_STORE)
             cursors = request.headers.getlist("last-event-id")
             if len(cursors) > 1:
                 return _error(400, "invalid_cursor")
-            events = _events(store, digest, cursors[0] if cursors else None, fresh, phone=phone)
+            # Older native readers reject unrecognized event names.
+            events = _events(store, digest, cursors[0] if cursors else None, fresh,
+                             report_access=phone or request.headers.get("x-sm-access") == "1")
             return EventSourceResponse(events, headers=NO_STORE, ping=3 if phone else 10, send_timeout=SEND_TIMEOUT)
         if match := re.fullmatch(r"/v1/projects/([^/]+)/(.+)", path):
             name, view = match.groups()

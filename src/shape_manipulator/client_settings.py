@@ -39,7 +39,8 @@ def _recover(registry: ClientStore, req: WriteRequest, path: Path, receipt: dict
     return status, body
 
 
-def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, data: dict) -> tuple[int, dict]:
+def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, data: dict, *,
+         replay_only: bool = False) -> tuple[int, dict]:
     path = (home / "config.toml").resolve()
     restart = data.get("restart", False)
     body = {"saved": True, "restart": "not_started" if restart else "not_requested"}
@@ -54,6 +55,12 @@ def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, da
     with config.lock_config_directory(path.parent, wait=False):
         if prior := registry.request(digest, req):
             return _recover(registry, req, path, json.loads(prior["settings"]))
+        if replay_only:
+            # Reserve the ID under the same lock as admission, before validation
+            # or staging. Even a late original can only read this result.
+            missed = {"error": "request_not_received"}
+            registry.request(digest, req, admit=True, settings={"status": 409, "body": missed})
+            return 409, missed
         try:
             with config.edit_locked_config(path, migrate=False, before_save=admit) as doc:
                 cfg = config.from_document(home / "config.toml", doc.unwrap())
