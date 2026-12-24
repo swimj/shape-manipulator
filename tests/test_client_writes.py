@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from threading import Event
@@ -408,6 +409,44 @@ def test_stale_writes_replay_and_a_failed_receipt_rolls_back_the_action(mini, ap
         assert app.post(DECIDE, json=decision(before + 1, request_id="fresh")).json()["state"] == "approved"
         assert app.post(DECIDE, json=decision(before, request_id=str(before))).json() == {"error": "stale_packet"}
         assert db.verify() == []
+
+
+def test_mac_delivery_bound_to_device_deadline_and_history(mini, app):
+    cfg, _ = mini
+    app.headers["X-Sm-History"] = "1"
+    baseline = app.get("projects").json()
+    snapshot = app.get("projects/alpha/snapshot").json()
+    assert baseline["mac_delivery"] and snapshot["history_id"] == baseline["projects"][0]["history_id"]
+    with closing(Store(cfg.db_path)) as db:
+        handin = db.query_one("SELECT id FROM handins")[0]
+        assert app.get(f"projects/alpha/handins/{handin}").json()["history_id"] == snapshot["history_id"]
+        original = decision(snapshot["through_seq"], mini_id=baseline["mini_id"], device_id=app.device,
+                            history_id=snapshot["history_id"], deliver_by=int(time.time() * 1000) + 300_000)
+        for fields in ({"deliver_by": True}, {"history_id": None}, {"history_id": "bad"}):
+            assert app.post(DECIDE, json={**original, **fields}).status_code == 400
+        assert app.post(DECIDE, json={**original, "device_id": "other"}).status_code == 401
+        expired = {**original, "deliver_by": 1, "request_id": "expired"}
+        assert app.post(DECIDE, json=expired).json() == {"error": "delivery_expired"}
+        assert app.post(DECIDE, json=expired, headers={"X-Sm-Replay": "1"}).json() == {"error": "delivery_expired"}
+        assert db.max_seq() == snapshot["through_seq"]
+
+    # The same packet ID and sequence in a replacement store are not the same proposal.
+    cfg.db_path.rename(cfg.db_path.with_suffix(".old"))
+    with closing(Store(cfg.db_path)) as db:
+        db.append("packet_proposed", actor="shaper", subject="pkt_open",
+                  payload={"handle": "open", "title": "Replacement", "body_md": "Another brief"})
+        for _ in range(snapshot["through_seq"]):
+            db.append("sync_due", actor="clock", subject="")
+        assert app.post(DECIDE, json=original).json() == {"error": "history_changed"}
+        assert not db.events(kinds=["packet_go"])
+        client_service._observe(client_store.ClientStore())
+        current = app.get("projects/alpha/snapshot").json()
+        assert current["history_id"] != snapshot["history_id"]
+        assert app.post(DECIDE, json={**original, "request_id": "retry"}).json() == {"error": "history_changed"}
+        confirmed = {**original, "request_id": "new", "history_id": current["history_id"],
+                     "seen_through": current["through_seq"]}
+        assert app.post(DECIDE, json=confirmed).json()["state"] == "approved"
+        assert len(db.events(kinds=["packet_go"])) == 1
 
 
 def test_native_receipt_only_never_admits_a_late_original(mini, app, monkeypatch):

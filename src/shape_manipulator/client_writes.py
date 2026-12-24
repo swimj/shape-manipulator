@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from contextlib import closing, nullcontext, suppress
 
 from . import agents, app_actions, config, dispatch, inspection, launchd, projector, restack
@@ -24,6 +25,12 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
     _require(isinstance(key, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)))
     _require(data.get("confirmed") is True)
     fields = data.keys() - {"request_id", "confirmed", "mini_id"}
+    delivery = {"device_id", "history_id", "deliver_by"}
+    if fields & delivery:
+        _require(bool(packet or handin) and "mini_id" in data and delivery <= fields)
+        _require(isinstance(data["history_id"], str) and bool(re.fullmatch("[0-9a-f]{32}", data["history_id"])))
+        _require(type(data["deliver_by"]) is int and 0 < data["deliver_by"] < 2**63)
+        fields -= delivery
     action = data.get("action")
     if packet:
         seen = data.get("seen_through")
@@ -54,6 +61,8 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
     # rejects the unknown field even if it ignores the recovery header.
     _require(data.get("mini_id", registry.mini_id) == registry.mini_id)
     name, kwargs = _call(data, packet, handin)
+    if data.get("device_id", device) != device:
+        raise WriteRefused(401, "unauthorized")
     if project not in config.instances(include_unreadable=True):
         raise WriteRefused(404, "unknown_project")
     home = config.root() / project
@@ -89,6 +98,15 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
                     result = {"error": "request_not_received"}
                     req.record_event(db, 409, result)
                     return 409, result
+
+                # A saved Mac decision may have waited through a database swap
+                # or a long harvester lock. Only check new work, never a receipt.
+                if "history_id" in data:
+                    history = registry.history(project, cfg.db_path.stat(), store.max_seq())
+                    if history != data["history_id"] or time.time_ns() // 1_000_000 >= data["deliver_by"]:
+                        result = {"error": "history_changed" if history != data["history_id"] else "delivery_expired"}
+                        req.record_event(db, 409, result)
+                        return 409, result
 
                 db.execute("SAVEPOINT action")
                 status, result, stack = _apply(core, cfg, name, kwargs)

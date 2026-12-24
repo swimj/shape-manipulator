@@ -371,6 +371,17 @@ class ClientStore:
             return {"cursor": row["cursor"], "projects": [
                 self._project(name, p) for name, p in json.loads(row["positions"]).items()]}
 
+    def history(self, project: str, info: os.stat_result, seq: int | None = None) -> str | None:
+        """Don't trust the last observation alone. The file can change between polls."""
+        with self._connect() as db:
+            row = db.execute("SELECT positions FROM updates ORDER BY seq DESC LIMIT 1").fetchone()
+        position = json.loads(row[0]).get(project) if row else None
+        if not position or position.get("database") != [info.st_dev, info.st_ino]:
+            return None
+        if seq is not None and seq < position["through_seq"]:
+            return None
+        return position["history_id"]
+
     def after(self, cursor: str) -> list[tuple[str, str]] | None:
         """An unknown or retired cursor requires a fresh baseline. No lock across sends."""
         with self._connect() as db:
