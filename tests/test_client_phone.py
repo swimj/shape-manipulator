@@ -1,6 +1,7 @@
 """Browser and native authentication must remain separate even on one Serve host."""
 
 import json
+import time
 from contextlib import closing
 from uuid import uuid4
 
@@ -185,6 +186,12 @@ def test_phone_chat_grant_and_receipt_only_retry(phone, monkeypatch):
     assert missed.status_code == 409 and missed.json() == {"error": "request_not_received"}
     assert phone.post(send, json=data).json() == missed.json()
     assert not sent
+    late = {"X-Sm-Deliver-By": "1"}
+    data["request_id"] = "late"
+    assert phone.post(send, json=data, headers=late).json() == {"error": "delivery_expired"}
+    assert phone.post(send, json=data, headers=replay).json() == {"error": "delivery_expired"}
+    assert phone.post(send, json=data, headers={**late, **replay}).status_code == 400
+    assert not sent
     data["request_id"] = "received"
     assert phone.post(send, json=data).json() == {"delivered": True}
     assert phone.post(send, json=data, headers=replay).json() == {"delivered": True}
@@ -192,6 +199,24 @@ def test_phone_chat_grant_and_receipt_only_retry(phone, monkeypatch):
     assert registry.set_chat(device, False)
     assert phone.post(send, json=data, headers=replay).status_code == 403
     assert phone.get("projects/alpha/work").status_code == 200
+
+
+def test_timed_phone_decision_checks_displayed_history_and_deadline_before_admission(phone, mini):
+    device, _, _ = pair(phone)
+    assert client_store.ClientStore().set_write(device, True)
+    phone.headers["origin"] = ORIGIN
+    detail = phone.get(DECIDE.removesuffix("/decision"), headers={"X-Sm-History": "1"}).json()
+    data = {**GO, "seen_through": detail["through_seq"], "history_id": detail["history_id"],
+            "device_id": device, "deliver_by": int(time.time() * 1000) + 300_000}
+    with closing(Store(mini[0].db_path)) as db:
+        for error, override in (("delivery_expired", {"deliver_by": 1}), ("history_changed", {"history_id": "0" * 32})):
+            late = {**data, **override, "request_id": error}
+            assert phone.post(DECIDE, json=late).json() == {"error": error}
+            assert phone.post(DECIDE, json=late, headers={"X-Sm-Replay": "1"}).json() == {"error": error}
+        assert phone.post(DECIDE, json={**data, "device_id": "wrong"}).status_code == 401
+        assert db.max_seq() == detail["through_seq"]
+        assert phone.post(DECIDE, json=data).json()["state"] == "approved"
+        assert db.max_seq() == detail["through_seq"] + 1
 
 
 def test_current_work_and_full_text(phone, mini):
