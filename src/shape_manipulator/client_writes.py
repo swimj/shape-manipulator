@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from contextlib import closing, nullcontext, suppress
@@ -79,6 +80,7 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
         if not cfg.db_path.is_file():
             raise WriteRefused(503, "project_unavailable")
         _require(inspection.client_public(data, cfg) == data)
+        original = cfg.db_path.stat() if "history_id" in data else None
         with closing(Store(cfg.db_path.resolve(), initialize=False, timeout=2)) as store:
             store.conn.execute("PRAGMA synchronous=FULL")
             core = Core(store, policy=cfg.policy, project=cfg.project, instance_dir=home)
@@ -101,8 +103,10 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
 
                 # A saved Mac decision may have waited through a database swap
                 # or a long harvester lock. Only check new work, never a receipt.
-                if "history_id" in data:
-                    history = registry.history(project, cfg.db_path.stat(), store.max_seq())
+                if original is not None:
+                    history = registry.history(project, original, store.max_seq())
+                    if not os.path.samestat(original, cfg.db_path.stat()):
+                        history = None
                     if history != data["history_id"] or time.time_ns() // 1_000_000 >= data["deliver_by"]:
                         result = {"error": "history_changed" if history != data["history_id"] else "delivery_expired"}
                         req.record_event(db, 409, result)
