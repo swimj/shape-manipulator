@@ -222,7 +222,7 @@ def test_confirmed_changes_with_ssh_offline_and_relaunch(tmp_path):
     with config.edit_config(alpha.instance_dir / "config.toml") as doc:
         doc["project"]["repo_path"] = str(tmp_path)
     with closing(Store(alpha.db_path)) as db:
-        for name in ("failed", "rebase", "other"):
+        for name in ("failed", "rebase", "other", "denied", "gateway", "delay"):
             db.append("packet_proposed", actor="shaper", subject="pkt_" + name,
                       payload={"handle": name, "title": name, "body_md": "Brief", "execution": "handoff"})
         db.append("run_failed", actor="dispatcher", subject="pkt_failed")
@@ -287,10 +287,14 @@ if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
     assert (tmp_path / "restarts").read_text().splitlines() == ["restart", "restart"]
     deliveries = (tmp_path / "deliveries").read_text().splitlines()
     assert [d.rsplit(" ", 1)[1] for d in deliveries if "pkt_rebase" in d] == ["send", "lookup"]
+    for packet in ("denied", "gateway", "delay"):
+        assert [d.rsplit(" ", 1)[1] for d in deliveries if f"pkt_{packet}/" in d] == ["send", "lookup", "send"]
     assert deliveries[-2:] == [
         "/v1/projects/alpha/settings send", "/v1/projects/alpha/settings lookup"]
     with closing(Store(alpha.db_path)) as db:
-        for kind in ("packet_go", "packet_deferred", "packet_undeferred", "packet_no_go",
+        assert sorted(e.subject for e in db.events(kinds=["packet_go"]) if e.actor == "human:app") == [
+            "pkt_delay", "pkt_denied", "pkt_gateway", "pkt_open"]
+        for kind in ("packet_deferred", "packet_undeferred", "packet_no_go",
                      "packet_dismissed", "pr_rebase_requested", "item_added"):
             assert len([e for e in db.events(kinds=[kind]) if e.actor == "human:app"]) == 1, kind
         assert len(db.events(kinds=["packet_reprioritized"])) == 2
@@ -299,3 +303,88 @@ if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
     for name in ("requests", "deliveries", "swift.log", "server.log"):
         log = (tmp_path / name).read_text()
         assert issued["token"] not in log and "private-words" not in log
+
+
+def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
+    alpha, beta = project("alpha"), project("beta")
+    with closing(Store(alpha.db_path)) as db:
+        for name in ("cancel", "sleep", "discard", "restart", "stale", "saved", "handover", "uncertain", "lastinstant"):
+            db.append("packet_proposed", actor="shaper", subject="pkt_" + name,
+                      payload={"handle": name, "title": name, "body_md": "Brief"})
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    issued = registry.exchange(registry.pair("Delivery test"))
+    assert registry.set_write(issued["device_id"], True)
+
+    @contextmanager
+    def launch(phase):
+        with swift_client(tmp_path, "client_delivery.swift") as (app, send, wait):
+            for value in (phase, f"http://127.0.0.1:{port}", issued["device_id"], issued["token"], registry.mini_id):
+                send(value)
+            yield send, wait
+            if phase == "last":
+                assert app.wait(timeout=10) == 0
+            else:
+                app.kill()
+                app.wait()
+
+    def deliveries():
+        return (tmp_path / "deliveries").read_text().splitlines()
+
+    with launch("first") as (send, wait):
+        with running(tmp_path):
+            wait("ready")
+            add_notice(alpha, "unrelated")
+        send()
+        wait("waiting")
+        assert not (tmp_path / "deliveries").exists()
+        with running(tmp_path):
+            wait("delivered")
+        send()
+        wait("quit")
+        assert deliveries() == ["/v1/projects/alpha/packets/pkt_open/decision send"]
+
+    with closing(Store(alpha.db_path)) as db:
+        db.append("packet_revised", actor="shaper", subject="pkt_stale", payload={"body_md": "Edited brief"})
+        db.append("handin_dismissed", actor="human:chief", subject=db.query_one("SELECT id FROM handins")[0],
+                  payload={"reason": "Reviewed elsewhere"})
+    beta.db_path.rename(beta.db_path.with_suffix(".old"))
+    with closing(Store(beta.db_path)) as db:
+        db.append("packet_proposed", actor="shaper", subject="pkt_open",
+                  payload={"handle": "open", "title": "Other history", "body_md": "Brief"})
+        for _ in range(20):
+            db.append("sync_due", actor="clock", subject="")
+
+    with launch("resume") as (send, wait):
+        wait("restored")
+        with running(tmp_path):
+            send()
+            wait("expired")
+            assert not any("pkt_sleep" in d or "pkt_discard" in d or "/beta/" in d for d in deliveries())
+            send()
+            wait("handover")
+    with running(tmp_path):
+        with launch("handover") as (_, wait):
+            wait("committed")
+        with launch("last") as (send, wait):
+            wait("paused")
+            assert deliveries()[-1].endswith("/pkt_uncertain/decision send")
+            send()
+            wait("recovered")
+
+    for packet, expected in {
+        "open": ["send"], "restart": ["send"], "saved": ["send"], "sleep": ["send"], "stale": ["send"],
+        "cancel": [], "discard": [], "lastinstant": [], "handover": ["send", "lookup", "send"], "uncertain": ["send", "lookup"],
+    }.items():
+        assert [d.split()[-1] for d in deliveries() if f"/pkt_{packet}/" in d] == expected
+    with closing(Store(alpha.db_path)) as db:
+        assert sorted(e.subject for e in db.events(kinds=["packet_go"])) == [
+            "pkt_handover", "pkt_open", "pkt_restart", "pkt_saved", "pkt_sleep", "pkt_uncertain"]
+        assert not db.events(kinds=["item_added"]) and db.verify() == []
+    with closing(Store(beta.db_path)) as db:
+        assert not db.events(kinds=["packet_go"])
+    for name in ("requests", "deliveries", "swift.log", "server.log"):
+        assert issued["token"] not in (tmp_path / name).read_text()

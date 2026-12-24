@@ -44,6 +44,7 @@ if first {
     route.select(a.host, account: account)
     await refused("same mini") { _ = try await a.instances() }
     precondition(route.problem == .differentMini)
+    precondition(route.blocked(a.instance, .packet("pkt_open"))?.contains("Check both addresses") == true)
     try mark("offline")
     route.select(a.host, account: ServiceAccount.load(a.host, defaults: defaults))
     await refused("same mini") { _ = try await a.read() }
@@ -95,7 +96,11 @@ func draft(_ settings: InstanceSettings, value: String?) -> SettingsDraft {
 @MainActor
 func decide(_ action: PacketAction, id: String = "pkt_open", note: String = "") async throws {
     let page = try await a.read()
-    try await a.decide(action, packetID: id, note: note, through: page.through_seq)
+    try await a.decide(action, packetID: id, note: note, through: page.through_seq, history: page.history_id)
+    let change = route.waiting(a.instance, .packet(id))!
+    precondition(change.delivery?.phase == .waiting)
+    try await until { route.unfinished(a.instance, .packet(id)) == nil }
+    precondition(route.notices.last?.id == change.id && route.notices.last?.needsReview == false)
 }
 
 if first {
@@ -128,21 +133,30 @@ if first {
     // any attempt to run a CLI write. A 403 can race with commit.
     let stale = try await a.read()
     try mark("fault", "forbidden")
-    await refused("unknown") { try await decide(.go) }
-    precondition(!route.pending.isEmpty && route.access?.can_write == false)
+    try await a.decide(.go, packetID: "pkt_denied", note: "", through: stale.through_seq, history: stale.history_id)
+    try await until { route.access?.can_write == false }
+    let denied = route.pending.first!
+    precondition(denied.delivery?.phase == .checking)
+    route.cancel(denied.id)
+    precondition(route.pending.first?.id == denied.id && route.deliveryProblem?.contains("grant-write") == true)
     let service = try await route.service(on: a.host)!
     try route.baseline(try await service.get(["projects"]), from: service)
     try await until { route.pending.isEmpty }
-    precondition(route.notices.last?.text.contains("confirm again") == true)
+    precondition(route.notices.last?.text.contains("decision recorded") == true)
     for fault in ["gateway", "delay"] {
         try mark("fault", fault)
-        await refused("confirm again") { try await decide(.go) }
+        try await decide(.go, id: "pkt_" + fault)
+        precondition(route.notices.last?.text.contains("decision recorded") == true)
     }
     try mark("fault", "lose-reply")
     try await decide(.defer, note: "private-words")
     let deferred = try await a.read()
     precondition(deferred.packets.contains { $0.id == "pkt_open" && $0.state == "deferred" })
-    await refused("packet changed") { try await a.decide(.go, packetID: "pkt_open", note: "", through: stale.through_seq) }
+    try await a.decide(.go, packetID: "pkt_open", note: "", through: stale.through_seq, history: stale.history_id)
+    try await until { route.pending.isEmpty }
+    precondition(route.notices.last?.text.contains("packet changed") == true)
+    let latest = try await a.read()
+    precondition(latest.packets.contains { $0.id == "pkt_open" && $0.state == "deferred" })
     try await decide(.undefer)
     try await decide(.go)
     try await decide(.urgent)
@@ -159,9 +173,14 @@ if first {
         review.wording = "private-words"
         try mark("fault", "lose-reply")
         await review.submit(connection == a ? .accept : .dismiss, in: inbox)
+        precondition(!review.canSubmit && review.outcome == nil)
+        try await until { review.outcome != nil && !inbox.canReview(connection, id: review.id) }
         precondition(review.outcome?.applied == true && review.outcome?.state == (connection == a ? .accepted : .dismissed))
         precondition(!inbox.canReview(connection, id: review.id))
-        await refused("already reviewed") { _ = try await connection.reviewHandin(review.id, action: .dismiss, value: "") }
+        let queued = try await connection.reviewHandin(review.id, action: .dismiss, value: "", history: review.detail?.history_id)
+        precondition(queued == nil)
+        try await until { route.pending.isEmpty }
+        precondition(route.notices.last?.text.contains("already reviewed") == true)
     }
 
     let original = try await a.settings()
@@ -203,7 +222,7 @@ if first {
     route.select(a.host, account: account)
     try await a.decide(.go, packetID: "pkt_other", note: "", through: 1)
     let review = try await a.reviewHandin("hin_test", action: .accept, value: "Test")
-    precondition(review.applied && review.state == .accepted)
+    precondition(review?.applied == true && review?.state == .accepted)
     try await a.save(draft(current, value: "5"), restart: true)
     signal("recovered")
 }

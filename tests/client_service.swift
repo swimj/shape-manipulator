@@ -170,7 +170,7 @@ cache.invalidate()
 precondition(!cache.needsSelectedRead(b, discovered: nil))
 precondition(!cache.needsSelectedRead(b, discovered: ["alpha"]))
 precondition(cache.needsSelectedRead(b, discovered: names))
-let syncing = ActionRead(current: cache.canDecide(b, through: cache[b]!.value.through_seq),
+let syncing = ActionRead(current: cache.isLive(b, through: cache[b]!.value.through_seq),
                          running: true, failed: false)
 precondition(syncing.display(after: .milliseconds(200)) == .quiet)
 precondition(syncing.display(after: .seconds(1)) == .syncing)
@@ -181,7 +181,7 @@ precondition(ActionRead(current: false, running: false, failed: false).display(a
 precondition(ActionRead(current: false, running: true, failed: true).display(after: .seconds(1)) == .syncing)
 cache.record(try await b.read(), for: b)
 precondition(!cache.needsSelectedRead(b, discovered: names))
-let current = ActionRead(current: cache.canDecide(b, through: cache[b]!.value.through_seq),
+let current = ActionRead(current: cache.isLive(b, through: cache[b]!.value.through_seq),
                          running: true, failed: false)
 precondition(current == .ready && current.display(after: .seconds(10)) == .quiet)
 
@@ -265,6 +265,8 @@ precondition(reset.through == 0 && reset.notices.isEmpty)
 precondition(store.load(.snapshot, for: a) as SavedRead<Snapshot>? == nil)
 signal("reset")
 try await until { route.problem == .revoked }
+precondition(route.blocked(a.instance, .packet("pkt_open"))?.contains("Sign in again") == true)
+precondition(route.blocked(b.instance, .handin(id))?.contains("Sign in again") == true)
 await resumed.value
 precondition(route.enabled && !route.active)
 route.select(a.host, account: ServiceAccount.load(a.host, defaults: defaults))

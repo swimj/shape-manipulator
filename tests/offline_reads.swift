@@ -22,26 +22,26 @@ let partial = try snapshot(43, backlog: false)
 var warm = LiveSnapshotCache(store: store)
 warm.record(initial, for: project)
 warm.record(older, for: second, background: true)
-precondition(warm.canDecide(project, through: 42) && !warm.canDecide(second, through: 41))
+precondition(warm.isLive(project, through: 42) && !warm.isLive(second, through: 41))
 let stamp = warm[project]!.fetchedAt
 var launch = LiveSnapshotCache(store: store)
 for key in [project, second, elsewhere] { launch.restore(key) }
 precondition(launch[project]?.value.workUnits.first?.packets.first?.body_md == "Read me")
 precondition(launch[project]?.value.backlog?.first?.text == "Details")
 precondition(launch[second]?.value.through_seq == 41 && launch[elsewhere] == nil)
-precondition(!launch.canDecide(project, through: 42))
+precondition(!launch.isLive(project, through: 42))
 precondition(launch.nextBackground(for: project, projects: ["work", "other"], interval: .seconds(15))?.deadline == nil)
 for result in [nil, older, partial] {
     precondition(!launch.record(result, for: project))
-    precondition(launch[project]?.fetchedAt == stamp && !launch.canDecide(project, through: 42))
+    precondition(launch[project]?.fetchedAt == stamp && !launch.isLive(project, through: 42))
 }
 let retained: SavedRead<Snapshot>? = store.load(.snapshot, for: project)
 precondition(retained?.value.through_seq == 42 && retained?.fetchedAt == stamp)
 let refreshed = try snapshot(43)
 launch.record(refreshed, for: project)
-precondition(launch.canDecide(project, through: 43) && !launch.canDecide(project, through: 42))
+precondition(launch.isLive(project, through: 43) && !launch.isLive(project, through: 42))
 launch.record(nil, for: project)
-precondition(!launch.canDecide(project, through: 43) && launch[project]?.value.through_seq == 43)
+precondition(!launch.isLive(project, through: 43) && launch[project]?.value.through_seq == 43)
 
 let wiki = WikiCache(store: store)
 try await wiki.load(for: project, at: 2) {
@@ -97,7 +97,7 @@ rebuilt.record(initial, for: project)
 let reread: SavedRead<Snapshot>? = store.load(.snapshot, for: project)
 precondition(reread?.value.through_seq == 42)
 
-// A successful heartbeat can make a decision unsafe without an outage.
+// A new heartbeat schedules a read while the displayed copy stays usable.
 // Use a disposable command instead of contacting a mini.
 func command(_ script: String) -> Process {
     let process = Process()
@@ -126,11 +126,11 @@ let seq = try await SSHRead(kind: "heartbeat", connection: project).run(command(
     Int(String(decoding: $0, as: UTF8.self))!
 }
 rebuilt.heartbeat(seq, for: project)
-precondition(!rebuilt.canDecide(project, through: 42) && contact.unreachable.isEmpty)
+precondition(!rebuilt.isLive(project, through: 42) && contact.unreachable.isEmpty)
 precondition(rebuilt[project]?.value.through_seq == 42)
 rebuilt.record(refreshed, for: project)
 rebuilt.heartbeat(seq, for: project)
-precondition(rebuilt.canDecide(project, through: seq))
+precondition(rebuilt.isLive(project, through: seq))
 
 // Simulate a night asleep. SuspendingClock has the same instant on wake.
 // Invalidation for sleep and path changes must neither start nor reset a failure.
@@ -140,11 +140,11 @@ contact.record(project, reached: false, at: bedtime)
 rebuilt.invalidate()
 let wake = bedtime
 contact.record(project, reached: false, at: wake + .seconds(89))
-precondition(contact.unreachable.isEmpty && !rebuilt.canDecide(project, through: seq))
+precondition(contact.unreachable.isEmpty && !rebuilt.isLive(project, through: seq))
 contact.record(project, reached: false, at: wake + .seconds(90))
 precondition(contact.unreachable == [project])
 
-// A rejected save proves contact but does not authorize a decision or hide the rejection.
+// A rejected save proves contact and leaves the rejection visible.
 do {
     let rejected = command("echo \(SSHRead.remoteMarker) >&2; echo 'Revision changed' >&2; exit 1")
     try await SSHRead(kind: "config", connection: project).run(rejected, timeout: 5) { _ in () }
@@ -152,7 +152,7 @@ do {
 } catch {
     precondition(ReadFailure(error).message(saved: true) == "Revision changed")
 }
-precondition(contact.unreachable.isEmpty && !rebuilt.canDecide(project, through: seq))
+precondition(contact.unreachable.isEmpty && !rebuilt.isLive(project, through: seq))
 let today = Date()
 let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
 precondition(ReadStatus.label(today, unreachable: false) == "Updated " + today.formatted(date: .omitted, time: .shortened))
