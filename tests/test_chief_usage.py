@@ -194,8 +194,9 @@ def test_stopped_tab_status_ignores_terminal_conversations(instance, capsys):
     os.utime(record, (20, 20))
     os.utime(path, (30, 30))
     assert chief_usage.latest_conversation(home) == path
-    assert status() == {**stopped, **end}
-    assert chief_attach.last_end(home) == end
+    expected_end = {**end, "deliberate_stop": False}
+    assert status() == {**stopped, **expected_end}
+    assert chief_attach.last_end(home) == expected_end
 
 
 def test_continue_across_memory_migration(instance):
