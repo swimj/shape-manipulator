@@ -15,7 +15,7 @@ from shape_manipulator.overview import snapshot
 from shape_manipulator.steering import Steering
 from shape_manipulator.store import Store
 
-from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, app_world, approve, work_on, world
+from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, app_world, approve, propose, work_on, world
 
 
 @pytest.fixture
@@ -33,6 +33,7 @@ def worker(world, monkeypatch):
 def start(method):
     return {
         "config/read": {"config": {}},
+        "model/list": {"data": [{"model": "test", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]},
         "mcpServerStatus/list": {"data": []},
         "thread/start": {"thread": {"id": "thread"}, "model": "test", "reasoningEffort": "low"},
         "thread/name/set": {},
@@ -145,12 +146,14 @@ def test_requests_on_both_sides_of_run_start(worker, monkeypatch, mode):
     assert guidance(core, pid) == entries and store.verify() == []
 
 
-def test_cli_harness_receives_the_saved_kickoff_on_stdin(world):
+@pytest.mark.parametrize("route", ["default", "light", "complex"])
+def test_cli_harness_receives_the_saved_kickoff_on_stdin(world, route):
     cfg, core, home, repo = world
     cfg.agents["implementer"] = [sys.executable, "-c",
         "import pathlib,sys; pathlib.Path('received').write_bytes(sys.stdin.buffer.read())"]
     (home / "config.toml").write_text(config.render(cfg))
-    pid = approve(core)
+    pid = propose(core)
+    core.packet_decide(CHIEF, pid, "go", route=route, note="use the last paragraph")
     message = "  Preserve this.\r\n\tYes.  "
     core.guidance_add(CHIEF, pid, message)
     dispatch.dispatch_once(cfg, core.store, home, cmd=FakeGh())

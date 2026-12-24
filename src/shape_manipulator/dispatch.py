@@ -52,6 +52,12 @@ class _QueueClaimLost(Exception):
     """The packet changed during startup. Select again before sending a brief."""
 
 
+class _RouteWait(Exception):
+    def __init__(self, packet_id: str, reason: str):
+        self.packet_id = packet_id
+        super().__init__(f"{packet_id}: {reason}")
+
+
 class _UpgradePending(Exception):
     """Leave the queued packet for the dispatcher on the new release."""
 
@@ -181,9 +187,9 @@ def nudge_if_waiting(store: Store, instance_dir: Path) -> None:
 
 
 def next_packet(store: Store, active: Collection[str] = (), *, attached_only: bool = False,
-                lanes: int = 1) -> dict[str, Any] | None:
+                lanes: int = 1, skipped: Collection[str] = ()) -> dict[str, Any] | None:
     queue = ordered_packets(store.query, "p.*", "state IN ('approved', 'queued')")
-    ready = [p for p in queue if p["waiting_on"] is None]
+    ready = [p for p in queue if p["waiting_on"] is None and p["id"] not in skipped]
     # Running turns and active startups already have workers. Recover the other
     # eligible queued claims within the current limit, even after a limit reduction.
     starting = {p["id"] for p in ready
@@ -467,6 +473,7 @@ class DispatchClaim:
     project: Project
     amendment: dict[str, Any] | None = None
     pr_turn: bool = False
+    kickoff: implementer.KickoffSettings | None = None
 
 
 def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd) -> bool:
@@ -490,7 +497,8 @@ def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd
 
 
 def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
-                active: Collection[str], attempted: Collection[int]) -> DispatchClaim | None:
+                active: Collection[str], attempted: Collection[int], *, check_route: bool = False,
+                skipped: Collection[str] = ()) -> DispatchClaim | None:
     with ExitStack() as locks, store.transaction():
         if upgrade_pending.is_pending(instance_dir):
             raise _UpgradePending
@@ -553,16 +561,42 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                     note = f"Agent is resolving the restack conflict onto {job['base_branch']}"
                 pending(store, pr_turn, actor, job, note)
                 return DispatchClaim(pr_turn, proj, pr_turn=True)
-        packet = next_packet(store, active, lanes=lanes, attached_only=bool(amendment or feedback))
+        packet = next_packet(store, active, lanes=lanes, attached_only=bool(amendment or feedback), skipped=skipped)
         if packet is None:
             return None
         proj = Project.from_config(cfg, instance_dir)
         if packet["parent_pr_branch"]:
             proj = replace(proj, base=packet["parent_pr_branch"])
-        if packet["state"] == "approved":
-            packet["updated_seq"] = store.append("packet_queued", actor=actor, subject=packet["id"],
-                                                  payload={"execution": packet["execution"]}).seq
-        return DispatchClaim(packet, proj)
+        claim = DispatchClaim(packet, proj)
+        if not check_route:
+            _queue(store, packet, actor)
+            return claim
+
+    # Probe outside the SQLite writer and before reserving a lane or preparing Git.
+    reason = None
+    try:
+        claim.kickoff = implementer.kickoff_settings(cfg, instance_dir, packet, proj.repo)
+    except implementer.RouteUnavailable as exc:
+        reason = str(exc)
+    with store.transaction():
+        if upgrade_pending.is_pending(instance_dir):
+            raise _UpgradePending
+        fresh = store.query_one(f"SELECT parent_pr_branch FROM {PACKETS_WITH_PARENT} WHERE id=? AND updated_seq=? AND {READY}",
+                                (packet["id"], packet["updated_seq"]))
+        if fresh is None or fresh["parent_pr_branch"] != packet["parent_pr_branch"]:
+            raise _QueueClaimLost
+        if reason is None:
+            _queue(store, packet, actor)
+            return claim
+        if reason != packet["route_wait"]:
+            store.append("packet_route_waiting", actor=actor, subject=packet["id"], payload={"reason": reason})
+    raise _RouteWait(packet["id"], reason)
+
+
+def _queue(store: Store, packet: dict, actor: str) -> None:
+    if packet["state"] == "approved":
+        packet["updated_seq"] = store.append("packet_queued", actor=actor, subject=packet["id"],
+                                              payload={"execution": packet["execution"]}).seq
 
 
 def dispatch_once(
@@ -583,6 +617,7 @@ def dispatch_once(
     active: dict[Future[str], str] = {}
     attempted: set[int] = set()
     retry_later: set[str] = set()
+    route_retries: dict[str, float] = {}
     conflict_retries: dict[str, tuple[float, float]] = {}  # packet -> (deadline, delay)
     # Threads are allocated on demand. Packet eligibility sets the concurrency limit.
     with ThreadPoolExecutor(max_workers=sys.maxsize) as workers:
@@ -599,7 +634,9 @@ def dispatch_once(
                 unavailable = retry_later.union(active.values())
                 now = time.monotonic()
                 unavailable.update(pid for pid, (deadline, _) in conflict_retries.items() if deadline > now)
-                claim = _claim_next(cfg, store, instance_dir, actor, unavailable, attempted)
+                claim = _claim_next(cfg, store, instance_dir, actor, unavailable, attempted,
+                                    check_route=run_agent is None and agents.is_app_server(cfg),
+                                    skipped={pid for pid, deadline in route_retries.items() if deadline > now})
                 if claim:
                     if not drain:
                         return run(claim, cfg)
@@ -616,6 +653,10 @@ def dispatch_once(
                         # A disconnected reply is recovered on the next invocation.
                         attempted.add(claim.amendment["seq"])
                     continue
+            except _RouteWait as exc:
+                print(exc, flush=True)
+                route_retries[exc.packet_id] = time.monotonic() + 60
+                continue
             except _QueueClaimLost:
                 continue
             except _UpgradePending:
@@ -725,7 +766,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     trace = plan.log_path.with_suffix(".worktrees")
 
-    kickoff_settings: implementer.KickoffSettings | None = None
+    kickoff_settings = claim.kickoff
 
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> Kickoff | None:
         nonlocal queued_seq
@@ -801,7 +842,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 if plan.reply:
                     settings = implementer.resume_settings(cfg, store, instance_dir, packet, plan)
                 else:
-                    kickoff_settings = implementer.kickoff_settings(cfg, instance_dir, packet, plan)
+                    assert kickoff_settings is not None
                     settings = kickoff_settings.values
                 # If dispatch dies, keep a retry out until this app-server has exited.
                 result = agents.execute_app_thread(plan, git_dirs=git_dirs,

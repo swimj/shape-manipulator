@@ -825,14 +825,15 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         assert view["agents"]["shaper"] == {"harness": "custom"}
         assert view["agents"]["implementer"]["harness"] == "codex app-server"
         assert view["implementer"] == {"service_tier": "priority"}
-        assert view["routes"]["default"] == {"model": "test-model", "reasoning_effort": "high"}
+        assert view["routes"]["default"] == {"model": "test-model", "reasoning_effort": "high", "source": "saved"}
         assert view["timer_seconds"]["shaper"] == 12 * 3600 and view["policy"]["notify_command_configured"]
         assert view["timer_seconds"]["harvester"] == 90
         with config.edit_config(path) as doc:
             doc["project"]["merge_policy"] = "auto"
             del doc["implementer"]
         updated = payload(call(cfg, "chief", "config_view"))
-        assert updated["project"]["merge_policy"] == "auto" and updated["routes"]["default"] == {}
+        assert updated["project"]["merge_policy"] == "auto" and updated["routes"]["default"] == {
+            **config.BUILTIN_ROUTES["default"], "source": "built-in"}
         assert config.load(path).implementer == {}
 
         filters = {"subject": packet["handle"].upper(), "kinds": ["item_added", "packet_proposed", "packet_go"]}

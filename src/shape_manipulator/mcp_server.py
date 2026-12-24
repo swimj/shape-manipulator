@@ -303,7 +303,8 @@ def registered_tools() -> list[Tool]:
     async def config_view(ctx: Context,
                           after: int | str = 0) -> dict[str, Any]:
         """Read effective settings, agent models, policy and timer intervals. Packet models and efforts
-        are in routes, with active overrides under routes.default. Service tier applies to all routes.
+        and sources (built-in or saved) are in routes. See routes.default for active overrides.
+        Choose default, light or complex. Service tier applies to all routes.
         Chiefs pass next_after as after for the rest of a large result. [chief, research]"""
         return await call(ctx, "config_view", after=after)
 
@@ -678,14 +679,14 @@ def registered_tools() -> list[Tool]:
         Returns the packet's handle and title: repeat them back to him.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
         attached (the agent plans and waits for Justin to join). Changing execution keeps the route
-        or pin. To override it on go, set route to a name from config_view.routes or use
+        or pin. To override it on go, set route to default, light or complex or use
         implementer to pin model and/or reasoning_effort. An empty pin restores the default. [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution,
                           implementer=implementer, route=route)
 
     @registry.add_tool
     async def packet_route(ctx: Context, id: str, implementer: dict[str, str] | None = None, route: str | None = None) -> dict[str, Any]:
-        """On Justin's word, choose a pending packet's route before go in either mode. Supply route from config_view.routes,
+        """On Justin's word, choose a pending packet's route before go in either mode. Supply default, light or complex,
         or use implementer to pin model and/or reasoning_effort. An empty pin restores the default. [chief]"""
         return await call(ctx, "packet_route", id=id, implementer=implementer, route=route)
 
@@ -880,9 +881,9 @@ def registered_tools() -> list[Tool]:
         relied on in wiki_refs. An L packet's rationale must say why it can't be split.
         If any item has the "attached" label, use execution="attached".
         Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
-        In either mode choose a route from shaper_context.routes. Dispatch resolves it at kickoff.
+        In either mode choose default, light or complex from shaper_context.routes. Dispatch resolves it at kickoff.
         For attached work it applies to planning and Justin's first join.
-        Omit route for instance defaults.
+        Omit route for default.
         Set builds_on to the handle or id of a packet whose code this one needs.
         For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
         return await call(
@@ -915,7 +916,7 @@ def registered_tools() -> list[Tool]:
         unfinished in_packet item when every live packet covers it in part.
         Items labelled "attached" can only join an attached packet. Revisions keep execution fixed.
         Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
-        Omit route to keep the packet’s routing, or set it to a name from shaper_context.routes. A change after go requires minor=false.
+        Omit route to keep the packet’s routing, or set it to default, light or complex. A change after go requires minor=false.
         Omit minor on proposed/discuss packets. On approved/queued packets before run start,
         minor=true keeps Justin's go for changes within the goal and acceptance. Set minor=false
         for changes to scope or acceptance that need a fresh go. Use packet_review for pending

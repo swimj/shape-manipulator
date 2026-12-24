@@ -23,7 +23,7 @@ def codex_defaults(monkeypatch):
     return values
 
 
-def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_defaults):
+def test_upgrade_and_cli_pin_only_service_tier(tmp_path, monkeypatch, capsys, codex_defaults):
     home = config.root() / "demo"
     path = home / "config.toml"
     cfg, _ = config.init(path, project_name="demo")
@@ -32,20 +32,18 @@ def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_
     original = path.read_bytes()
     monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
     assert cli.main(["upgrade", "--finish"]) == 0
-    assert "pinned implementer model=scratch-model, reasoning_effort=medium, service_tier=priority" in capsys.readouterr().out
+    assert "pinned implementer service_tier=priority" in capsys.readouterr().out
     saved = config.load(path)
-    assert saved.implementer == codex_defaults
-    # Neither route field was pinned before bootstrap. Keep both catalog defaults
-    # for interactive research and preserve every existing line, including comments.
-    assert saved.research_thread_pins() == {"model": ""}
+    assert saved.implementer == {"service_tier": codex_defaults["service_tier"]}
+    assert saved.research_thread_pins() == {}
     upgraded = path.read_bytes()
-    assert original in upgraded.replace(b'research_thread_model = ""\n', b"", 1)
+    assert original in upgraded
     assert path.stat().st_mode & 0o777 == 0o600
     monkeypatch.setattr(codex_app, "discover_settings", lambda *a, **kw: pytest.fail("already pinned"))
     assert cli.main(["upgrade", "--finish"]) == 0
     capsys.readouterr()
     assert cli.main(["config", "implementer.model"]) == 0
-    assert capsys.readouterr().out.strip() == "implementer.model = scratch-model"
+    assert capsys.readouterr().out.strip() == "implementer.model = gpt-6.3-astra"
     assert path.read_bytes() == upgraded
     assert config.load(path).tokens == cfg.tokens
 

@@ -15,7 +15,7 @@ import tomlkit
 from . import codex_app, inspection
 from .agents import RunPlan, is_app_server, locked
 from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, configured_routes, edit_config,
-                     packet_route_name, route_defaults, set_implementer_pins, validate_identifiers, validate_packet_implementer)
+                     effective_routes, packet_route_name, set_implementer_pins, validate_identifiers, validate_packet_implementer)
 from .store import Store
 
 
@@ -82,29 +82,31 @@ def _choices(catalog: list[dict[str, Any]], model: str | None) -> dict[str, list
     return choices
 
 
-def read_catalog(cfg: Config, home: Path, *, require_pins: bool = False,
-                 replacing_pair: bool = False) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def read_catalog(cfg: Config, home: Path, *, require_pins: bool = False) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Read all models once and resolve missing defaults without writing any pins."""
     cwd = Path(cfg.project.get("repo_path") or home).expanduser()
     settings = ImplementerSettings(cfg.implementer)
-    # Validation needs the permanent fallback even when an override is active.
     known = settings.pins if require_pins else settings.values
-    # A replacement pair needs only the shared tier. Never probe an obsolete pair.
-    needed = ("service_tier",) if replacing_pair else IMPLEMENTER_KEYS
     defaults = {}
     with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
         server.initialize()
         catalog = list(codex_app.model_entries(server))
-        if any(key not in known for key in needed):
+        if "service_tier" not in known:
             try:
-                discovered = codex_app.discover_settings(server, cwd, {} if replacing_pair else settings.pins, catalog)
-                defaults = {k: v for k, v in discovered.items() if k in needed and k not in known}
+                discovered = codex_app.discover_settings(server, cwd)
+                defaults["service_tier"] = discovered["service_tier"]
             except (OSError, codex_app.AppServerError):
                 if require_pins:
                     raise
-                # A retired pin can prevent discovery. Keep the model picker available.
+                # Keep the model picker available even if the tier probe fails.
                 pass
     return catalog, defaults
+
+
+class UnsupportedChoice(ValueError):
+    def __init__(self, key: str, message: str):
+        super().__init__(message)
+        self.key = key
 
 
 def _validate_choices(values: dict[str, str], edited_key: str, choices: dict[str, list[str]]) -> None:
@@ -113,12 +115,11 @@ def _validate_choices(values: dict[str, str], edited_key: str, choices: dict[str
         options = choices.get(key)
         if options is not None and values[key] not in options:
             model = "" if key == "model" else f" for model {values['model']!r}"
-            raise ValueError(f"Unsupported implementer.{key} {values[key]!r}{model}. "
-                             f"Valid options: {', '.join(options) or '(none)'}.")
+            raise UnsupportedChoice(key, f"Unsupported implementer.{key} {values[key]!r}{model}. "
+                                         f"Valid options: {', '.join(options) or '(none)'}.")
 
 
-def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: dict[str, str],
-                    *, model_default_effort: bool = False) -> dict[str, str]:
+def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: dict[str, str]) -> dict[str, str]:
     """Check the requested route with the same model-specific choices as sm config."""
     validate_packet_implementer(choice)
     if not is_app_server(cfg):
@@ -127,13 +128,11 @@ def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: di
         with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
             server.initialize()
             catalog = list(codex_app.model_entries(server))
-            if model_default_effort:
-                choice = {**choice, "reasoning_effort": codex_app.catalog_default_effort(catalog, choice["model"])}
-            if any(k not in defaults for k in IMPLEMENTER_KEYS):
-                defaults = {**codex_app.discover_settings(server, cwd, defaults, catalog), **defaults}
+            if "service_tier" not in defaults:
+                tier = codex_app.discover_settings(server, cwd)["service_tier"]
+                defaults = {**defaults, "service_tier": tier}
         values = {**defaults, **choice}
-        edited_key = "model" if "model" in choice else "reasoning_effort"
-        _validate_choices(values, edited_key, _choices(catalog, values["model"]))
+        _validate_choices(values, "model", _choices(catalog, values["model"]))
     except (OSError, codex_app.AppServerError, KeyError, TypeError) as exc:
         raise ValueError(f"Could not validate packet settings against the Codex catalog: {exc}") from exc
     return values
@@ -159,15 +158,26 @@ def set_override(doc: tomlkit.TOMLDocument, key: str, value: str | None, until: 
             del table["overrides"]
 
 
-def validate_batch_choices(catalog: list[dict], table: dict, routes: dict[str, dict]) -> None:
-    """Check the complete default and each route with every tier it will inherit."""
+def _validate_default(catalog: list[dict], settings: ImplementerSettings, key: str) -> None:
+    choices = _choices(catalog, settings.values["model"])
+    # The shared tier can still be useful on another route when the built-in model is absent.
+    if (key == "service_tier" and "model" not in settings.explicit_values
+            and settings.values["model"] not in choices["model"]):
+        return
+    _validate_choices(settings.values, key, choices)
+
+
+def validate_batch_choices(catalog: list[dict], table: dict, routes: dict[str, dict], *,
+                           check_default: bool, tier_edit: bool) -> None:
+    """Check affected pairs with every tier they will inherit."""
     current = ImplementerSettings(table)
     for when in [current.now, *sorted(set(current.expiries.values()))]:
-        values = ImplementerSettings(table, when).values
-        validate_identifiers(values)
-        _validate_choices(values, "model", _choices(catalog, values["model"]))
+        settings = ImplementerSettings(table, when)
+        validate_identifiers(settings.values)
+        if check_default or tier_edit:
+            _validate_default(catalog, settings, "model" if check_default else "service_tier")
         for name, route in routes.items():
-            choice = {**values, **route}
+            choice = {**settings.values, **route}
             try:
                 _validate_choices(choice, "model", _choices(catalog, choice["model"]))
             except ValueError as exc:
@@ -189,7 +199,8 @@ def configure_document(
     include_catalog = show_choices or value is not None or check_clear
     catalog = None
     choices = {}
-    bootstrap = (not clear or check_clear) and any(k not in pins for k in IMPLEMENTER_KEYS)
+    legacy = bool(doc.get("policy", {}).get("light_implementers")) and "light" not in doc.get("routes", {})
+    bootstrap = (not clear or check_clear) and ("service_tier" not in pins or legacy)
     if not offline and (bootstrap or include_catalog):
         project = cwd or Path(cfg.project.get("repo_path") or instance_dir).expanduser()
         try:
@@ -198,19 +209,20 @@ def configure_document(
                 if include_catalog:
                     catalog = list(codex_app.model_entries(server))
                 if bootstrap:
-                    # The pin being replaced may be invalid in a partial config.
-                    probe = pins.copy()
-                    if value is not None and until is None:
-                        probe.pop(key, None)
-                    validate_identifiers(probe)
-                    pins = {**codex_app.discover_settings(server, project, probe, catalog), **pins}
+                    discovered = codex_app.discover_settings(server, project, pins if legacy else None, catalog)
+                    pins.setdefault("service_tier", discovered["service_tier"])
+                    if legacy:
+                        # Only this old format inherited missing fields from Codex itself.
+                        light = configured_routes(doc)["light"]
+                        pair = {k: light.get(k, discovered[k]) for k in ("model", "reasoning_effort")}
+                        doc.setdefault("routes", {})["light"] = pair
         except (OSError, codex_app.AppServerError) as exc:
             message = f"Could not read settings from the Codex app-server: {exc}"
             if key is not None:
                 if check_clear:
                     raise ValueError(message) from exc
                 raise ValueError(f"{message}. Use --offline on a single instance to save without catalog validation.") from exc
-            if bootstrap and catalog is None:
+            if bootstrap and not show_choices:
                 raise
             print(message, file=sys.stderr)
     if value is not None and until is None:
@@ -228,12 +240,10 @@ def configure_document(
     if catalog is not None:
         choices = _choices(catalog, settings.values.get("model"))
         if key is not None:
-            _validate_choices(settings.values, key, choices)
             # Check each distinct combination that will take effect as overrides expire.
-            for expiry in sorted(set(settings.expiries.values())):
-                future = ImplementerSettings(table, expiry).values
-                _validate_choices(future, key, _choices(catalog, future.get("model")))
-    return settings, choices, bootstrap
+            for when in [settings.now, *sorted(set(settings.expiries.values()))]:
+                _validate_default(catalog, ImplementerSettings(table, when), key)
+    return settings, choices, bootstrap and "service_tier" not in before.pins and "service_tier" in pins
 
 
 def configure(cfg: Config, instance_dir: Path, *, key: str | None = None, value: str | None = None,
@@ -244,10 +254,10 @@ def configure(cfg: Config, instance_dir: Path, *, key: str | None = None, value:
         settings, choices, bootstrap = configure_document(
             doc, cfg, instance_dir, key=key, value=value, until=until,
             show_choices=show_choices, offline=offline, cwd=cwd)
-        routes = {"default": route_defaults(settings.values), **configured_routes(doc)}
-    if bootstrap and not offline and all(k in settings.pins for k in IMPLEMENTER_KEYS):
-        pins = ", ".join(f"{k}={inspection.public_identifier(cfg, v)}" for k, v in settings.pins.items())
-        print(f"{cfg.name}: pinned implementer {pins}", flush=True)
+        routes = configured_routes(doc)
+    if bootstrap:
+        print(f"{cfg.name}: pinned implementer service_tier={inspection.public_identifier(cfg, settings.pins['service_tier'])}",
+              flush=True)
     return settings, choices, routes
 
 
@@ -272,19 +282,35 @@ class KickoffSettings:
     applied_route: str
 
 
-def kickoff_settings(cfg: Config, instance_dir: Path, packet: dict, plan: RunPlan) -> KickoffSettings:
-    defaults, _, routes = configure(cfg, instance_dir, cwd=plan.cwd)
+class RouteUnavailable(Exception):
+    """Retry an approval when its requested settings become available."""
+
+
+def kickoff_settings(cfg: Config, instance_dir: Path, packet: dict, cwd: Path) -> KickoffSettings:
+    try:
+        defaults, _, saved = configure(cfg, instance_dir, cwd=cwd)
+    except (OSError, codex_app.AppServerError) as exc:
+        route = packet_route_name(packet, cfg.route_settings)
+        choice = packet["implementer"] if route == "pinned" else cfg.route_settings.get(route, {})
+        model = choice.get("model", cfg.route_settings["default"]["model"])
+        raise RouteUnavailable(f"Waiting for {inspection.public_identifier(cfg, route)} route "
+                               f"({inspection.public_identifier(cfg, model)}). Could not read Codex settings on the mini.") from exc
+    routes = effective_routes(defaults, saved)
     route = packet_route_name(packet, routes)
     choice = packet["implementer"] if route == "pinned" else routes.get(route)
-    if route == "default":
-        return KickoffSettings(defaults.values, {}, route)
+    label = inspection.public_identifier(cfg, route)
+    if not choice:
+        raise RouteUnavailable(f"Waiting for route {label}. Its saved settings are missing.")
+    requested = {**defaults.values, **choice}
+    model = inspection.public_identifier(cfg, requested["model"])
+    effort = inspection.public_identifier(cfg, requested["reasoning_effort"])
     try:
-        if not choice:
-            raise ValueError(f"the {route} route has no configured entry")
-        values = packet_settings(cfg, plan.cwd, defaults.values, choice)
-        return KickoffSettings(values, choice, route)
+        values = packet_settings(cfg, cwd, defaults.values, choice)
     except ValueError as exc:
-        plan.log_path.parent.mkdir(parents=True, exist_ok=True)
-        with plan.log_path.open("a") as log:
-            log.write(f"# Using instance implementer settings {defaults.values} for this run. Packet {route} settings {choice}: {exc}\n")
-        return KickoffSettings(defaults.values, choice or {}, "default")
+        # Keep catalog entries, diagnostics and private identifiers out of the event.
+        reason = "Could not check the Codex catalog on the mini."
+        if isinstance(exc, UnsupportedChoice):
+            field = exc.key.replace("_", " ")
+            reason = f"Codex on the mini does not support this {field}."
+        raise RouteUnavailable(f"Waiting for {label} route ({model}, {effort} effort). {reason}") from exc
+    return KickoffSettings(values, choice if route != "default" else {}, route)

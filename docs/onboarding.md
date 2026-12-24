@@ -19,6 +19,13 @@ with the new instance name.
    base_branch = "main"
    ```
 
+   Run `sm -i my-project config routes` to see the three [packet routes](../README.md#packet-routes).
+   The built-in pairs follow sm releases. `default` uses gpt-6.3-astra at high,
+   `light` uses gpt-6.2-sol at high and `complex` uses gpt-6.3-astra at max.
+   No route setup is required. If a model is unavailable, Work shows which
+   approvals are waiting. Reset a saved choice with `sm -i my-project config routes.default --clear`,
+   substituting the route name.
+
 3. **Start the server and timers.** Check `gh auth status`, `codex login status`
    and `claude auth status`. Sign in to any missing CLI accounts as the same user
    before running `sm -i my-project install-launchd`. Expect the installer to print

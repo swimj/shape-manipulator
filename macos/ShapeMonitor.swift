@@ -1539,6 +1539,9 @@ private struct PacketDetail: View {
             if let parent = packet.parentLabel(in: snapshot) {
                 Text(verbatim: "Builds on " + parent)
             }
+            if let reason = packet.route_wait {
+                Text(verbatim: reason).foregroundStyle(.orange)
+            }
             if let waiting = packet.waiting_on {
                 Text(verbatim: "Waiting on " + waiting)
             }

@@ -166,12 +166,13 @@ def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread
     ({"model": "scratch-model"}, ("scratch-model", "medium")),
     ({"reasoning_effort": "medium"}, ("alternate", "medium")),
 ])
-def test_unpinned_thread_uses_adapter_defaults_after_route_edit(instance, codex, thread_catalog, pins, expected):
+@pytest.mark.parametrize("edit", [["--offline", "implementer.model", "other"], ["routes.default", "--clear"]])
+def test_unpinned_thread_uses_adapter_defaults_after_route_edit(instance, codex, thread_catalog, pins, expected, edit):
     cfg, core = instance
     path = cfg.instance_dir / "config.toml"
     with config.edit_config(path) as doc:
         doc["implementer"] = pins
-    assert cli.main(["config", "--offline", "implementer.model", "other"]) == 0
+    assert cli.main(["config", *edit]) == 0
     assert cli.main(["research-thread", "open", "--idle", "test"]) == 0
     opened, = core.store.events(kinds=[rt.OPENED])
     layer = Path(opened.payload["checkout"]).parent / ".codex/config.toml"

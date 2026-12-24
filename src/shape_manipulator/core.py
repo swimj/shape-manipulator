@@ -24,7 +24,7 @@ from . import (
     pr_checks, project_context, replies,
 )
 from .chief_events import APP_ACTION_BY_EVENT
-from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
+from .config import BUILTIN_ROUTES, ROUTE_ERROR, DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
 from .ids import PREFIXES, new_id, short_handle
@@ -75,7 +75,7 @@ JSON_COLUMNS = {"additions", "evidence", "referenced_by", "restack_job", "check_
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
     "id", "handle", "title", "state", "execution", "joined", "merge_policy", "route", "implementer",
-    "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state",
+    "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state", "route_wait",
 )
 
 
@@ -723,7 +723,7 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "implementer", "model", "reasoning_effort", "service_tier",
+            "implementer", "model", "reasoning_effort", "service_tier", "route_wait",
             "feedback_question", "feedback_outcome", "feedback_reply", "check_fix",
         )
         return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p),
@@ -733,7 +733,7 @@ class Core:
         keys = ("id", "handle", "title", "state", "size", "execution", "revision_kept_go")
         entry = {key: p[key] for key in keys}
         entry["route"] = self._route(p)
-        for key in ("urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
+        for key in ("route_wait", "urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
                     "failure", "feedback_question", "feedback_outcome", "restack_attention", "pr_conflicting"):
             if p.get(key):
                 entry[key] = p[key]
@@ -2268,7 +2268,7 @@ class Core:
             events.append(entry)
         routes = settings.route_settings
         context = {
-            "routes": routes,
+            "routes": {name: routes[name] for name in BUILTIN_ROUTES},
             "cursor": cursor,
             "through_seq": through,
             "new_events": events,
@@ -2326,21 +2326,16 @@ class Core:
         self._check_implementer(implementer)
         return {"implementer": implementer}
 
-    def _check_route(self, route: str, cfg: Config | None = None) -> None:
-        if route == "default":
-            return
-        cfg = cfg or self._settings()
-        routes = cfg.route_settings
-        _require(isinstance(route, str) and route in routes, f"route must be one of {', '.join(routes)}")
-        self._check_implementer(routes[route], cfg)
+    def _check_route(self, route: str) -> None:
+        _require(isinstance(route, str) and route in BUILTIN_ROUTES, ROUTE_ERROR)
 
-    def _check_implementer(self, choice: dict[str, str], cfg: Config | None = None) -> None:
+    def _check_implementer(self, choice: dict[str, str]) -> None:
         from . import config, implementer
 
         if choice == {}:
             return
         try:
-            cfg = cfg or config.load(self.instance_dir / "config.toml")
+            cfg = config.load(self.instance_dir / "config.toml")
             cwd = Path(cfg.project.get("repo_path") or self.instance_dir).expanduser()
             implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values, choice)
         except (OSError, ValueError) as exc:
@@ -2382,7 +2377,7 @@ class Core:
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
         cfg = self._settings()
-        self._check_route(route, cfg)
+        self._check_route(route)
         packet_id = new_id("pkt")
         with self.store.transaction():
             members = self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason)

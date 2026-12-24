@@ -39,7 +39,12 @@ ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 DEFAULT_ROUTE_ALIASES = {f"implementer.{key}" for key in PACKET_IMPLEMENTER_KEYS}
-DEFAULT_ROUTE_REQUIRED = "Cannot remove routes.default. Set its model and effort instead."
+BUILTIN_ROUTES = {
+    "default": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
+    "light": {"model": "gpt-6.2-sol", "reasoning_effort": "high"},
+    "complex": {"model": "gpt-6.3-astra", "reasoning_effort": "max"},
+}
+ROUTE_ERROR = f"route must be one of {', '.join(BUILTIN_ROUTES)}"
 
 DEFAULT_MERGE_POLICY = "review"
 CHIEF_PERMISSION_MODES = ("auto", "manual")
@@ -347,7 +352,8 @@ class ImplementerSettings:
     def __init__(self, table: dict, now: datetime | None = None):
         self.now = now or implementer_now()
         self.pins = {key: table[key] for key in IMPLEMENTER_KEYS if key in table}
-        self.values = self.pins.copy()
+        self.fallback = {**BUILTIN_ROUTES["default"], **self.pins}
+        self.values = self.fallback.copy()
         self.expiries: dict[str, datetime] = {}
         overrides = table.get("overrides", {})
         if not isinstance(overrides, dict):
@@ -364,10 +370,15 @@ class ImplementerSettings:
                 self.values[key] = entry["value"]
                 self.expiries[key] = until
 
+    @property
+    def explicit_values(self) -> dict[str, str]:
+        """Legacy inheritance and joins use only the project's own fields."""
+        return {k: v for k, v in self.values.items() if k in self.pins or k in self.expiries}
+
     def label(self, key: str, cfg: Config) -> str:
         from .inspection import public_identifier
 
-        pin = public_identifier(cfg, self.pins.get(key)) or "(unpinned)"
+        pin = public_identifier(cfg, self.fallback.get(key)) or "(unpinned)"
         if key not in self.expiries:
             return pin
         local = self.expiries[key].astimezone()
@@ -378,22 +389,28 @@ class ImplementerSettings:
         return f"{public_identifier(cfg, self.values[key])} (until {when}, then {pin})"
 
 
-def set_implementer_pins(doc: tomlkit.TOMLDocument, pins: dict[str, str]) -> None:
+def set_implementer_pins(doc: tomlkit.TOMLDocument, pins: dict[str, str] | None) -> None:
     """Detach interactive research from the saved route before replacing either pin."""
+    if pins is None and not any(k in doc.get("implementer", {}) for k in PACKET_IMPLEMENTER_KEYS):
+        return
     table = doc.setdefault("implementer", tomlkit.table())
-    if any(key in pins and pins[key] != table.get(key) for key in PACKET_IMPLEMENTER_KEYS):
+    if pins is None or any(key in pins and pins[key] != table.get(key) for key in PACKET_IMPLEMENTER_KEYS):
         policy = doc.setdefault("policy", {})
         if "research_thread_model" not in policy and "research_thread_effort" not in policy:
             # Empty model and absent effort keep catalog defaults even on offline edits.
             policy["research_thread_model"] = table.get("model", "")
             if "reasoning_effort" in table:
                 policy["research_thread_effort"] = table["reasoning_effort"]
-    table.update(pins)
+    if pins is None:
+        for key in PACKET_IMPLEMENTER_KEYS:
+            table.pop(key, None)
+    else:
+        table.update(pins)
 
 
-def route_defaults(implementer: dict) -> dict[str, str]:
-    values = ImplementerSettings(implementer).values
-    return {k: values[k] for k in PACKET_IMPLEMENTER_KEYS if k in values}
+def effective_routes(settings: ImplementerSettings, saved: dict) -> dict[str, dict[str, str]]:
+    default = {key: settings.values[key] for key in PACKET_IMPLEMENTER_KEYS}
+    return {**BUILTIN_ROUTES, "default": default, **saved}
 
 
 def configured_routes(data: dict) -> dict[str, dict[str, str]]:
@@ -408,12 +425,14 @@ def configured_routes(data: dict) -> dict[str, dict[str, str]]:
         validate_identifiers(settings)
     legacy = data.get("policy", {}).get("light_implementers", [])
     if not isinstance(legacy, list) or len(legacy) > 1:
-        raise ValueError("Give each policy.light_implementers entry its own [routes.NAME] table, then remove the list")
+        raise ValueError("Choose one policy.light_implementers entry for routes.light and remove the list")
     if legacy and "light" not in routes:
         validate_packet_implementer(legacy[0])
         if not legacy[0]:
             raise ValueError("empty legacy light implementer")
-        return {**routes, "light": {**route_defaults(data.get("implementer", {})), **legacy[0]}}
+        settings = ImplementerSettings(data.get("implementer", {}))
+        inherited = {k: v for k, v in settings.explicit_values.items() if k in PACKET_IMPLEMENTER_KEYS}
+        return {**routes, "light": {**inherited, **legacy[0]}}
     return dict(routes)
 
 
@@ -424,7 +443,7 @@ def migrate_routes(doc: tomlkit.TOMLDocument) -> None:
     routes = configured_routes(doc)
     if light := routes.get("light"):
         if set(light) != set(PACKET_IMPLEMENTER_KEYS):
-            # The first implementer bootstrap supplies the inherited key.
+            # Resolve the missing legacy field from Codex before migrating.
             return
         doc.setdefault("routes", {}).setdefault("light", light)
     del policy["light_implementers"]
@@ -469,7 +488,16 @@ class Config:
 
     @property
     def route_settings(self) -> dict[str, dict[str, str]]:
-        return {"default": route_defaults(self.implementer), **self.routes}
+        return effective_routes(ImplementerSettings(self.implementer), self.routes)
+
+    def route_warnings(self) -> Iterator[str]:
+        from .inspection import public_identifier
+
+        instance = self.instance_dir.name if self.instance_dir else self.name
+        for name in sorted(self.routes.keys() - BUILTIN_ROUTES.keys()):
+            label = public_identifier(self, name)
+            yield (f"{instance}: route {label} is no longer offered. Keep it until waiting packets start, "
+                   f"then remove it with sm -i {instance} config routes.{label} --clear.")
 
     def research_thread_pins(self) -> dict[str, str]:
         """Read the independent pair, or the original saved route until the first edit."""

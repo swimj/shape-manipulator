@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS packets (
     steer_turn_id TEXT,                  -- turn currently owned by a hand-off dispatcher
     harness       TEXT NOT NULL DEFAULT 'codex',
     joined        INTEGER NOT NULL DEFAULT 0,
+    route_wait    TEXT,                  -- approved, awaiting Codex settings
     stop_reason   TEXT,                  -- plan_ready identifies a planned attached stop
     question      TEXT,                  -- what a blocked run asks Justin
     blocked_seq   INTEGER,               -- identifies this particular stop, even after a restart
@@ -360,7 +361,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 49
+INDEX_VERSION = 50
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -430,6 +431,8 @@ def _on(*kinds: str) -> Callable[[Handler], Handler]:
 
 
 def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
+    if "state" in cols and cols["state"] != "approved":
+        cols["route_wait"] = None
     if cols.get("state") in (*FINISHED_PACKET_STATES, "failed", "deferred"):
         # A failure releases immediately. Later cleanup of that failure cannot release twice.
         conn.execute(f"""UPDATE project_arc SET opening_seq=? WHERE EXISTS (
@@ -1074,6 +1077,11 @@ def _packet_no_go(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_dismissed")
 def _packet_dismissed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="dismissed", decision_note=_str(e.payload.get("note")) or None)
+
+
+@_on("packet_route_waiting")
+def _packet_route_waiting(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, state="approved", route_wait=_str(e.payload.get("reason")))
 
 
 @_on("packet_queued")

@@ -124,6 +124,8 @@ def server(home: Path):
     def change(args: list[str]) -> dict:
         """On Justin's explicit request, run sm config with these arguments on this instance.
         Supply the key, value and any flags as separate strings. Read the key before and after.
+        Routes are routes.default, routes.light and routes.complex. Use --clear to reset a pair
+        to built-in or remove a legacy custom entry.
         """
         code, out, err = _run(home, ["config", *args])
         return {"exit_code": code, "stdout": out, "stderr": err}

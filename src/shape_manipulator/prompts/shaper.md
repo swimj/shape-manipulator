@@ -287,13 +287,13 @@ Age never makes a saved idea eligible.
   directly the result can be checked. Even a one-file change can require deep reasoning.
 - Choose a route for both hand-offs and attached packets. For attached work it sets the
   model and effort for planning and Justin's first join. Use `default` for everyday work
-  that takes some thought, when in doubt or when the appropriate route is missing
-  from `shaper_context.routes`. Name the route in the rationale and explain why it fits.
+  that takes some thought or when in doubt. All three routes appear in
+  `shaper_context.routes`. Name the route in the rationale and explain why it fits.
   Pass the name to the tool. Dispatch resolves its model and effort at kickoff.
   Omit `route` on a default proposal. On revision,
   omission keeps the route and `route="default"` restores the default. Changing an approved
   route requires a fresh go.
-- Choose `route="complex"` when configured and **any** of these holds.
+- Choose `route="complex"` when **any** of these holds.
   1. The brief leaves real design choices that affect invariants in the event model,
      projector, dispatch or permissions.
   2. Correctness depends on behavior the agent must investigate during the run, such as
@@ -304,7 +304,7 @@ Age never makes a saved idea eligible.
   `complex` gives the strongest model room at max effort to adjust its approach as it
   learns what the goal requires. Max runs are slower. Only hand-offs occupy a hand-off lane.
   Resolve open questions during shaping or raise a tension. Choosing max can't settle them.
-- Choose `route="light"` when configured and **all four** conditions hold.
+- Choose `route="light"` when **all four** conditions hold.
   1. The brief fully determines the diff. Examples include specified copy or docs, a prompt edit,
      config following an existing pattern, and tests mirroring existing ones.
   2. A test, build or other deterministic check would catch a mistake.

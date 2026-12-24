@@ -286,6 +286,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             detail_fields += ",p.feedback_outcome,p.feedback_reply"
         if index_version >= 46:
             detail_fields += ",p.check_fix"
+        detail_fields += ",p.route_wait" if index_version >= 50 else ",NULL AS route_wait"
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
         if index_version >= 30:
@@ -295,7 +296,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         # A waiting chain can take the next lane when its parent merges.
         # Keep Run next available on the ready approval behind it.
         front = next((p for p in packets if can_prioritize(p)), None)
-        queue_front_id = front["id"] if front and not front.get("waiting_on") else None
+        queue_front_id = front["id"] if front and not (front.get("waiting_on") or front.get("route_wait")) else None
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         routes = cfg.route_settings
         for packet in packets:

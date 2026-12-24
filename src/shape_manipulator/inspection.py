@@ -41,13 +41,15 @@ def public_identifier(cfg: config.Config, value: Any, pattern: str = r"[\w./+~-]
 def public_routes(cfg: config.Config, settings: config.ImplementerSettings, routes: dict) -> dict:
     """Keep the effective pair and both fallbacks at the same point in time."""
     public = partial(public_identifier, cfg)
-    default = {k: public(settings.values[k]) for k in config.PACKET_IMPLEMENTER_KEYS if k in settings.values}
-    overrides = {k: {"until": settings.expiries[k].isoformat(), "pinned": public(settings.pins.get(k))}
+    result = {}
+    for name, pair in config.effective_routes(settings, routes).items():
+        saved = any(k in settings.pins for k in config.PACKET_IMPLEMENTER_KEYS) if name == "default" else name in routes
+        result[public(name)] = {**{k: public(v) for k, v in pair.items()}, "source": "saved" if saved else "built-in"}
+    overrides = {k: {"until": settings.expiries[k].isoformat(), "pinned": public(settings.fallback[k])}
                  for k in config.PACKET_IMPLEMENTER_KEYS if k in settings.expiries}
     if overrides:
-        default["overrides"] = overrides
-    return {"default": default, **{public(name): {k: public(v) for k, v in pair.items()}
-                                  for name, pair in routes.items() if name != "default"}}
+        result["default"]["overrides"] = overrides
+    return result
 
 
 def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | str | None:

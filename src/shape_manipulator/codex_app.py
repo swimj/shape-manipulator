@@ -221,13 +221,15 @@ def _effective_settings(server: AppServer, response: dict[str, Any],
     return {"model": model, "reasoning_effort": effort, "service_tier": response.get("serviceTier") or "default"}
 
 
-def discover_settings(server: AppServer, cwd: Path, settings: dict[str, str],
+def discover_settings(server: AppServer, cwd: Path, legacy_pins: dict[str, str] | None = None,
                       catalog: list[dict[str, Any]] | None = None) -> dict[str, str]:
-    """Resolve missing pins in the project without starting a model turn."""
+    """Read the shared tier. Only legacy light migration needs the Codex pair."""
     response = server.request("thread/start", {
         "ephemeral": True, "cwd": str(cwd), "approvalPolicy": "never", "sandbox": "workspace-write",
-        **_thread_options(settings, {}),
+        **_thread_options(legacy_pins or {}, {}),
     })
+    if legacy_pins is None:
+        return {"service_tier": response.get("serviceTier") or "default"}
     return _effective_settings(server, response, catalog)
 
 

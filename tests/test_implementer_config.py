@@ -21,6 +21,7 @@ from shape_manipulator.overview import snapshot
 
 @pytest.fixture
 def catalog(tmp_path, monkeypatch):
+    monkeypatch.setitem(config.BUILTIN_ROUTES, "default", {"model": "first", "reasoning_effort": "high"})
     path = config.root() / "demo" / "config.toml"
     config.init(path, project_name="demo")
     with config.edit_config(path) as doc:
@@ -54,7 +55,7 @@ def test_list_and_edit_model_effort_and_tier(catalog, capsys):
     path, factory, server = catalog
     assert cli.main(["config"]) == 0
     assert capsys.readouterr().out.splitlines()[-4:] == [
-        'routes = {"default": {"model": "first", "reasoning_effort": "high"}}',
+        "routes = " + json.dumps({k: {**v, "source": "built-in"} for k, v in config.BUILTIN_ROUTES.items()}),
         "  model choices: first, second, legacy",
         "  reasoning_effort choices: low, high",
         "implementer.service_tier = default  (choices: default, priority, fast)  (all routes)",
@@ -106,7 +107,7 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     path, factory, _ = catalog
     command = ["config", "routes.light"]
     assert cli.main(command) == 0
-    assert "routes.light = (unset)" in capsys.readouterr().out
+    assert '"source": "built-in"' in capsys.readouterr().out
     factory.assert_not_called()
 
     assert cli.main([*command, "first", "--effort", "low"]) == 0
@@ -116,14 +117,16 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     assert cli.main([*command, "second"]) == 0 and path.read_bytes() == saved
     cfg = config.load(path)
     light = {"model": "second", "reasoning_effort": "low"}
-    assert cli.main(["config", "routes.batch", "first", "--effort", "low"]) == 0
+    assert cli.main(["config", "routes.complex", "first", "--effort", "low"]) == 0
     cfg = config.load(path)
-    choices = {"light": light, "batch": {"model": "first", "reasoning_effort": "low"}}
+    choices = {"light": light, "complex": {"model": "first", "reasoning_effort": "low"}}
     assert cfg.routes == choices and cfg.implementer == {}
     core = cli._core(cfg)
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
-    assert core.shaper_context(shaper)["routes"] == {"default": {}, **choices}
-    assert core.config_view(chief)["routes"] == {"default": {}, **choices}
+    assert core.shaper_context(shaper)["routes"] == {**config.BUILTIN_ROUTES, **choices}
+    assert core.config_view(chief)["routes"] == {
+        k: {**v, "source": "saved" if k in choices else "built-in"}
+        for k, v in {**config.BUILTIN_ROUTES, **choices}.items()}
     item = core.intake_add(chief, "Hide the button")["id"]
     args = (shaper, "Button", "S", "Hide the button", [item], "Checked by the UI test")
     pid = core.packet_propose(*args, route="light")["id"]
@@ -133,38 +136,36 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     capsys.readouterr()
     assert cli.main(["config"]) == 0
     listing = capsys.readouterr().out
-    assert '"light": {"model": "second", "reasoning_effort": "low"}' in listing
+    assert '"light": {"model": "second", "reasoning_effort": "low", "source": "saved"}' in listing
     assert "choices: first, second, legacy" in listing
     factory.reset_mock()
     assert cli.main([*command, "--clear"]) == 0
-    assert config.load(path).routes == {"batch": choices["batch"]}
+    assert config.load(path).routes == {"complex": choices["complex"]}
     factory.assert_not_called()
 
 
-def test_route_edits_reach_context_and_proposal_validation_on_the_same_core(catalog, capsys):
+def test_route_edits_reach_context_and_proposals_without_catalog_checks(catalog, capsys):
     path, _, _ = catalog
     core = cli._core(config.load(path))
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
-    command = ["config", "routes.batch"]
+    command = ["config", "routes.complex"]
 
     def propose():
         item = core.intake_add(chief, "Adjust a label")["id"]
-        core.packet_propose(shaper, "Label", "S", "Edit the label", [item], "Mechanical", route="batch")
+        core.packet_propose(shaper, "Label", "S", "Edit the label", [item], "Mechanical", route="complex")
 
-    assert core.shaper_context(shaper)["routes"] == {"default": {}}
+    assert core.shaper_context(shaper)["routes"] == config.BUILTIN_ROUTES
     assert cli.main([*command, "first"]) == 0
-    assert core.shaper_context(shaper)["routes"]["batch"] == {"model": "first", "reasoning_effort": "high"}
+    assert core.shaper_context(shaper)["routes"]["complex"] == {"model": "first", "reasoning_effort": "high"}
     propose()
 
-    # A replacement saved offline must still pass the catalog check at proposal time.
+    # Proposal choices are stable even if the mini lacks the selected effort.
     assert cli.main([*command, "second", "--offline", "--effort", "high"]) == 0
-    assert core.shaper_context(shaper)["routes"]["batch"] == {"model": "second", "reasoning_effort": "high"}
-    with pytest.raises(HandleError, match="Unsupported implementer.reasoning_effort"):
-        propose()
+    assert core.shaper_context(shaper)["routes"]["complex"] == {"model": "second", "reasoning_effort": "high"}
+    propose()
     assert cli.main([*command, "--clear"]) == 0
-    assert core.shaper_context(shaper)["routes"] == {"default": {}}
-    with pytest.raises(HandleError, match="route must be"):
-        propose()
+    assert core.shaper_context(shaper)["routes"] == config.BUILTIN_ROUTES
+    propose()
     assert "restart" not in capsys.readouterr().out
 
 
@@ -304,13 +305,13 @@ def test_offline_set_and_clear_replace_only_the_named_route(catalog):
     cfg = config.load(path)
     cfg.policy["light_implementers"] = [{"model": "first", "reasoning_effort": "high"}]
     path.write_text(config.render(cfg))
-    assert cli.main(["config", "routes.batch", "unlisted", "--offline", "--effort", "low"]) == 0
+    assert cli.main(["config", "routes.complex", "unlisted", "--offline", "--effort", "low"]) == 0
     assert cli.main(["config", "routes.light", "--clear"]) == 0
     saved = tomllib.loads(path.read_text())
     assert "light_implementers" not in saved["policy"]
-    assert saved["routes"] == {"batch": {"model": "unlisted", "reasoning_effort": "low"}}
+    assert saved["routes"] == {"complex": {"model": "unlisted", "reasoning_effort": "low"}}
     before = path.read_bytes()
-    assert cli.main(["config", "routes.default", "--clear"]) != 0
+    assert cli.main(["config", "routes.default", "--clear"]) == 0
     assert before == path.read_bytes()
     factory.assert_not_called()
 
@@ -332,7 +333,7 @@ def test_propose_revise_and_decide_packet_settings(catalog, execution):
     low = {"reasoning_effort": "low"}
     second = {"model": "second", **low}
     with config.edit_config(path) as doc:
-        doc["routes"] = {"light": {"model": "first", **low}, "batch": second}
+        doc["routes"] = {"light": {"model": "first", **low}, "complex": second}
         doc["implementer"] = {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
     cfg = config.load(path)
     core = cli._core(cfg)
@@ -347,12 +348,12 @@ def test_propose_revise_and_decide_packet_settings(catalog, execution):
     assert "Light route" in cli.board(cfg, core.store, path.parent)
     view = snapshot(cfg)
     assert view["implementer_routes"] == {"default": {"model": "first", "reasoning_effort": "high"},
-                                          "light": {"model": "first", "reasoning_effort": "low"}, "batch": second}
+                                          "light": {"model": "first", "reasoning_effort": "low"}, "complex": second}
     assert view["packets"][0]["route"] == "light"
     core.packet_revise(shaper, pid, "Change two labels", "Mechanical")
     assert core.packet_get(chief, pid)["route"] == "light"
-    core.packet_revise(shaper, pid, "Change two labels", "Mechanical", route="batch")
-    assert core.packet_get(chief, pid, view="current")["route"] == "batch"
+    core.packet_revise(shaper, pid, "Change two labels", "Mechanical", route="complex")
+    assert core.packet_get(chief, pid, view="current")["route"] == "complex"
     core.packet_revise(shaper, pid, "Change two labels", "Mechanical", route="default")
     row, = snapshot(cfg, view="live")["packets"]
     assert row["route"] == "default" and row["model"] is None and row["reasoning_effort"] is None
@@ -360,8 +361,8 @@ def test_propose_revise_and_decide_packet_settings(catalog, execution):
     core.packet_route(chief, pid, {})
     factory.assert_not_called()
     assert core.packet_get(chief, pid)["implementer"] == {}
-    core.packet_route(chief, pid, route="batch")
-    assert core.packet_get(chief, pid)["route"] == "batch"
+    core.packet_route(chief, pid, route="complex")
+    assert core.packet_get(chief, pid)["route"] == "complex"
     with pytest.raises(HandleError, match="Unsupported implementer.reasoning_effort"):
         core.packet_route(chief, pid, {"model": "second", "reasoning_effort": "high"})
     core.packet_route(chief, pid, {"model": "first"})
@@ -384,19 +385,19 @@ def test_propose_revise_and_decide_packet_settings(catalog, execution):
 
 
 @pytest.mark.parametrize("execution", ["handoff", "attached"])
-def test_shaper_cannot_route_without_light_choices(catalog, execution):
+def test_cannot_select_custom_route(catalog, execution):
     path, factory, _ = catalog
     core = cli._core(config.load(path))
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     item = core.intake_add(chief, "Simplify label")["id"]
     args = (shaper, "Label", "S", "Edit label", [item], "One file")
     with pytest.raises(HandleError, match="route must be"):
-        core.packet_propose(*args, route="light", execution=execution)
+        core.packet_propose(*args, route="custom", execution=execution)
     pid = core.packet_propose(*args, execution=execution)["id"]
     with pytest.raises(HandleError, match="route must be"):
-        core.packet_revise(shaper, pid, "Edit label", "Mechanical", route="light")
+        core.packet_revise(shaper, pid, "Edit label", "Mechanical", route="custom")
     with pytest.raises(HandleError, match="route must be"):
-        core.packet_decide(chief, pid, "go", route="light")
+        core.packet_decide(chief, pid, "go", route="custom")
     factory.assert_not_called()
     with pytest.raises(HandleError, match="only model and reasoning_effort"):
         core.packet_route(chief, pid, {"service_tier": "priority"})
@@ -433,14 +434,13 @@ def test_switch_to_attached_keeps_route_unless_overridden(catalog, before, overr
 def test_repair_unknown_offline_model_before_first_bootstrap(catalog, capsys):
     path, _, server = catalog
     assert cli.main(["config", "--offline", "implementer.model", "typo"]) == 0
-    before = path.read_bytes()
     assert cli.main(["config"]) == 0
     assert '"model": "typo"' in (out := capsys.readouterr().out) and "model choices: first, second, legacy" in out
-    assert path.read_bytes() == before
-    assert cli.main(["config", "implementer.model", "first"]) == 0
+    assert config.load(path).implementer == {"model": "typo", "service_tier": "default"}
     probe = server.request.call_args
     assert probe.args[0] == "thread/start" and "model" not in probe.args[1]
-    assert config.load(path).implementer == {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
+    assert cli.main(["config", "implementer.model", "first"]) == 0
+    assert config.load(path).implementer == {"model": "first", "service_tier": "default"}
 
 
 def test_catalog_helps_repair_a_preexisting_unknown_model(catalog, capsys):
@@ -478,7 +478,7 @@ def test_app_server_unavailable_requires_explicit_override(catalog, capsys, pinn
     assert cli.main(["config", "--offline", "implementer.model", "custom"]) == 0
     expected = {"model": "custom"}
     if pinned:
-        expected.update(reasoning_effort="high", service_tier="default")
+        expected.update(service_tier="default")
     assert config.load(path).implementer == expected
     factory.assert_not_called()
 
@@ -497,7 +497,7 @@ def test_bulk_light_routes_validate_inherited_tier_before_writing(catalog, capsy
     command = ["config", "--all-instances", "routes.light"]
     before = [p.read_bytes() for p in (demo, alpha)]
     assert cli.main([*command, "second"]) == 1
-    assert "alpha: Unsupported implementer.service_tier" in capsys.readouterr().err
+    assert "alpha: routes.light: Unsupported implementer.service_tier" in capsys.readouterr().err
     assert [p.read_bytes() for p in (demo, alpha)] == before
     assert cli.main([*command, "first"]) == 0
     assert "restart" not in capsys.readouterr().out
@@ -637,7 +637,7 @@ def test_replace_clear_and_plain_set_affect_only_the_named_override(catalog, mon
     assert cli.main(["config", "implementer.reasoning_effort", "low"]) == 0
     now += timedelta(days=3)
     settings = config.load(path).implementer
-    assert settings == {"model": "first", "reasoning_effort": "low", "service_tier": "default"}
+    assert settings == {"reasoning_effort": "low", "service_tier": "default"}
 
 
 def test_overlapping_overrides_validate_the_model_at_each_expiry(catalog, monkeypatch, capsys):
@@ -760,7 +760,7 @@ def test_public_catalog_matches_edits_without_pinning(catalog, capsys):
     factory.assert_not_called()
     assert cli.main(["config", "--json", "--catalog"]) == 0
     response = json.loads(capsys.readouterr().out)
-    assert response["defaults"] == {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
+    assert response["defaults"] == {"service_tier": "default"}
     models = response["models"]
     assert models == {
         "first": {"reasoning_effort": ["low", "high"], "default_effort": "high",
@@ -775,7 +775,7 @@ def test_public_catalog_matches_edits_without_pinning(catalog, capsys):
     for model, choices in models.items():
         for effort in ("low", "high", "unknown"):
             accepted = effort in choices["reasoning_effort"]
-            assert (cli.main(["config", "routes.small", model, "--effort", effort]) == 0) == accepted
+            assert (cli.main(["config", "routes.light", model, "--effort", effort]) == 0) == accepted
         assert cli.main(["config", "implementer.reasoning_effort", "low"]) == 0
         assert cli.main(["config", "implementer.model", model]) == 0
         for tier in ("fast", "priority", "custom", "default"):
@@ -840,7 +840,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     public = inspection.public_config(path.parent)
     assert cli.main(["config", "--json"]) == 0
     view = json.loads(capsys.readouterr().out)
-    digest = json.dumps([path.parent.name, public], sort_keys=True).encode()
+    digest = json.dumps([path.parent.name, public, config.BUILTIN_ROUTES], sort_keys=True).encode()
     assert view["revision"] == hashlib.sha256(digest).hexdigest()
 
     groups = view["groups"]
@@ -860,11 +860,10 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
         assert set(public["agents"][role]) == {"agent", "model", "effort"}
         expected.remove(f"agents.{role}")
         expected.update(f"policy.{role}_{key}" for key in public["agents"][role])
-    expected.add("routes.NAME")
     keys = [[row["key"] for row in group["rows"]] for group in groups]
     assert sorted(key for group in keys for key in group) == sorted(expected)
     assert keys == [
-        ["routes.default", "routes.small", "routes.NAME", "implementer.service_tier",
+        ["routes.default", "routes.light", "routes.complex", "routes.small", "implementer.service_tier",
          "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit", "timer_seconds.dispatcher"],
         ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_permission_mode",
          "policy.chief_shell", "policy.chief_live_notices", "policy.chief_idle_seconds", "policy.sync_interval_days",
@@ -898,15 +897,15 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit", "policy.chief_shell", "policy.chief_idle_seconds",
                 "policy.chief_permission_mode", "policy.chief_live_notices", "policy.research_thread_timeout_seconds",
-                *SHAPER_EDITS, *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.NAME",
+                *SHAPER_EDITS, *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.default", "routes.light", "routes.complex",
                 "implementer.service_tier"}
     assert set(EDITABLE) == expected
-    assert expected | {"routes.default"} == {key for key, row in rows.items() if row.get("editable")}
-    assert rows["routes.default"]["note"] == EDITABLE["routes.NAME"]
+    assert expected == {key for key, row in rows.items() if row.get("editable")}
+    assert rows["routes.default"]["note"] == EDITABLE["routes.default"]
     assert "all routes" in rows["implementer.service_tier"]["title"]
     for key, note in EDITABLE.items():
         assert note and note in help_text and rows[key]["note"] == note
-        assert cli._config_key(key.replace("NAME", "small"))
+        assert cli._config_key(key)
     assert all(row["note"] for row in rows.values())
     assert rows["project.merge_policy"]["restart"] and not rows["policy.chief_shell"]["restart"]
     assert not rows["service.runbook"]["restart"]
@@ -950,9 +949,9 @@ def test_confirmed_route_and_override_edits(catalog, capsys):
         assert not capsys.readouterr().out
         return public_rows(capsys)[1]
 
-    rows = edit("--effort=low", "--", "routes.small", "second")
-    assert rows["routes.small"]["value"] == "second" and rows["routes.small"]["effort"] == "low"
-    assert "routes.small" not in edit("--clear", "--", "routes.small")
+    rows = edit("--effort=low", "--", "routes.light", "second")
+    assert rows["routes.light"]["value"] == "second" and rows["routes.light"]["effort"] == "low"
+    assert edit("--clear", "--", "routes.light")["routes.light"]["routeSource"] == "built-in"
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     rows = edit("--until=" + until, "--", "implementer.reasoning_effort", "low")
     assert rows["routes.default"]["overrides"]["reasoning_effort"]["pinned"] == "high"
@@ -1211,18 +1210,18 @@ def test_batch_route_tier_and_override_expiries(catalog, capsys):
     path, _, _ = catalog
     revision, _ = public_rows(capsys)
     before = path.read_bytes()
-    edits = {"routes.quick": {"value": "second"}, "implementer.service_tier": {"value": "fast"}}
+    edits = {"routes.light": {"value": "second"}, "implementer.service_tier": {"value": "fast"}}
     assert batch(revision, edits) == 1
-    assert "routes.quick" in capsys.readouterr().err and path.read_bytes() == before
+    assert "routes.light" in capsys.readouterr().err and path.read_bytes() == before
     edits["implementer.service_tier"]["value"] = "default"
     assert batch(revision, edits) == 0
-    assert config.load(path).routes["quick"] == {"model": "second", "reasoning_effort": "low"}
+    assert config.load(path).routes["light"] == {"model": "second", "reasoning_effort": "low"}
     revision, _ = public_rows(capsys)
     before = path.read_bytes()
     assert batch(revision, {"implementer.service_tier": {"value": "fast"}}) == 1
-    assert "routes.quick" in capsys.readouterr().err
+    assert "routes.light" in capsys.readouterr().err
     until = datetime.now(UTC) + timedelta(hours=1)
-    edits = {"routes.quick": {"clear": True},
+    edits = {"routes.light": {"clear": True},
              "implementer.model": {"value": "second", "until": (until + timedelta(hours=1)).isoformat()},
              "implementer.reasoning_effort": {"value": "low", "until": until.isoformat()}}
     assert batch(revision, edits) == 1
@@ -1241,7 +1240,7 @@ def test_batch_route_tier_and_override_expiries(catalog, capsys):
     {"roles.chief": {"value": "secret"}}, {"policy.sync_interval_days": {"value": "1"}},
     {"routes.pinned": {"value": "first"}}, {"routes.NAME": {"value": "first"}},
     {"policy.research_thread_model": {"clear": True}}, {"policy.handoff_lanes": {"value": "1", "until": "22:00"}},
-    {"implementer.model": {"value": "second", "effort": "low"}}, {"routes.quick": {"value": 42}},
+    {"implementer.model": {"value": "second", "effort": "low"}}, {"routes.light": {"value": 42}},
 ])
 def test_batch_rejects_malformed_or_private_edits(catalog, capsys, edits):
     path, factory, _ = catalog
@@ -1256,10 +1255,10 @@ def test_batch_redacts_errors_and_refuses_hidden_rows(catalog, capsys, monkeypat
     monkeypatch.setenv(command_log.CALLER_ENV, "app")
     with config.edit_config(path) as doc:
         doc["implementer"] = {"model": "private:model", "reasoning_effort": "low", "service_tier": "default"}
-        doc["routes"] = {"hidden": {"model": "private:route", "reasoning_effort": "high"}}
+        doc["routes"] = {"light": {"model": "private:route", "reasoning_effort": "high"}}
     before = path.read_bytes()
     revision, _ = public_rows(capsys)
-    for key in ("implementer.model", "routes.hidden"):
+    for key in ("implementer.model", "routes.light"):
         assert batch(revision, {key: {"value": "first"}}) == 1
         assert "not publicly editable" in capsys.readouterr().err
     factory.assert_not_called()
@@ -1281,14 +1280,14 @@ def test_batch_rejects_one_bad_value_without_pinning_or_restarting(catalog, caps
     before = path.read_bytes()
     revision, _ = public_rows(capsys)
     edits = {"policy.chief_idle_seconds": {"value": "3600"}, "implementer.model": {"value": "first"},
-             "routes.quick": {"value": "second", "effort": "invalid"}}
+             "routes.light": {"value": "second", "effort": "invalid"}}
     assert batch(revision, edits, "--restart") == 1
-    assert "routes.quick: Unsupported implementer.reasoning_effort 'invalid'" in capsys.readouterr().err
+    assert "routes.light: Unsupported implementer.reasoning_effort 'invalid'" in capsys.readouterr().err
     assert path.read_bytes() == before
     restart.assert_not_called()
     row = command_log.recent(path.parent, "config", 1)[0]
     assert row["caller"] == "app" and row["exit_code"] == 1
-    assert all(private not in json.dumps(row) for private in ("quick", "first", '"second"', "invalid"))
+    assert all(private not in json.dumps(row) for private in ("routes.light", "first", '"second"', "invalid"))
 
 
 def test_batch_redacts_route_validation_and_catalog_choices(catalog, capsys):
@@ -1337,13 +1336,13 @@ def test_default_route_aliases_and_packet_resolution(catalog, capsys):
     assert cli.main(["config", "implementer.model", "first"]) == 0
     assert cli.main(["config", "implementer.reasoning_effort", "high"]) == 0
     assert cli.main(command) == 0
-    assert 'routes.default = {"model": "first", "reasoning_effort": "high"}' in capsys.readouterr().out
+    assert 'routes.default = {"model": "first", "reasoning_effort": "high", "source": "saved"}' in capsys.readouterr().out
     assert cli.main([*command, "first", "--effort", "low"]) == 0
     cfg = config.load(path)
     for choice in ({}, {"model": "second"}, {"reasoning_effort": "high"}):
         route = "pinned" if choice else "default"
         result = implementer.kickoff_settings(cfg, path.parent, {"route": route, "implementer": choice},
-                                              Mock(cwd=path.parent))
+                                              path.parent)
         assert result.applied_route == route and result.requested == choice
         assert result.values == {"model": "first", "reasoning_effort": "low", "service_tier": "default", **choice}
 
@@ -1356,8 +1355,6 @@ def test_default_route_bulk_and_offline(catalog, capsys):
     other = pinned_instance("other", tier="priority")
     before = [p.read_bytes() for p in (demo, other)]
     command = ["config", "--all-instances", "routes.default"]
-    assert cli.main([*command, "--clear"]) != 0
-    assert "Cannot remove routes.default" in capsys.readouterr().err
     assert cli.main([*command, "second"]) == 1
     assert "other: Unsupported implementer.service_tier" in capsys.readouterr().err
     assert [p.read_bytes() for p in (demo, other)] == before
@@ -1365,13 +1362,18 @@ def test_default_route_bulk_and_offline(catalog, capsys):
     for path in (demo, other):
         assert config.load(path).route_settings["default"] == {"model": "first", "reasoning_effort": "high"}
 
+    assert cli.main([*command, "--clear"]) == 0
+    for path in (demo, other):
+        assert "model" not in config.load(path).implementer
+        assert config.load(path).route_settings["default"] == config.BUILTIN_ROUTES["default"]
+
 
 def test_default_batch_alias_conflicts_and_clear(catalog, capsys):
     path, _, _ = catalog
     revision, _ = public_rows(capsys)
     before = path.read_bytes()
-    assert batch(revision, {"routes.default": {"clear": True}}) == 1
-    assert "Cannot remove routes.default" in capsys.readouterr().err
+    assert batch(revision, {"routes.default": {"clear": True}, "implementer.model": {"value": "first"}}) == 1
+    assert "Conflicting edits" in capsys.readouterr().err
     edit = {"routes.default": {"value": "second"}, "policy.handoff_lanes": {"value": "3"}}
     for edits in ({"implementer.model": {"value": "first"}, **edit},
                   {**edit, "implementer.reasoning_effort": {"value": "high"}}):
@@ -1445,3 +1447,81 @@ def test_default_route_validates_saved_pair_at_override_expiry(catalog, capsys):
     assert batch(revision, {"routes.default": {"value": "second", "effort": "high"}}) == 1
     assert capsys.readouterr().err.count("Unsupported implementer.reasoning_effort 'high'") == 2
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["default", "light", "complex"])
+def test_clear_saved_pair_even_when_builtin_missing(catalog, capsys, name):
+    path, factory, _ = catalog
+    key = "routes." + name
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "second", "reasoning_effort": "low", "service_tier": "priority",
+                              "overrides": {"model": {"value": "first", "until": datetime.now(UTC) + timedelta(days=1)}}}
+        doc["routes"] = {"light": config.BUILTIN_ROUTES["light"], "complex": config.BUILTIN_ROUTES["complex"]}
+    revision, rows = public_rows(capsys)
+    assert rows[key]["routeSource"] == "saved" and rows[key]["builtIn"] == config.BUILTIN_ROUTES[name]
+    assert batch(revision, {key: {"clear": True}}) == 0
+    revision, rows = public_rows(capsys)
+    assert rows[key]["routeSource"] == "built-in"
+    cfg = config.load(path)
+    assert cfg.research_thread_pins() == {"model": "second", "effort": "low"}
+    assert cfg.implementer["service_tier"] == "priority" and "model" in cfg.implementer["overrides"]
+    if name == "default":
+        assert "model" not in cfg.implementer and "reasoning_effort" not in cfg.implementer
+    else:
+        assert name not in cfg.routes
+    assert batch(revision, {"project.merge_policy": {"value": "auto"}}) == 0
+    factory.assert_not_called()
+
+
+def test_legacy_custom_route_is_read_only_and_removable(catalog, capsys):
+    from shape_manipulator import upgrade
+
+    path, _, _ = catalog
+    pair = {"model": "second", "reasoning_effort": "low"}
+    with config.edit_config(path) as doc:
+        del doc["project"]["repo_path"]
+        doc["project"]["name"] = "other"
+        doc["routes"] = {"batch": pair}
+    for command in (lambda: upgrade._prepare(path.parent, wait=True), lambda: cli.main(["config"])):
+        assert command() == 0
+        warning = capsys.readouterr().err
+        assert "batch is no longer offered" in warning and "sm -i demo config routes.batch --clear" in warning
+    cfg = config.load(path)
+    core = cli._core(cfg)
+    assert core.shaper_context(Caller.for_role("shaper"))["routes"] == config.BUILTIN_ROUTES
+    revision, rows = public_rows(capsys)
+    assert not rows["routes.batch"].get("editable")
+    for name in ("batch", "custom"):
+        key = "routes." + name
+        assert cli.main(["config", key, "first", "--offline", "--effort", "high"]) == 1
+        assert config.ROUTE_ERROR in capsys.readouterr().err
+        assert batch(revision, {key: {"value": "first"}}) == 1
+        assert config.ROUTE_ERROR in capsys.readouterr().err
+    assert config.load(path).routes == {"batch": pair}
+    core.store.append("packet_proposed", actor="shaper:old", subject="pkt_old", payload={"route": "batch"})
+    core.store.append("packet_merged", actor="harvester", subject="pkt_old", payload={})
+    assert cli.main(["config", "routes.batch", "--clear"]) == 0
+    assert not config.load(path).routes
+    core.store.rebuild_index()
+    assert core.packet_get(Caller.for_role("chief"), "pkt_old")["route"] == "batch"
+
+
+def test_missing_default_allows_shared_tier_and_other_edits(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    monkeypatch.setitem(config.BUILTIN_ROUTES["default"], "model", "absent")
+    assert cli.main(["config", "implementer.service_tier", "default"]) == 0
+    capsys.readouterr()
+    revision, _ = public_rows(capsys)
+    assert batch(revision, {"routes.light": {"value": "second", "effort": "low"},
+                            "project.merge_policy": {"value": "auto"}}) == 0
+    assert config.load(path).routes["light"] == {"model": "second", "reasoning_effort": "low"}
+
+
+def test_reset_rechecks_builtin_preview(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "second", "reasoning_effort": "low"}
+    revision, _ = public_rows(capsys)
+    monkeypatch.setitem(config.BUILTIN_ROUTES["default"], "model", "new-release")
+    assert batch(revision, {"routes.default": {"clear": True}}) == 1
+    assert config.load(path).implementer["model"] == "second"

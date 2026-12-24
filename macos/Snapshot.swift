@@ -147,7 +147,7 @@ struct Packet: Codable, Identifiable {
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
     let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
-    let stop_reason, attach_command, restack_note: String?
+    let stop_reason, attach_command, restack_note, route_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
     let restack_attention, pr_conflicting: Int?
@@ -225,7 +225,7 @@ struct Packet: Codable, Identifiable {
             return RouteSettings(model: model, reasoning_effort: reasoning_effort).label.map { "Pinned · " + $0 }
         }
         if route != "default", let routes, routes[route] == nil {
-            return "Route: " + route + " → instance default" + (routes["default"]?.label.map { " · " + $0 } ?? "")
+            return "Route: " + route + " · settings unavailable"
         }
         let settings = routes?[route]
         return "Route: " + route + (settings?.label.map { " → currently " + $0 } ?? "")
@@ -252,6 +252,7 @@ struct Packet: Codable, Identifiable {
     }
 
     var dependencyNote: String? {
+        if let route_wait { return route_wait }
         guard let waiting_on else { return nil }
         return "Waiting on " + waiting_on + (dependency_issue.map { " · parent " + $0 } ?? "")
     }
@@ -577,8 +578,8 @@ struct InstanceSettings: Codable {
 
         var visibleRows: [Setting] {
             // Older minis edit the two aliases and send a redundant read-only route.
-            guard rows.contains(where: { $0.key == "implementer.model" }) else { return rows }
-            return rows.filter { !$0.isDefaultRoute || $0.editable == true }
+            let aliases = rows.contains { $0.key == "implementer.model" }
+            return rows.filter { $0.key != "routes.NAME" && (!aliases || !$0.isDefaultRoute || $0.editable == true) }
         }
     }
     let revision: String
@@ -621,10 +622,16 @@ struct Setting: Codable, Identifiable {
     var catalogDefault: Bool?
     var source, defaultValue: String?
 
-    var canReset: Bool { editable == true && source == "saved" && defaultValue != nil }
+    var routeSource: String?
+    var builtIn: RouteSettings?
+
+    var canReset: Bool {
+        guard editable == true else { return false }
+        if isRoute { return routeSource == "saved" && builtIn != nil }
+        return source == "saved" && defaultValue != nil
+    }
 
     var isDefaultRoute: Bool { key == "routes.default" }
-    var removable: Bool { isRoute && !adding && !isDefaultRoute }
 
     var overrideFields: [Setting] {
         guard isDefaultRoute && editable == true else { return [] }
@@ -656,17 +663,17 @@ struct Setting: Codable, Identifiable {
     var id: String { key }
     var isRoute: Bool { key.hasPrefix("routes.") }
     var isRunbook: Bool { key == "service.runbook" }
-    var adding: Bool { key == "routes.NAME" }
     var implementer: Bool { key.hasPrefix("implementer.") }
     var displayed: String {
         if let source {
             return "\(value ?? "No effort setting") (\(source))"
         }
-        if adding { return "(unset)" }
         if catalogDefault == true { return "Catalog default" }
         if modelEfforts == true && key.hasSuffix("_effort") && value == nil { return "No effort setting" }
         let current = value ?? (isRoute || implementer ? "(unpinned)" : "(unset)")
-        if isRoute { return routeLabel(model: saved("model"), effort: saved("reasoning_effort")) }
+        if isRoute {
+            return routeLabel(model: saved("model"), effort: saved("reasoning_effort")) + (routeSource.map { " (\($0))" } ?? "")
+        }
         if let until { return "\(current) (until \(until), then \(pinned ?? "(unpinned)"))" }
         return current
     }
@@ -675,7 +682,6 @@ struct Setting: Codable, Identifiable {
 struct SettingEdit: Identifiable {
     var id: String { key }
     let setting: Setting
-    var name = ""
     var value: String
     var effort: String
     var until = ""
@@ -690,15 +696,19 @@ struct SettingEdit: Identifiable {
         until = setting.until ?? ""
     }
 
-    var key: String { setting.adding ? "routes." + name : setting.key }
+    var key: String { setting.key }
     var proposed: String {
         if let automatic { return automatic }
         if setting.source != nil { return "\(value) (\(clear ? "default" : "saved"))" }
         if clear && setting.isRunbook { return "(unset)" }
-        if clear { return setting.isRoute ? "(removed)" : setting.pinned ?? "(unpinned)" }
         if setting.isRoute {
+            if clear, let pair = setting.builtIn {
+                return setting.routeLabel(model: pair.model, effort: pair.reasoning_effort) + " (built-in)"
+            }
             return setting.routeLabel(model: value, effort: effort.isEmpty ? "catalog default" : effort)
+                + (setting.routeSource == nil ? "" : " (saved)")
         }
+        if clear { return setting.pinned ?? "(unpinned)" }
         if !until.isEmpty {
             let saved = setting.until == nil ? setting.value : setting.pinned
             return "\(value) (until \(until), then \(saved ?? "(unpinned)"))"
@@ -846,7 +856,10 @@ struct SettingsDraft {
             guard edit.setting.canReset, let value = resetValue(edit.setting) else { return }
             edit.value = value
         }
-        if edit.setting.isDefaultRoute && edit.clear { return }
+        if edit.setting.isRoute {
+            guard ["routes.default", "routes.light", "routes.complex"].contains(edit.key) else { return }
+            if edit.clear && !edit.setting.canReset { return }
+        }
         if isRouteOverride(edit.setting) && !edit.clear && edit.until.isEmpty { return }
         failure = nil
         edits.removeAll { $0.key == key }
@@ -889,6 +902,9 @@ struct SettingsDraft {
             return edit.clear ? edit.setting.pinned : edit.value
         }
         if let route = edit(for: "routes.default"), route.setting.overrides?[key] == nil {
+            if route.clear {
+                return key == "model" ? route.setting.builtIn?.model : route.setting.builtIn?.reasoning_effort
+            }
             if key == "model" { return route.value }
             if key == "reasoning_effort" { return route.effort }
         }
