@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from PIL import Image
@@ -206,7 +207,9 @@ def test_phone_follows_reload_and_shows_stopped_reason(granted, mini, installed,
     assert wire.query(home, "upgrade", sm_version="next")["reason"] == "upgrade"
     assert host.wait(timeout=8) == 0
     expect(page.get_by_text("Reconnecting…", exact=True)).to_be_visible()
+    expect(button(page, "Send")).to_be_enabled()
     chief_supervision.check(home)
+    expect(page.get_by_text("Reconnecting…", exact=True)).not_to_be_visible(timeout=10000)
     expect(button(page, "Send")).to_be_enabled(timeout=10000)
     expect(field).to_have_value("My draft")
     expect(page.locator(".mine")).to_have_text(["One question"])
@@ -477,3 +480,164 @@ def test_reload_while_waiting_for_message_and_upload_receipts(granted, mini, tmp
     expect(button(page, "Send")).to_be_disabled()
     expect(page.locator(".mine")).to_have_count(2)
     assert len(calls) == 3 and host.poll() is None
+
+
+def test_waiting_text_reopens_without_taking_control(granted, mini, binary):
+    page = granted
+    _, home, spawn = mini
+    host = serve(mini)
+    open_chat(page)
+    button(page, "Start Chief").click()
+    expect(page.get_by_text("Talk to Chief")).to_be_visible()
+    stream = wire.query(home, "status")["stream"]
+    page.context.set_offline(True)
+    expect(page.get_by_text("Chat paused")).to_be_visible()
+    field = page.get_by_label("Message Chief")
+    field.fill("Send after taking over")
+    button(page, "Send").click()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    expect(page.locator(".mine")).to_have_count(0)
+    url = page.url
+    page.goto("about:blank")
+    mac = Client(spawn("--reattach", "--stream", stream))
+    mac.through("caught_up")
+    messages, modes = [], []
+
+    def track(request):
+        if request.url.endswith("/chat/message"):
+            messages.append(request.post_data_json)
+        if request.url.endswith("/chat/attach"):
+            modes.append(request.post_data_json["mode"])
+
+    page.on("request", track)
+    page.context.set_offline(False)
+    with page.expect_response("**/chat/attach") as attach:
+        page.goto(url)
+    assert attach.value.status == 409 and modes == ["reconnect"]
+    open_chat(page)
+    expect(page.get_by_text("Active on the Mac")).to_be_visible()
+    expect(button(page, "Cancel")).to_be_enabled()
+    assert wire.query(home, "client_status")["owner"] == "mac" and not messages
+    binary.with_name("reply").write_text(json.dumps(["Received."]))
+    button(page, "Take over").click()
+    mac.read("taken_over")
+    expect(page.locator(".answer article")).to_have_text("Received.")
+    expect(page.locator(".mine")).to_have_text("Send after taking over")
+    expect(field).to_have_value("")
+    assert len(messages) == 1 and modes == ["reconnect", "takeover"] and host.poll() is None
+
+
+def test_busy_time_pauses_limit_but_suspension_does_not(granted, mini, binary):
+    page = granted
+    host = serve(mini)
+    open_chat(page)
+    button(page, "Start Chief").click()
+    expect(page.get_by_text("Talk to Chief")).to_be_visible()
+    field = page.get_by_label("Message Chief")
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith("/chat/message") else None)
+    now = datetime.now(UTC)
+    page.clock.set_fixed_time(now)
+    field.fill("Ask for permission")
+    button(page, "Send").click()
+    expect(button(page, "Deny")).to_be_enabled()
+    expect(field).to_have_value("")
+    field.fill("Wait until you finish")
+    button(page, "Send").click()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    page.clock.set_fixed_time(now + timedelta(minutes=10))
+    assert len(posts) == 1
+    # The queued text must not lock the very approval that ends the busy turn.
+    button(page, "Deny").click()
+    expect(page.locator(".mine")).to_have_text(["Ask for permission", "Wait until you finish"])
+    expect(field).to_have_value("")
+    assert len(posts) == 2
+    assert int(posts[1].headers["x-sm-deliver-by"]) - int(posts[0].headers["x-sm-deliver-by"]) == 600_000
+    expect(button(page, "Deny")).to_be_enabled()
+    field.fill("Check before sending")
+    button(page, "Send").click()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    background(page, True)
+    page.clock.set_fixed_time(now + timedelta(minutes=16))
+    background(page, False)
+    expect(page.get_by_text("Five minutes passed", exact=False)).to_be_visible()
+    button(page, "Deny").click()
+    expect(page.locator(".answer").last).to_contain_text("deny.")
+    assert len(posts) == 2
+    binary.with_name("reply").write_text(json.dumps(["Done."]))
+    button(page, "Send now").click()
+    expect(page.locator(".answer").last).to_contain_text("Done.")
+    assert len(posts) == 3 and host.poll() is None
+
+
+def test_cancel_and_missed_text_after_offline_reload(granted, mini, binary):
+    page = granted
+    host = serve(mini)
+    open_chat(page)
+    button(page, "Start Chief").click()
+    expect(page.get_by_text("Talk to Chief")).to_be_visible()
+    page.context.set_offline(True)
+    expect(page.get_by_text("Chat paused")).to_be_visible()
+    field = page.get_by_label("Message Chief")
+    field.fill("Cancel this")
+    button(page, "Send").click()
+    button(page, "Cancel").click()
+    expect(field).to_be_editable()
+    field.fill("Keep this one")
+    button(page, "Send").click()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    url = page.url
+    page.goto("about:blank")
+    binary.with_name("reply").write_text(json.dumps(["Exactly once."]))
+    calls = []
+
+    def intercept(route):
+        request = route.request
+        calls.append((request.post_data_json, request.headers.get("x-sm-replay")))
+        if len(calls) == 1:
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route("**/chat/message", intercept)
+    page.context.set_offline(False)
+    page.goto(url)
+    expect(page.get_by_text("Reply missing", exact=False)).to_be_visible()
+    expect(button(page, "Cancel")).to_have_count(0)
+    with page.expect_response(lambda r: r.url.endswith("/chat/message") and r.status == 200):
+        page.reload()
+    expect(page.locator(".delivery")).to_have_count(0)
+    assert [lookup for _, lookup in calls] == [None, "1", None]
+    assert calls[0][0] == calls[1][0] and calls[0][0]["request_id"] != calls[2][0]["request_id"]
+    assert all(data["text"] == "Keep this one" for data, _ in calls)
+    open_chat(page)
+    expect(page.locator(".mine")).to_have_text(["Keep this one"])
+    expect(page.locator(".answer article")).to_have_text("Exactly once.")
+    expect(field).to_have_value("")
+    assert host.poll() is None and page.evaluate("Object.keys(localStorage)") == []
+
+
+def test_connected_busy_wait_survives_reload(granted, mini):
+    page = granted
+    host = serve(mini)
+    open_chat(page)
+    button(page, "Start Chief").click()
+    expect(page.get_by_text("Talk to Chief")).to_be_visible()
+    field = page.get_by_label("Message Chief")
+    now = datetime.now(UTC)
+    page.clock.set_fixed_time(now)
+    field.fill("First question")
+    button(page, "Send").click()
+    expect(button(page, "Deny")).to_be_enabled()
+    expect(field).to_have_value("")
+    field.fill("Second question")
+    button(page, "Send").click()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    page.clock.set_fixed_time(now + timedelta(minutes=8))
+    page.reload()
+    open_chat(page)
+    expect(button(page, "Deny")).to_be_enabled()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    button(page, "Deny").click()
+    expect(page.locator(".mine")).to_have_text(["First question", "Second question"])
+    assert host.poll() is None
