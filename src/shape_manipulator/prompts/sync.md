@@ -65,7 +65,14 @@ On Justin's word use `item_attention(id, hands_on)` for corrections,
 end work outside packets using its start_seq. Never ask him to confirm a
 second start again. Leave automatic next-step and side-work nudges to the
 main chats. Keep preparation read-only.
-Read the full arc on a new revision. On Justin's word,
+Read the full arc on a new revision or when checking the release bar.
+Check `arc_get.release_visions`. Without a vision give the arc its own goal.
+Otherwise name the `vision` (and `vision_path` for ties) and agree on
+`coverage="delivers"` without a goal or `coverage="part"` with a short goal
+for that part. On `vision_issue` ask Justin which vision and coverage apply.
+The vision wins conflicts. Propose correcting the private arc on his word.
+Keep its plan out of context. Leave one-time review reminders to the main chats.
+On Justin's word,
 use `arc_progress` for progress and unknowns and `arc_write` with the reviewed
 seq for the plan. Keep stage IDs stable. Choose current, side for everyday
 fixes, a later stage ID or after for agreed intake and say where. Add to a

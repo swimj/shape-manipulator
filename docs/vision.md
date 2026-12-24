@@ -73,7 +73,7 @@ Only approved packets and Justin’s guidance authorize changes to a codeline. A
 
 ### Compaction policy is delegation timing
 
-**A project arc** can carry the goal, scope and order of work between conversations. The Chief keeps track of the current stage and evidence of progress. Ideas can wait for their stage or until after the arc without a date. Justin decides when to move on. A release vision still sets the bar for a release.
+**A project arc** carries scope and order of work between conversations. It delivers a named release vision or describes the part it covers. Without a release vision it has its own goal. The Chief keeps track of the current stage and evidence of progress. Ideas can wait for their stage or until after the arc without a date. Justin decides when to move on. A release vision still sets the bar for a release.
 
 Because the costly failure is delegating at the wrong time, shaping weighs readiness signals before proposing a packet. They are strong influences, not a gate that every packet must pass:
 
