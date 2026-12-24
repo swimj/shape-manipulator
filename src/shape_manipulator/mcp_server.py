@@ -453,6 +453,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def arc_get(ctx: Context, brief: bool = False, after: int | str = 0) -> dict:
         """Read the current arc, revision seq, saved ideas including early attempts and shelved packets.
+        Full view lists release_visions and resolves the linked text as goal (delivers) or vision_text (part).
         Both views include hands_on for an active arc. brief=true omits inventory and scope.
         Chiefs follow next_after. [chief, sync, shaper]"""
         return await call(ctx, "arc_get", brief=brief, after=after)
@@ -461,8 +462,10 @@ def registered_tools() -> list[Tool]:
     async def arc_write(ctx: Context, action: str, seq: int = 0, plan: dict[str, Any] | None = None,
                         moves: dict[str, str | None] | None = None) -> dict:
         """Only on Justin's word. Use arc_get seq except on create. For create/edit/replace give plan
-        with goal, in_scope, out_of_scope (text), ordered stages [{id,name}] with stable lowercase keys,
-        and current (ID). Omit plan for advance (next stage) or finish. Show affected ideas first.
+        with in_scope, out_of_scope (text), ordered stages [{id,name}] with stable lowercase keys,
+        and current (ID). With release visions include coverage="delivers" (omit goal) or "part"
+        (include goal up to 400 chars). Name vision if several, vision_path for ties. Without a
+        vision include goal. Omit plan for advance (next stage) or finish. Show affected ideas first.
         Map their IDs in moves to current, later stage ID, after, side or (at finish) open. Required for
         displaced homes. Advance releases arriving ideas except redirects. Show affected shelved packets
         too. Map full packet IDs to a later stage ID, after or null (stay shelved without a place).

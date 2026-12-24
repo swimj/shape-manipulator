@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from . import (
     arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
-    pr_checks, project_context, replies,
+    pr_checks, project_context, release_visions, replies,
 )
 from .chief_events import APP_ACTION_BY_EVENT
 from .config import BUILTIN_ROUTES, ROUTE_ERROR, DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
@@ -1103,10 +1103,13 @@ class Core:
     def arc_get(self, caller: Caller, brief: bool = False) -> dict:
         with self.store.transaction() as conn:
             plan, seq = arcs.read(conn)
-            result = {"arc": arcs.summary(plan) if brief and plan else plan, "seq": seq}
+            result = {"arc": None, "seq": seq}
             if plan:
+                result["arc"] = arcs.summary(conn, plan) if brief else {**plan, **arcs.goal_view(conn, plan, full=True)}
                 result["hands_on"] = arcs.pacing(conn, self._settings().policy["max_hands_on"])
             if not brief:
+                if visions := release_visions.choices(conn):
+                    result["release_visions"] = visions
                 result["saved"] = arcs.inventory(self.store) if plan else []
                 result["shelved"] = arcs.shelved(self.store)
             return result
@@ -1576,6 +1579,7 @@ class Core:
             last_look = start(cursor_role)
             now = self.clock()
             plan, _ = arcs.read(self.store.conn) if caller.role != "research" else (None, 0)
+            arc = arcs.summary(self.store.conn, plan) if plan else None
             attention = arcs.pacing(self.store.conn, settings.policy["max_hands_on"]) if plan else None
             sync = sync_status(self.store, now) if caller.role in ("chief", "sync") else None
             candidates = candidate_status(self.store) if caller.role == "chief" else None
@@ -1693,7 +1697,7 @@ class Core:
             for entry in (inbox or []) + (sources or []):
                 _preview(entry, "summary", "source")
         if plan:
-            result["arc"] = arcs.summary(plan)
+            result["arc"] = arc
             result["hands_on"] = attention
             result["items"]["saved"] = count("saved")
         if sync is not None:

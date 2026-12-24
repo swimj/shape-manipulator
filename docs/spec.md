@@ -744,7 +744,7 @@ The projector applies each event to the index tables in the same transaction as 
 
 - **context_candidates** stores the target, proposed change, evidence, state, latest review time and note, merge destination and creation and update sequences. Each piece of evidence pairs the reason with what prompted it and its source references.
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
-- **project_arc** holds at most one row with the active plan, including its ID, ordered stages, current stage, progress and unknowns. Its revision is the sequence of the last change to the plan or saved inventory. It tracks the latest hands-on opening and the start and count of consecutive side merges separately.
+- **project_arc** holds at most one row with the active plan, including its ID, ordered stages, current stage, progress and unknowns. Its revision is the sequence of the last change to the plan or saved inventory. It tracks the latest edit to the linked vision, the latest hands-on opening and the start and count of consecutive side merges separately.
 - **hands_on_sessions** stores each open non-packet session by starting sequence and title.
 - **items:** id, text, additions, refs, labels, state (open, saved, held, in_packet, subsumed, dropped), arc_id, place, hands_on, start_now, save_on_return, activated_seq, packet_id, subsumed_by, note, last_partial_merge_seq, split_completed_seq, revisit_at, revisit_kind, revisit_due_seq, created_seq, updated_seq.
 - **hold_prerequisites** stores the current hold's links in order, each with a target kind (item or packet) and canonical ID. A new disposition replaces the links.
@@ -759,6 +759,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **run_steers** stores each message with its request sequence, packet, run, thread, turn, delivery status and reason. The turn is null while a steer awaits the first turn of its run. In both queues the original event identifies the author.
 - **interventions** stores one lesson per `premature_delegation` event. The event sequence is its stable ID. The lesson keeps its packet ID, `what_happened`, `why_premature`, state, and the note and actor from its closure.
 - **lesson_proposals** stores each draft under its proposal event sequence, with the lesson ID, outcome, rationale, decision and note. Local intake approvals name their item. Issue approvals pin the repository and retain filing errors for retry.
+- **release_visions** indexes named sections by document path and release name. A duplicate in one document has no usable body.
 - **context_documents** holds each path's current content, one-line description and latest event sequence. A deletion keeps the sequence with null text so the version advances even when the last document is removed. The log holds all revisions.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
@@ -782,14 +783,37 @@ ordinary captures and holds work without any placement fields.
 The Chief in Terminal, hosted chat (including the phone), proposal review and
 sync reads the active plan with `arc_get`. The shaper can read it too. Only
 Justin's explicit word authorizes `arc_write`. Use `action="create"` with a
-plan containing `goal`, `in_scope`, `out_of_scope` (text), `stages` and
+plan containing `in_scope`, `out_of_scope` (text), `stages` and
 `current` (one stage ID). Each stage is a short stable `id` and a free-text
 `name`. A name alone can describe all the intended work. No item is required.
 IDs start with a lowercase letter and use up to 40 lowercase letters, digits,
 hyphens and underscores. Reserve `current`, `later`, `side`, `after`, `open`
 and `start` for the tools. Keep IDs through renames and reordering.
 
-For `edit` supply all five fields. Preserve the current ID unless Justin
+Choose the goal with Justin. Full `arc_get` lists available `release_visions`
+by name and path, even before creation. When any exist, creation and
+replacement require one of two choices. Name the `vision` if several
+exist and give `vision_path` to disambiguate equal names. Store both.
+
+- With `coverage="delivers"` omit `goal`. The current section body is the
+  goal. Never copy it into the plan or arc events.
+- With `coverage="part"` supply a short `goal` (up to 400 characters) for
+  just that part. Full `arc_get` also returns the current `vision_text`.
+
+Without a release vision supply a standalone `goal`. When an unlinked arc
+and a vision coexist, ask Justin which vision and coverage apply. Keep the
+goal until he decides. He can still edit other fields, advance, record
+progress or finish. Use `edit` to link the existing plan on his word.
+
+Resolve goals from stored project context on every read. Show the name
+and coverage alongside linked goals. Shorten text in summaries. If the
+section disappears or changes name, show `vision_issue` and ask which
+vision applies. Never substitute an old body or guess another link.
+Context edits leave the private plan, revision and saved homes intact.
+The release vision wins conflicts. Review scope and stages with Justin
+and correct the arc on his explicit word.
+
+For `edit` supply the full plan. Preserve the current ID unless Justin
 also changes the current stage. Use `advance` for the next stage and `finish` to end the arc,
 both without a plan. Use `replace` with a plan to start a distinct arc.
 `arc_changed` records the action and resulting plan or null. The Chief can
@@ -2381,10 +2405,13 @@ snapshot, with no model call, network request, hold observation or shared status
 cursor change. Reserve a short line for the active arc on every prompt,
 including fresh and resumed sessions and live terminals. Include the revision,
 goal, current stage, progress, unknowns and hands-on capacity. Refresh details with `arc_get`.
-The prompt transaction reserves [hands-on cues](#hands-on-work) and
+The prompt transaction reserves `vision_changed`, [hands-on cues](#hands-on-work) and
 [shelved work arrivals](#moving-on) in
 `chief_arc_notices`, independently of status, sync preparation and replay.
 Only the claiming chat retries undelivered output until its transcript receipt.
+For each linked vision edit, review the full arc with Justin once across
+chats. Use the latest change if several are pending. Compare only the
+linked section body, ignoring surrounding blank lines and unrelated edits.
 Seed the hands-on positions at upgrade so old completions stay quiet.
 Reserve each arrival by packet and sequence even after the arc ends.
 Include up to two per prompt, oldest first, leaving overflow eligible.
@@ -2788,7 +2815,8 @@ S, M and L describe the delivery. S touches one file or narrow surface, M spans 
   The strongest model at max effort can adjust its approach as it learns what the goal requires. Max runs are slower. Only hand-offs occupy a hand-off lane. The shaper still resolves open questions or raises tensions before handing off the work.
 - The shaper chooses `light` only when the brief fully determines the diff, a mechanical check catches mistakes, the blast radius is small and there are no cross-surface interactions. Event schema or projector changes, concurrency, async code, locks, permissions, security, Git, dispatch and merge paths are never light.
 
-Weigh the active arc's scope and current stage alongside any release vision.
+Weigh the active arc's scope and current stage against the linked release
+vision. The vision takes precedence. Flag conflicts for the Chief to resolve with Justin.
 The bias to build applies to open work. Propose an S item open for at least
 `build_bias_hours` (default 4) with no open question, whatever its strategic timing.
 
@@ -3046,6 +3074,12 @@ A **release vision** describes what people should be able to do with the product
 by a named release. It lives in a separate section and sets the bar for calling
 that release done. The release target and its bar change only on Justin's word.
 The work it takes to meet the bar emerges along the way.
+
+For [arc links](#project-arc), use a top-level Markdown heading
+`## Release vision — <name>`. Hyphens, en dashes and em dashes work with
+or without spaces. The section includes subheadings and ends at the next
+level one or two heading or the end of the document. Keep each name unique
+within its document. The link lives only in the private arc.
 
 The chief and shaper use whichever visions are present to judge fit and timing.
 Some ideas fit the product but can wait for a later release. Ideas can stay

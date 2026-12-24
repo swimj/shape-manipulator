@@ -127,10 +127,12 @@ Ask in Terminal or the Mac app to close the thread when done, or use
 slot for a new sync. Closing an unfinished sync doesn't mark it held.
 The gist stays available through `sm -i <project> call status notice_seq=<seq>`.
 
-**Give a project an arc.** Tell the Chief your goal, what's in and out, the
-stages in order and where you are. Later stages can be just a few words.
-Your release vision still sets the bar for the release. The arc keeps the
-order of work visible across chats and in `sm status`.
+**Give a project an arc.** Tell the Chief what's in and out, the stages
+in order and where you are. Later stages can be just a few words. If you
+have a release vision, say whether the arc delivers it all or describe the
+part it covers. The vision sets the bar. When you edit it, the Chief will
+review scope and stages with you. Without a release vision, give the arc
+its own goal. The private plan follows you across chats and in `sm status`.
 
 Say “We should let people expire a link” while you're building albums.
 The Chief can save it for Sharing and add further thoughts to the same

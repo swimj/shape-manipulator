@@ -278,8 +278,13 @@ def _arc_line(db: sqlite3.Connection, actions_after: int, session: str, retry: b
         if db.execute("SELECT 1 FROM events WHERE kind='arc_changed' AND seq>? LIMIT 1", (actions_after,)).fetchone():
             return "Arc finished. No active arc."
         return ""
-    info = arcs.summary(plan)
+    info = arcs.summary(db, plan)
     fields = {key: arcs.short(value, 64) for key, value in info.items() if value and isinstance(value, str)}
+    if version >= 53 and "vision" in plan:
+        changed = db.execute("SELECT vision_seq FROM project_arc").fetchone()[0]
+        if changed and _due(db, session, retry, "vision", changed):
+            claims["vision"] = changed
+            fields["vision_changed"] = changed
     if version >= 49:
         fields["hands_on"] = _attention(db, plan, session, retry, claims, limit)
     if info["last_stage"]:

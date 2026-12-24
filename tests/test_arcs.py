@@ -417,3 +417,155 @@ def test_mcp_capture_and_handin(core, tmp_path):
         assert chief("item_get", id=saved)["additions"] == ["Link"]
         assert chief("item_get", id=other)["body"] == "Print album"
         assert chief("status")["arc"]["current"] == "send"
+
+
+RELEASE = """# Photos
+## Release vision — First cut
+Share a link.
+### Guests
+No sign-in.
+## Notes
+Metadata
+"""
+DELIVERS = {k: v for k, v in PLAN.items() if k != "goal"} | {"coverage": "delivers"}
+
+
+def test_delivers_uses_stored_section_even_when_publication_fails(core, tmp_path):
+    change(core, "finish")
+    assert "publication_error" in core.context_write(CHIEF, "DIGEST.md", RELEASE)
+    assert core.arc_get(CHIEF)["release_visions"] == [{"name": "First cut", "path": "DIGEST.md"}]
+    with pytest.raises(HandleError, match="delivers.*part"):
+        core.arc_write(CHIEF, "create", plan=PLAN)
+    with pytest.raises(HandleError, match="Omit goal"):
+        core.arc_write(CHIEF, "create", plan={**PLAN, "coverage": "delivers"})
+    core.arc_write(CHIEF, "create", plan=DELIVERS)
+    with pytest.raises(HandleError, match="delivers.*part"):
+        change(core, "replace", plan=PLAN)
+    assert core.arc_get(CHIEF)["arc"]["goal"] == "Share a link.\n### Guests\nNo sign-in."
+    replacement = "Share an album. " + "A" * 500
+    core.context_write(HOSTED, "DIGEST.md", RELEASE.replace("Share a link.", replacement))
+    assert core.arc_get(CHIEF)["arc"]["goal"] == replacement + "\n### Guests\nNo sign-in."
+    for page in (core.arc_get(CHIEF, brief=True), core.status(HOSTED), core.shaper_context(SHAPER)):
+        assert page["arc"]["goal"].startswith("Share an album.")
+        assert len(page["arc"]["goal"]) == 120
+        assert page["arc"]["vision"] == "First cut"
+    hook = submit(core.store, prompt(tmp_path))
+    assert "Share an album." in hook and "A" * 65 not in hook
+    change(core, "advance")
+    for event in core.store.events(kinds=["arc_changed"])[-2:]:
+        assert "goal" not in event.payload["plan"]
+        assert "Share a" not in str(event.payload)
+    assert core.store.query_one("SELECT json_type(plan, '$.goal') FROM project_arc")[0] is None
+
+
+def test_part_and_section_change_reminder_across_chats(core, tmp_path):
+    db = core.store
+    hosted, terminal = prompt(tmp_path), prompt(tmp_path)
+    core.context_write(CHIEF, "DIGEST.md", RELEASE)
+    with pytest.raises(HandleError, match="goal"):
+        change(core, "edit", plan={**DELIVERS, "coverage": "part"})
+    change(core, "edit", plan={**PLAN, "coverage": "part"})
+    for page in (core.arc_get(CHIEF), core.status(CHIEF), core.shaper_context(SHAPER)):
+        assert page["arc"]["goal"] == PLAN["goal"]
+        assert page["arc"]["vision"] == "First cut" and page["arc"]["coverage"] == "part"
+    cfg = config.Config(project={"name": "demo"}, instance_dir=tmp_path, db_path=Path(db.path))
+    board = cli.board(cfg, db, tmp_path)
+    assert "First cut" in board and PLAN["goal"] in board
+    other = RELEASE.replace("Metadata", "History").replace(" — ", "–") + "## Release vision-Next\nTags"
+    core.context_write(CHIEF, "DIGEST.md", other)
+    quiet = submit(db, hosted)
+    assert PLAN["goal"] in quiet and "First cut" in quiet and "vision_changed" not in quiet
+    receipt(hosted, quiet)
+    updated = other.replace("No sign-in.", "Sign in once.")
+    core.context_write(CHIEF, "DIGEST.md", updated)
+    core.context_write(CHIEF, "DIGEST.md", updated.replace("Tags", "Labels"))
+    change(core, "advance")
+    core.status(CHIEF)
+    assert "Sign in once." in core.arc_get(SHAPER)["arc"]["vision_text"]
+    db.rebuild_index()
+    cue = chief_catchup.hook(Path(db.path), terminal, actions_only=True)
+    assert "vision_changed" in cue
+    assert "vision_changed" not in submit(db, hosted)
+    retry = submit(db, terminal)
+    assert "vision_changed" in retry
+    receipt(terminal, retry)
+    db.rebuild_index()
+    assert "vision_changed" not in submit(db, terminal)
+    core.context_write(HOSTED, "DIGEST.md", other)
+    assert "vision_changed" in submit(db, hosted)
+
+
+@pytest.mark.parametrize("delete", [True, False])
+def test_missing_vision_preserves_private_plan_and_saved_ideas(core, tmp_path, delete):
+    add(core, "print")
+    core.context_write(CHIEF, "DIGEST.md", RELEASE)
+    change(core, "edit", plan=DELIVERS)
+    before = core.arc_get(CHIEF)
+    core.context_write(CHIEF, "else.md", RELEASE.replace("Share a link.", "Different."), "Other")
+    if delete:
+        core.context_delete(CHIEF, "DIGEST.md")
+    else:
+        core.context_write(CHIEF, "DIGEST.md", RELEASE.replace("First cut", "Next"))
+    after = core.arc_get(CHIEF)
+    assert before["seq"] == after["seq"] and before["saved"] == after["saved"]
+    for key in ("stages", "current", "in_scope", "out_of_scope", "id", "progress", "unknowns"):
+        assert after["arc"][key] == before["arc"][key]
+    for page in (after, core.arc_get(CHIEF, brief=True), core.status(HOSTED), core.shaper_context(SHAPER)):
+        assert "renamed" in page["arc"]["vision_issue"] and "removed" in page["arc"]["vision_issue"]
+        assert "goal" not in page["arc"]
+    hook = submit(core.store, prompt(tmp_path))
+    assert "renamed" in hook and "Share a link" not in hook and "Different." not in hook
+    change(core, "edit", plan={**DELIVERS, "vision": "First cut", "vision_path": "else.md"})
+    assert core.arc_get(CHIEF)["arc"]["goal"].startswith("Different.")
+
+
+def test_legacy_goal_and_ambiguous_visions(core, tmp_path):
+    example = "```md\n## Release vision—Example\n```\n> ## Release vision—Quote\n"
+    core.context_write(CHIEF, "DIGEST.md", example + RELEASE + "## Release   vision-Next\nTags")
+    core.context_write(CHIEF, "other.md", RELEASE, "Alternative")
+    view = core.arc_get(CHIEF)
+    assert view["arc"]["goal"] == PLAN["goal"] and len(view["release_visions"]) == 3
+    assert "Ask which vision" in submit(core.store, prompt(tmp_path))
+    core.arc_progress(CHIEF, view["seq"], "Albums load", "")
+    change(core, "advance")
+    assert core.arc_get(CHIEF)["arc"]["goal"] == PLAN["goal"]
+    with pytest.raises(HandleError, match="Name the release vision"):
+        change(core, "edit", plan=DELIVERS)
+    with pytest.raises(HandleError, match="vision_path"):
+        change(core, "edit", plan={**DELIVERS, "vision": "First cut"})
+    change(core, "finish")
+    core.arc_write(CHIEF, "create", plan={**DELIVERS, "vision": "Next"})
+    assert core.arc_get(CHIEF)["arc"]["goal"] == "Tags"
+
+
+def test_upgrade_keeps_existing_goal_until_explicit_link(tmp_path):
+    path = tmp_path / "state.db"
+    with closing(Store(path)) as old:
+        old.append("context_written", actor="test", subject="DIGEST.md", payload={"content": RELEASE})
+        plan = dict(PLAN, id="arc_legacy", progress="Albums load", unknowns="")
+        old.append("arc_changed", actor="test", subject=plan["id"], payload={"action": "create", "plan": plan})
+        old.conn.execute("PRAGMA user_version=52")
+    with closing(Store(path)) as db:
+        core = Core(db)
+        before = core.arc_get(CHIEF)["arc"]
+        assert before["goal"] == PLAN["goal"] and "vision_issue" in before
+        change(core, "edit", plan={**PLAN, "in_scope": "Albums only"})
+        change(core, "edit", plan=DELIVERS)
+        linked = core.arc_get(CHIEF)["arc"]
+        assert linked["id"] == plan["id"] and linked["progress"] == plan["progress"]
+        assert "goal" not in db.events(kinds=["arc_changed"])[-1].payload["plan"]
+        assert "vision_changed" not in submit(db, prompt(tmp_path))
+        assert db.verify() == []
+
+
+def test_duplicate_name_does_not_redirect_an_arc_or_carry_a_review_to_another(core, tmp_path):
+    core.context_write(CHIEF, "DIGEST.md", RELEASE)
+    change(core, "edit", plan=DELIVERS)
+    core.context_write(CHIEF, "DIGEST.md", RELEASE + "## Release vision-First cut\nOther")
+    arc = core.arc_get(CHIEF)["arc"]
+    assert "duplicated" in arc["vision_issue"] and "goal" not in arc
+    with pytest.raises(HandleError, match="duplicated"):
+        change(core, "replace", plan=DELIVERS)
+    core.context_write(CHIEF, "DIGEST.md", RELEASE + "## Release vision-Next\nOther")
+    change(core, "edit", plan={**DELIVERS, "vision": "Next"})
+    assert "vision_changed" not in submit(core.store, prompt(tmp_path))

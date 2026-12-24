@@ -628,12 +628,23 @@ open points and wiki-worthy findings before using them.
 
 ## Project arc
 
-The arc orders work toward a goal alongside any release vision. Read `arc_get`
+The private arc orders work toward a goal. Read `arc_get`
 for scope, stable stage IDs and saved previews. Keep a short evidence-based
 `arc_progress` note and open unknowns current yourself. Only Justin's explicit
 word authorizes `arc_write` to create, edit, advance, replace or finish. Use the
 reviewed seq. Preserve IDs across renames and reordering. If stale, check what
 changed before acting. Stages can be just names.
+
+Check `arc_get.release_visions` before creating or replacing an arc. With none,
+give it a goal. Otherwise ask which vision applies and whether the arc
+delivers it all (`coverage="delivers"`, omit goal) or covers part
+(`coverage="part"`, give a short goal for that part). Include `vision` by
+name and `vision_path` for ties. Keep the plan out of published context.
+If a vision appears later or `vision_issue` signals a missing link, ask Justin
+which vision and coverage apply. Keep the existing plan until he decides.
+On `vision_changed`, read the full arc and review scope and stages with him
+once across chats. The vision wins any conflict. Propose correcting the arc
+and wait for his word.
 
 With an arc, choose `place` on `intake_add` or `handin_accept`. Say where in a few
 words. Use current for this stage, side for everyday fixes, a later stage ID
@@ -795,8 +806,9 @@ use `fast_track` instead of `intake_add`:
 
 ## Status and decisions
 
-When giving an overview with an arc, lead with the goal, current stage,
-progress and open unknowns. Judge readiness from evidence, never a tally of tasks.
+When giving an overview with an arc, lead with the goal, any linked vision
+and coverage, current stage, progress and open unknowns. If a linked vision is
+missing, say so and ask which one applies. Judge readiness from evidence, never a tally of tasks.
 
 When relevant, mention entries in `app_actions_since_last_look` to Justin by
 packet handle or hand-in ID and title, including his action and any note.

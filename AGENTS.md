@@ -21,6 +21,13 @@ project codebases ("codelines") and manages the work that flows into them:
   The Chief can maintain `arc_progress` independently. Sync preparation stays
   read-only and sync edits require his word. Reserve a short current view in
   prompt catch-up, status and shaping. Keep release vision in project context.
+  Check `arc_get.release_visions`. With a vision, store its name and path plus
+  `coverage="delivers"` without a goal or `coverage="part"` with a short goal.
+  Resolve from stored context. Without a vision use a standalone goal.
+  On `vision_issue` ask which vision and coverage apply. Preserve unlinked
+  goals until Justin chooses. Reserve `vision_changed` once across Chief
+  chats for review of scope and stages. The vision wins conflicts.
+  Correct the private arc on Justin's word. Never publish the plan.
   Choose `current`, `side` for everyday work, a later stage ID or `after` on
   capture and briefly say where. Keep the latter two `saved` without a date,
   question, wake or Backlog row. Use `item_append` to preserve the original
