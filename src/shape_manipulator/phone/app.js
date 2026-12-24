@@ -6,15 +6,17 @@ const sheet = document.querySelector("dialog");
 let device, connection, retry, connected = false, offline = false;
 const projects = new Map();
 let route = { screen: "inbox" }, filter = "";
-let message = "", busy = false, signedOut = false;
+let message = "", signedOut = false;
 
 function signIn(text = "") {
   notificationTarget = null;
+  signedOut = true;
   stop();
   leaveChat();
+  for (const item of deliveries.values()) item.detach();
+  sheet.close();
   drafts.clear();
   sheet.replaceChildren();
-  signedOut = true;
   device = null;
   projects.clear();
   filter = message = "";
@@ -61,6 +63,7 @@ function signIn(text = "") {
 async function signOut() {
   sheet.close();
   const id = device.device_id;
+  signedOut = true;
   stop();
   draw();
   try {
@@ -71,6 +74,7 @@ async function signOut() {
   } catch (e) {
     if (e.status === 401) expired();
     else if (device) {
+      signedOut = false;
       message = "Sign-out unconfirmed. Reconnect to the mini or revoke this device there.";
       disconnect();
     }
@@ -78,17 +82,34 @@ async function signOut() {
 }
 
 function clearDeviceData() {
+  let removed = false;
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(prefix) || key.startsWith(chatPrefix)) localStorage.removeItem(key);
+      if (key.startsWith(prefix) || key.startsWith(chatPrefix)) {
+        localStorage.removeItem(key);
+        removed = true;
+      }
     }
   } catch { /* Storage unavailable. */ }
+  return removed;
 }
 
 function expired() {
   // Also discard unfinished requests and drafts on a cold start after revocation.
-  clearDeviceData();
-  signIn(device ? "Access ended. Pair again to sign in." : "");
+  const removed = clearDeviceData();
+  signIn(device || removed ? "Access ended. Pair again to sign in." : "");
+}
+
+function drawStatus() {
+  const problems = [...projects.values()].filter(p => p.error);
+  const notices = [];
+  if (offline) notices.push(el("p", "", "Can’t reach the mini."));
+  else if (!connected) notices.push(el("p", "", "Connecting to the mini…"));
+  if (problems.length) notices.push(el("p", "", "Unavailable · " + problems.map(p => p.project).join(", ")));
+  if (offline || problems.length) notices[0].append(button("retry", connect, "Retry"));
+  if (message) notices.push(el("p", "", message));
+  statusLine.replaceChildren(...notices);
+  for (const item of deliveries.values()) statusLine.append(item.notice());
 }
 
 function draw() {
@@ -107,21 +128,14 @@ function draw() {
   }, icon("back"), route.parent.screen === "inbox" ? "Needs you" : route.parent.screen === "projects" ? "Projects" : "Back");
   if (route.screen === "chief") {
     statusLine.replaceChildren();
-    chat = new ChiefChat(route.project, back);
+    chat = chiefFor(route.project);
+    chat.show(back);
     return chat.update();
   }
   header.replaceChildren(back || el("strong", "brand", logo(), "Shape Manipulator"),
     el("span", "connection" + (connected ? " live" : ""), connected ? "Live" : "Paused"), user);
 
-  const problems = [...projects.values()].filter(p => p.error);
-  const notices = [];
-  if (offline) notices.push("Can’t reach the mini. Actions paused.");
-  else if (!connected) notices.push("Connecting to the mini…");
-  if (problems.length) notices.push("Unavailable · " + problems.map(p => p.project).join(", "));
-  if (busy) notices.push("Checking the result…");
-  if (message) notices.push(message);
-  statusLine.replaceChildren(...notices.map(text => el("p", "", text)));
-  if (offline || problems.length) statusLine.append(button("retry", connect, "Retry"));
+  drawStatus();
 
   let page, controls = [];
   const detail = route.detail;
@@ -153,8 +167,9 @@ function draw() {
 }
 
 function navigate(screen, project, id, parent = { ...route, detail: null, scroll: scrollY }, scroll = 0) {
+  sheet.close();
   if (chat) leaveChat();
-  message = "";
+  else message = "";
   route = { screen, project, id, parent };
   draw();
   scrollTo(0, scroll);
@@ -182,7 +197,6 @@ async function refresh(p) {
   if (p.loading) { p.again = true; return; }
   const live = connection;
   p.loading = true;
-  if (route.detail && route.project === p.project) draw();
   try {
     do {
       p.again = false;
@@ -190,7 +204,7 @@ async function refresh(p) {
       const open = route.project === p.project && ["handin", "packet"].includes(route.screen);
       const [work, detail] = await Promise.all([
         request(projectPath(p.project) + "work"),
-        open && request(detailPath()).catch(e => { if (e.status !== 404) throw e; }),
+        open && request(detailPath(), { headers: { "X-Sm-History": "1" } }).catch(e => { if (e.status !== 404) throw e; }),
       ]);
       if (live !== connection || projects.get(p.project) !== p) return;
       p.work = work;
@@ -198,10 +212,11 @@ async function refresh(p) {
       if (open && seen === route) {
         const old = route.detail;
         route.missing = !detail;
-        const changed = old && (!detail || old.updated_seq !== detail.updated_seq || old.state !== detail.state);
+        const changed = old && (!detail || old.history_id !== detail.history_id ||
+          old.updated_seq !== detail.updated_seq || old.state !== detail.state);
         if (changed) {
           sheet.close();
-          if (!busy && detail?.state !== route.expectedState) {
+          if (!deliveries.has(decisionPath()) && detail?.state !== route.expectedState) {
             if (old.actions?.length && detail?.actions.length) {
               message = "Packet changed. Review it again before deciding.";
             } else if (old.state === "pending") {
@@ -220,7 +235,6 @@ async function refresh(p) {
     if (e.status === 401) return expired();
     if (!(e instanceof Failure)) return disconnect();
     p.error = true;
-    if (route.project === p.project) sheet.close();
     setTimeout(() => {
       if (live === connection && projects.get(p.project) === p && p.error) refresh(p);
     }, 4000);
@@ -233,9 +247,9 @@ async function refresh(p) {
 function updateProject(info) {
   const name = info.project, old = projects.get(name);
   const reset = !old || info.reset || info.history_id !== old.history_id || info.status === "removed";
-  if (route.project === name && (reset || info.status !== "ready")) {
+  if (route.project === name && reset) {
     sheet.close();
-    if (reset) route.detail = null;
+    route.detail = null;
   }
   if (info.status === "removed") {
     projects.delete(name);
@@ -251,11 +265,12 @@ function updateProject(info) {
 
 function stop() {
   clearTimeout(retry);
-  chat?.pause();
+  if (chat) sheet.close();
+  for (const view of chiefs.values()) view.pause();
   connection?.abort();
   connection = null;
   connected = false;
-  sheet.close();
+  checkDeliveries();
 }
 
 function disconnect(delay = 2000) {
@@ -275,7 +290,9 @@ async function connect() {
     const baseline = await request("projects");
     if (connection !== live) return;
     if (device && device.device_id !== baseline.device_id) return location.reload();
+    if (device?.can_write && !baseline.can_write || chat && !baseline.can_chat) sheet.close();
     device = { device_id: baseline.device_id, can_write: baseline.can_write, can_chat: baseline.can_chat };
+    restoreDeliveries();
     offline = false;
     const names = new Set(baseline.projects.map(p => p.project));
     for (const project of projects.keys()) if (!names.has(project)) updateProject({ project, status: "removed" });
@@ -288,12 +305,16 @@ async function connect() {
         if (kind === "reload") return connect();
         if (kind === "access") {
           if (data.device_id !== device.device_id) return location.reload();
-          if (device.can_write !== data.can_write || device.can_chat !== data.can_chat) sheet.close();
+          if (device.can_write && !data.can_write || chat && !data.can_chat) sheet.close();
           device = data;
           connected = true;
-          recover();
+          for (const view of chiefs.values()) view.update();
+          checkDeliveries();
         }
-        if (kind === "changes") for (const change of data) updateProject(change);
+        if (kind === "changes") {
+          for (const change of data) updateProject(change);
+          checkDeliveries();
+        }
         draw();
       });
   } catch (e) {
@@ -304,81 +325,7 @@ async function connect() {
 }
 
 function canAct() {
-  const p = projects.get(route.project);
-  return device?.can_write && connected && !busy && !p?.loading && !p?.error && !!p?.work && !!route.detail;
-}
-
-// Recover an unfinished decision with its exact path and serialized body.
-const prefix = "sm.pending.";
-function forget(id) {
-  try { localStorage.removeItem(prefix + id); } catch { /* Storage unavailable. */ }
-}
-
-function submit(body) {
-  const suffix = route.screen === "packet" ? "/decision" : "/review";
-  const pending = { path: detailPath() + suffix, body: JSON.stringify(body) };
-  try {
-    // A second tab can be sharing this device. Finish the existing request
-    // before accepting another confirmation.
-    if (localStorage.getItem(prefix + device.device_id)) return recover();
-    localStorage.setItem(prefix + device.device_id, JSON.stringify(pending));
-  } catch {
-    message = "Can’t save a recovery copy on this phone. Nothing sent.";
-    return draw();
-  }
-  deliver(pending, false);
-}
-
-function recover() {
-  if (!device.can_write || busy) return;
-  let saved;
-  try { saved = localStorage.getItem(prefix + device.device_id); } catch { return; }
-  if (saved) deliver(JSON.parse(saved), true);
-}
-
-async function deliver(pending, replay) {
-  const id = device.device_id;
-  busy = true;
-  message = "";
-  draw();
-  try {
-    const headers = { "X-Sm-Device": id };
-    if (replay) headers["X-Sm-Replay"] = "1";
-    const result = await request(pending.path, { headers, body: pending.body });
-    if (device?.device_id !== id) return;
-    forget(id);
-    if (route.detail && pending.path.startsWith(detailPath() + "/")) route.expectedState = result.state;
-    message = (replay ? "Recovered result · " : "Saved · ") + stateName(result.state);
-  } catch (e) {
-    if (device?.device_id !== id) return;
-    if (e.message === "app_updated") return; // New app will check the same receipt.
-    if (e.status === 401) return expired();
-    if (!(e instanceof Failure) || e.status >= 500) {
-      message = "Reply missing. Checking with the mini before any further changes.";
-      return disconnect();
-    }
-    if (e.message === "write_forbidden") {
-      device.can_write = false;
-      message = "Write access removed. Check this decision on the mini.";
-      return;
-    }
-    forget(id);
-    message = ({
-      stale_packet: "Packet changed. Review it again before deciding.",
-      handin_reviewed: "This hand-in has already been reviewed.",
-      request_not_received: "The mini didn’t receive this action. Review and confirm again.",
-      invalid_request: "The mini refused this change. Check the details before trying again.",
-      request_too_large: "Text too long. Shorten it and try again.",
-    })[e.message] || "Result uncertain. Check the project on the mini before deciding again.";
-  } finally {
-    busy = false;
-    if (device?.device_id === id) {
-      if (connected) for (const p of projects.values()) {
-        if (pending.path.startsWith(projectPath(p.project))) refresh(p);
-      }
-      draw();
-    }
-  }
+  return device?.can_write && !signedOut && !!route.detail?.history_id && !deliveries.has(decisionPath());
 }
 
 addEventListener("offline", () => { if (!signedOut) disconnect(); });
