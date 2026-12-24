@@ -19,7 +19,7 @@ from .chief_digest import digest
 # Leave ample room for interpreter startup and stdout before Claude's one-second timeout.
 BUDGET = 0.45
 WRITE_TOOLS = {"packet_decide", "tension_resolve", "guidance_add", "intake_add", "item_drop", "item_complete",
-               "packet_shelve", "packet_drop_shelved",
+               "packet_shelve", "packet_move_shelved", "packet_drop_shelved",
                "handin_accept", "fast_track", "lesson_decide", "item_move", "item_attention", "item_append"}
 POST_TOOL_MATCHER = ("^(ScheduleWakeup|mcp__sm__(" +
                      "|".join(sorted(WRITE_TOOLS | {"status", "packet_get", "service_status"})) + "))$")
@@ -158,19 +158,22 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: boo
         if not row["pending_only"]:
             after = max(after, pending)
     through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
-    limit = config.DEFAULT_POLICY["max_hands_on"]
-    has_pacing = db.execute("PRAGMA user_version").fetchone()[0] >= 49
-    if has_pacing and db.execute("SELECT 1 FROM project_arc").fetchone():
-        if cfg := config.load_for_server(home):
-            limit = cfg.policy["max_hands_on"]
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    cfg = None
+    if (version >= 49 and db.execute("SELECT 1 FROM project_arc").fetchone()
+            or version >= 52 and db.execute(
+                "SELECT 1 FROM packets WHERE state='shelved' AND shelf_due_seq IS NOT NULL LIMIT 1").fetchone()):
+        cfg = config.load_for_server(home)
     claims = {}
     content = digest(db, after, through, session, actions_after=actions_after, actions_only=actions_only,
-                     claims=claims, retry=bool(pending and not received), limit=limit)
+                     claims=claims, retry=bool(pending and not received), cfg=cfg)
     # Only the original chat can retry a staged but undelivered suggestion.
-    if has_pacing and received:
+    if version >= 49 and received:
         db.execute("UPDATE chief_arc_notices SET session_id=NULL WHERE session_id=?", (session,))
     for kind, seq in claims.items():
-        db.execute("UPDATE chief_arc_notices SET seq=?, session_id=? WHERE kind=?", (seq, session, kind))
+        db.execute("""INSERT INTO chief_arc_notices(kind, seq, session_id) VALUES (?, ?, ?)
+                      ON CONFLICT(kind) DO UPDATE SET seq=excluded.seq, session_id=excluded.session_id""",
+                   (kind, seq, session))
     if content:
         try:
             offset = path.stat().st_size

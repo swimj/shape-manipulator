@@ -119,7 +119,7 @@ def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id", "pr_checks": "id",
                 "pr_rebase": "id", "pr_feedback": "id",
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
-                "packet_shelve": "id", "packet_drop_shelved": "id",
+                "packet_shelve": "id", "packet_move_shelved": "id", "packet_drop_shelved": "id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     verbatim = {"packet_shelve": "reason", "packet_drop_shelved": "reason",
                 "pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",

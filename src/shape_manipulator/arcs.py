@@ -1,4 +1,4 @@
-"""One project plan, plus durable homes for intake. Call mutations under the store write lock."""
+"""One project plan, plus durable homes for ideas and shelved work. Call mutations under the store write lock."""
 
 from __future__ import annotations
 
@@ -29,13 +29,29 @@ def check_version(db: sqlite3.Connection, seq: int) -> dict:
 
     plan, revision = read(db)
     if not plan or type(seq) is not int or revision != seq:
-        raise HandleError("The arc or its saved ideas changed. Read arc_get again before deciding.")
+        raise HandleError("The arc or its inventory changed. Read arc_get again before deciding.")
     return plan
 
 
 def later(plan: dict) -> list[str]:
     keys = [stage["id"] for stage in plan["stages"]]
     return keys[keys.index(plan["current"]) + 1:]
+
+
+def future(plan: dict) -> set[str]:
+    return {"after", *later(plan)}
+
+
+def shelf_placement(plan: dict | None, place: str | None) -> dict:
+    from .core import HandleError
+
+    if place is None:
+        return {"place": None}
+    if not plan:
+        raise HandleError("No active arc. Shelve without a place.")
+    if not isinstance(place, str) or place not in future(plan):
+        raise HandleError("Shelved work needs a later stage ID or after. Check arc_get for the current order.")
+    return {"arc_id": plan["id"], "place": place}
 
 
 def placement(plan: dict | None, place: str | None) -> dict:
@@ -48,7 +64,7 @@ def placement(plan: dict | None, place: str | None) -> dict:
         raise HandleError("No active arc. Omit place for ordinary intake.")
     if place is None or place == "current":
         place = plan["current"]
-    if place not in (plan["current"], "side", "after", *later(plan)):
+    if place not in (plan["current"], "side", *future(plan)):
         raise HandleError("Use current, a later stage ID, after or side. Check arc_get for the current order.")
     return {"arc_id": plan["id"], "place": place, "saved": place not in ("side", plan["current"])}
 
@@ -105,7 +121,7 @@ def _plan(fields: dict | None, old: dict | None) -> dict:
 
 
 def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
-          moves: dict[str, str] | None, limit: int | str) -> dict:
+          moves: dict[str, str | None] | None, limit: int | str) -> dict:
     """Reconcile saved homes (including live early attempts) with the confirmed plan."""
     from .core import HandleError
 
@@ -132,14 +148,16 @@ def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
     # No placement is guessed for a lost home, even if its key appears in a replacement.
     if moves is None:
         moves = {}
-    if not isinstance(moves, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in moves.items()):
-        raise HandleError("moves must map item IDs to destinations")
+    if not isinstance(moves, dict) or not all(isinstance(k, str) for k in moves):
+        raise HandleError("moves must map item or packet IDs to destinations")
     retained = new if action != "replace" else None
-    remaining = set(later(retained)) | {"after", "side"} if retained else set()
+    remaining = future(retained) | {"side"} if retained else set()
     missing, changes = [], {}
     for item, home, state, hands_on in store.query(
             "SELECT id, place, state, hands_on FROM items WHERE save_on_return=1 ORDER BY created_seq"):
         if item in moves:
+            if not isinstance(moves[item], str):
+                raise HandleError("Supply a place for each idea. Only shelved packets can have a null place.")
             dest = placement(new, moves[item])
         elif home in remaining or (retained and home == old["current"] == retained["current"]):
             continue
@@ -153,14 +171,30 @@ def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
         if state == "open" and dest.get("saved"):
             dest["start"] = True  # Redirect an early start's fallback without cancelling it.
         changes[item] = dest
+
+    # Arrival clears the place and queues a cue. A replacement has no arrivals.
+    arriving = "after" if action == "finish" else retained and retained["current"]
+    shelves = {}
+    for packet, home in store.query("""
+            SELECT id, shelf_place FROM packets WHERE state='shelved' AND shelf_place IS NOT NULL
+            ORDER BY shelved_seq"""):
+        if packet in moves:
+            shelves[packet] = shelf_placement(new, moves[packet])
+        elif home == arriving:
+            shelves[packet] = {"place": None, "arrived": home}
+        elif home not in remaining:
+            missing.append(packet)
     if missing:
-        raise HandleError("Show Justin the affected ideas in arc_get. Supply moves for " + ", ".join(missing))
-    if moves.keys() - changes.keys():
-        raise HandleError("Only saved ideas and their early attempts can be redirected here. Check arc_get.")
+        raise HandleError("Show Justin the affected ideas and shelved packets in arc_get. Supply moves for "
+                          + ", ".join(missing))
+    if moves.keys() - changes.keys() - shelves.keys():
+        raise HandleError("Only saved ideas, early attempts and placed shelved packets can move here. Check arc_get.")
     subject = (new or old)["id"]
     event = store.append("arc_changed", actor=actor, subject=subject, payload={"action": action, "plan": new})
     for item, dest in changes.items():
         event = store.append("item_moved", actor=actor, subject=item, payload={**dest, "plan_change": True})
+    for packet, dest in shelves.items():
+        event = store.append("shelf_moved", actor=actor, subject=packet, payload={**dest, "plan_change": True})
     return {"id": subject, "seq": event.seq, "current": new and new["current"]}
 
 
@@ -182,6 +216,13 @@ def inventory(store: Store, *, preview: bool = False) -> list[dict]:
                           ORDER BY created_seq LIMIT ?""", (preview, 9 if preview else -1))
     return [{"id": row["id"], "place": row["place"], "state": row["state"], "text": short(row["text"]),
              **({"hands_on": bool(row["hands_on"])} if row["hands_on"] is not None else {})} for row in rows]
+
+
+def shelved(store: Store) -> list[dict]:
+    rows = store.query("""SELECT id, handle, substr(title,1,121), shelf_place, substr(shelve_reason,1,121)
+                          FROM packets WHERE state='shelved' ORDER BY shelved_seq""")
+    return [{"id": pid, "handle": handle, "title": short(title), "state": "shelved",
+             "place": place, "reason": short(reason)} for pid, handle, title, place, reason in rows]
 
 
 def shaping(store: Store, plan: dict) -> dict:

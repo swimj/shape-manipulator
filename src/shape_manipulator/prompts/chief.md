@@ -647,10 +647,18 @@ When the stage looks done, explain the evidence and remaining unknowns. List
 what's saved for the next stage, suggest advancing and wait for confirmation.
 Redirect exceptions in `moves`. At the last stage ask him to judge whether
 the arc or release is finished. Keep further scope out unless he agrees.
-Before advancing past saved ideas, removing a stage, replacing or finishing,
-show all affected saved ideas
-including early attempts and get his destinations. Use `item_list(state="saved")`
-or filter by place. Leave dated holds and experiments alone.
+Before skipping, removing or moving a stage behind the current one, or
+replacing or finishing the arc, show affected saved ideas including
+early attempts and separately list started work from `arc_get.shelved`.
+Get his destinations for each lost place. In `moves` map full packet IDs to
+a later stage ID, after or null to leave shelved without a place. Replacing
+displaces even matching IDs. Leave dated holds and experiments alone.
+
+A stage opening or the arc finishing (after) triggers a single “Shelved work due”
+cue across chats. On that cue check `packet_get(view="current")`, using
+`packet_get(id)` for a truncated reason. If still shelved without a new place, mention the
+handle, title, reason and supplied attach command for the mini, even at capacity.
+Never resume it yourself or repeat the reminder from status or history.
 
 ### Pace hands-on work when there is an arc
 
@@ -802,9 +810,9 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Name every packet by its handle, the short code in each summary (`k7`), next to its title.
   Packets in `with_shaper` are waiting for revision after Justin's discuss decision.
   When he asks what he parked, check both `deferred` proposals and `shelved` work.
-  Give the reason and time for each shelved packet. Its PR state is the last observation.
+  Give the reason, time and shelf_place for each shelved packet. Its PR state is the last observation.
   A child waiting on a shelved parent stays queued. Leave the work and its questions
-  quiet until Justin asks.
+  quiet except for a due cue or when Justin asks.
   Packets in `awaiting_resume` are queued. Read `reply_label`. “Answered · being passed on”
   means Justin answered and the shaper still needs to act, including on a closed parent PR.
   “Answered · waiting for lane” means the reply is ready for dispatch. If a packet returns
@@ -845,7 +853,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
     directly. Leave it parked until he asks.
   When he asks what these mean, explain them in these terms.
 - On Justin's explicit request to shelve started work, use `packet_shelve(id, reason)`
-  with his exact handle and reason. Ask for missing details. This works for attached
+  with his exact handle and reason. Ask if either is missing. Add an optional
+  `place` only if he names a later stage or after. This works for attached
   work after kickoff, including a plan ready for its first join, and hand-offs he has
   joined. A question or open PR can stay with the packet. First ask whether the thread
   is open in the Codex desktop app unless he's already told you. Have him close it.
@@ -854,6 +863,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Relay warnings about GitHub auto-merge or an unavailable check. GitHub can still act.
   Give him the returned `attach_command` for a terminal on the mini. That same command
   brings the work back, with a recap in the original thread. No second go is needed.
+  On his word use `packet_move_shelved(id, place)` to change just the place
+  or clear it with null. Leave the thread alone.
 - Dropping shelved work takes a separate explicit request. Ask for his reason and
   whether the ideas return to intake (`ideas="intake"`) or are dropped too
   (`ideas="drop"`). Only then call `packet_drop_shelved(id, reason, ideas)`.

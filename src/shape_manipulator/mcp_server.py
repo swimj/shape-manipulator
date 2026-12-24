@@ -452,19 +452,21 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def arc_get(ctx: Context, brief: bool = False, after: int | str = 0) -> dict:
-        """Read the current arc, revision seq and saved previews including early attempts.
+        """Read the current arc, revision seq, saved ideas including early attempts and shelved packets.
         Both views include hands_on for an active arc. brief=true omits inventory and scope.
         Chiefs follow next_after. [chief, sync, shaper]"""
         return await call(ctx, "arc_get", brief=brief, after=after)
 
     @registry.add_tool
     async def arc_write(ctx: Context, action: str, seq: int = 0, plan: dict[str, Any] | None = None,
-                        moves: dict[str, str] | None = None) -> dict:
+                        moves: dict[str, str | None] | None = None) -> dict:
         """Only on Justin's word. Use arc_get seq except on create. For create/edit/replace give plan
         with goal, in_scope, out_of_scope (text), ordered stages [{id,name}] with stable lowercase keys,
         and current (ID). Omit plan for advance (next stage) or finish. Show affected ideas first.
         Map their IDs in moves to current, later stage ID, after, side or (at finish) open. Required for
-        displaced homes. Advance releases the arriving stage except redirects in moves. [chief, sync]"""
+        displaced homes. Advance releases arriving ideas except redirects. Show affected shelved packets
+        too. Map full packet IDs to a later stage ID, after or null (stay shelved without a place).
+        Arriving packets get a reminder only. [chief, sync]"""
         return await call(ctx, "arc_write", action=action, seq=seq, plan=plan, moves=moves)
 
     @registry.add_tool
@@ -705,10 +707,17 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "packet_dismiss", id=id, note=note)
 
     @registry.add_tool
-    async def packet_shelve(ctx: Context, id: str, reason: str) -> dict[str, Any]:
+    async def packet_shelve(ctx: Context, id: str, reason: str, place: str | None = None) -> dict[str, Any]:
         """Only on Justin's explicit word with his reason. Ask him to confirm the desktop thread is closed.
-        Shelve started attached work or a joined hand-off until sm attach. Relay GitHub warnings. [chief]"""
-        return await call(ctx, "packet_shelve", id=id, reason=reason)
+        Shelve started attached work or a joined hand-off until sm attach. Optional place is a later
+        stage ID or after for one reminder. Relay GitHub warnings. [chief]"""
+        return await call(ctx, "packet_shelve", id=id, reason=reason, place=place)
+
+    @registry.add_tool
+    async def packet_move_shelved(ctx: Context, id: str, place: str | None) -> dict[str, Any]:
+        """On Justin's word change the reminder for shelved work to a later stage ID or after.
+        Pass null to clear the place. Leaves the packet shelved. [chief]"""
+        return await call(ctx, "packet_move_shelved", id=id, place=place)
 
     @registry.add_tool
     async def packet_drop_shelved(ctx: Context, id: str, reason: str, ideas: str) -> dict[str, Any]:
