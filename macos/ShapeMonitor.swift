@@ -452,10 +452,24 @@ private struct Overview: View {
     private var connection: Connection { Connection(host: host, instance: instance) }
     private var snapshot: Snapshot? { snapshots[connection]?.value }
 
-    private var discoveryRead: ActionRead {
-        ActionRead(current: ready && discovered != nil && discoveryError == nil,
-                   running: service ? monitor.connecting && transport.active : refreshes.loading,
-                   failed: discoveryError != nil || transport.problem != nil)
+    private var discoveryReady: Bool { ready && discovered != nil && discoveryError == nil }
+
+    @ViewState private var legacy = false
+    private var windowStatus: ConnectionStatus? {
+        let chatVisible = workspace[connection].showsChief && confirmation == nil
+        return transport.status(unreachable: unreachable, need: chatVisible ? .chat : nil, legacy: legacy)
+    }
+
+    private func respond(_ action: ConnectionStatus.Action) {
+        switch action {
+        case .preferences: settings = true
+        case .keychain, .check:
+            monitor.configure(host: host, interval: refreshInterval, account: transport.account)
+        case .retry:
+            refresh()
+            chiefs.existing(connection)?.retryNow()
+        case .copy: break // Handled by the prompt.
+        }
     }
 
     private var view: Destination { workspace[connection].destination }
@@ -466,11 +480,8 @@ private struct Overview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let problem = transport.problem {
-                HStack {
-                    Text(problem.localizedDescription).fixedSize(horizontal: false, vertical: true)
-                    Button("Preferences…") { settings = true }
-                }.padding(8)
+            if let status = windowStatus, !status.inComposer {
+                ConnectionPrompt(status: status, perform: respond).id(status)
             }
             // Keep the controls reachable when a pending item leaves the list,
             // the window reopens in another view or the active project changes.
@@ -498,13 +509,9 @@ private struct Overview: View {
             }
             if transport.problem == nil,
                instance.isEmpty || (view.usesSnapshot && (view != .wiki || snapshot?.includedWiki != nil)) {
-                if unreachable, let saved = snapshots[connection] {
-                    ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: readError).padding(.vertical, 4)
-                }
                 if let readError {
-                    ReadProblem(failure: readError, saved: snapshot != nil).padding(.horizontal)
+                    ReadProblem(failure: readError).padding(.horizontal)
                 }
-                if snapshot == nil { refreshStatus }
             }
             if !host.isEmpty, !instance.isEmpty {
                 WorkspacePanes(chat: workspace[connection].showsChief ? chiefs.chat(for: connection) : nil,
@@ -555,9 +562,10 @@ private struct Overview: View {
                 .help(settingsDrafts[connection] == nil ? "More views" : settingsTitle)
             }
             ToolbarItem {
-                Button { refresh() } label: {
+                Button {
+                    if transport.problem == .update { respond(.check) } else { refresh() }
+                } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
-                        .symbolEffect(.pulse, isActive: refreshes.loading)
                 }
                 .keyboardShortcut("r").disabled(host.isEmpty).help("Refresh (⌘R)")
             }
@@ -600,6 +608,8 @@ private struct Overview: View {
                 if !service { refresh() }
             }
         }
+        .onPreferenceChange(MiniUpdateRequired.self) { legacy = $0 }
+        .environment(\.windowStatus, windowStatus)
         .onAppear {
             sleeping = false
             monitor.windowOpen = true
@@ -821,7 +831,7 @@ private struct Overview: View {
     private var content: some View {
         if view == .settings {
             ProjectSettings(connection: connection, connectionChange: connectionChange, ready: ready,
-                            serviceRead: discoveryRead, serviceFailure: service ? discoveryError : nil, reconnect: monitor.reconnect,
+                            serviceFailure: service ? discoveryError : nil, reconnect: monitor.reconnect,
                             drafts: $settingsDrafts) { [connection] in
                 if connection == self.connection {
                     snapshots.invalidate()
@@ -845,7 +855,7 @@ private struct Overview: View {
         } else if view == .inbox {
             InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
                       selected: connection, projects: projects, discovered: ready && discovered != nil,
-                      discoveryError: discoveryError, discoveryRead: discoveryRead, retryDiscovery: { refresh() },
+                      discoveryError: discoveryError, discoveryReady: discoveryReady,
                       ready: ready, reconnect: monitor.reconnect) { target, id, source in
                 workspace[target].openPacket(id, source: source)
                 if target != connection { select(target.instance) }
@@ -858,7 +868,7 @@ private struct Overview: View {
                 chat.discuss("Let’s discuss hand-in " + id + ".")
             }
         } else if view == .wiki, snapshot?.includedWiki == nil {
-            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, ready: ready, unreachable: unreachable,
+            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, ready: ready,
                     snapshotError: readError, retrySnapshot: { refresh() }, cache: wikiCache)
         } else if let snapshot {
             switch view {
@@ -888,29 +898,16 @@ private struct Overview: View {
 
     private var placeholder: some View {
         Group {
-            if refreshes.loading || (transport.active && !ready && readError == nil) {
-                ProgressView("Connecting…")
-            } else if transport.problem != nil {
+            if windowStatus != nil || readError?.connectionIssue == true {
                 Text("No saved view available.").foregroundStyle(.secondary)
             } else if readError != nil {
                 Button("Retry") { refresh() }
-            } else {
+            } else if discovered != nil && instance.isEmpty {
                 Text("No projects on this mini.").foregroundStyle(.secondary)
+            } else {
+                Text("Loading…").foregroundStyle(.secondary)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private var refreshStatus: some View {
-        if let start = refreshes.snapshotStarted ?? refreshes.heartbeatStarted {
-            TimelineView(.periodic(from: start, by: 1)) { tick in
-                let seconds = Int(tick.date.timeIntervalSince(start))
-                if seconds >= 5 {
-                    Text("Waiting for \(service ? "the service" : "SSH") · \(seconds)s").foregroundStyle(.orange)
-                }
-            }
-            .font(.caption).monospacedDigit()
-        }
     }
 
     private var settingsTitle: String {
@@ -989,7 +986,7 @@ private struct Overview: View {
                 .menuStyle(.borderlessButton).frame(width: 126, alignment: .leading)
                 .accessibilityLabel("Switch project, " + projectTitle)
                 .help("Switch project · " + projectTitle + " (⌃⇥ / ⌃⇧⇥)")
-                if view.usesSnapshot, !unreachable, view != .wiki || snapshot?.includedWiki != nil,
+                if view.usesSnapshot, view != .wiki || snapshot?.includedWiki != nil,
                    let fetchedAt = snapshots[connection]?.fetchedAt {
                     ReadStatus(updated: fetchedAt, failure: readError)
                 } else if view == .chief, settingsDrafts[connection] != nil {
@@ -1082,50 +1079,6 @@ private struct Overview: View {
     }
 }
 
-struct ActionReadStatus: View {
-    let read: ActionRead
-    let retry: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var elapsed = Duration.zero
-    @ViewState private var attempt = 0
-
-    var body: some View {
-        HStack(spacing: 5) {
-            switch read.display(after: elapsed) {
-            case .quiet: EmptyView()
-            case .syncing:
-                if !reduceMotion { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-                Text("Syncing…")
-            case .delayed: retryPrompt("Sync is taking longer than usual.")
-            case .failed: retryPrompt("Couldn’t sync.")
-            case .idle: retryPrompt("Data isn’t current.")
-            }
-        }
-        .font(.caption).foregroundStyle(.secondary)
-        .task(id: read) {
-            elapsed = .zero
-            guard read == .syncing || read == .idle else { return }
-            do {
-                try await Task.sleep(for: ActionRead.grace)
-                elapsed = ActionRead.grace
-                guard read == .syncing else { return }
-                try await Task.sleep(for: ActionRead.timeout - ActionRead.grace)
-                elapsed = ActionRead.timeout
-            } catch { return }
-        }
-        .id(attempt)
-    }
-
-    @ViewBuilder
-    private func retryPrompt(_ message: String) -> some View {
-        Text(message)
-        Button("Retry") {
-            attempt += 1
-            retry()
-        }.controlSize(.small)
-    }
-}
-
 private struct DeliveryLabel: View {
     let project: String
     let target: ChangeTarget
@@ -1183,8 +1136,6 @@ private struct DeliveryControls: View {
             }
             if !transport.enabled {
                 Text("Switch back to the client service in Preferences to resume delivery.").font(.caption)
-            } else if let problem = transport.deliveryProblem {
-                Text(verbatim: problem).font(.caption).textSelection(.enabled)
             }
         }
     }
@@ -1224,8 +1175,8 @@ private struct DecisionConfirmation: View {
             if let error {
                 ScrollView { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
                     .frame(maxHeight: 100)
-            } else if let blocked, !submitting {
-                Text(verbatim: blocked).font(.callout).textSelection(.enabled)
+            } else if !submitting {
+                WritePrompt(blocked: blocked)
             }
             HStack {
                 if submitting {
@@ -1287,7 +1238,7 @@ private struct PreferencesForm: View {
     @ViewState private var error: String?
     private var selected: String { host.trimmingCharacters(in: .whitespaces) }
     private var canPair: Bool {
-        account.deviceID == nil || account.revoked || (transport.host == selected && transport.problem != nil)
+        account.deviceID == nil || account.revoked || (transport.host == selected && transport.problem == .revoked)
     }
     let save: (String, RefreshInterval, ServiceAccount) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1315,12 +1266,6 @@ private struct PreferencesForm: View {
                 if account.deviceID != nil {
                     HStack {
                         if !canPair { Text(verbatim: account.address).lineLimit(1).truncationMode(.middle) }
-                        if transport.host == selected, transport.problem == .keychain {
-                            Button("Retry Keychain") { account.enabled = true; apply(account) }
-                        }
-                        if transport.host == selected, transport.verificationIssue != nil || transport.problem == .differentMini {
-                            Button("Retry check") { account.enabled = true; apply(account) }
-                        }
                         Button("Sign Out") { authenticate(pair: false) }
                     }
                     if transport.host == selected, let access = transport.access {
@@ -1340,12 +1285,8 @@ private struct PreferencesForm: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("The selected connection handles Chief chat, reads, packet decisions, hand-in reviews and settings saves, including server restarts.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let message = error ?? (transport.host == selected ? transport.writeProblem : nil) {
-                Text(verbatim: message).font(.callout).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            }
-            if transport.host == selected, let message = transport.chatProblem, message != transport.writeProblem {
-                Text(verbatim: message).font(.callout).foregroundStyle(.orange)
+            if let error {
+                Text(verbatim: error).font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             Divider()
@@ -1418,7 +1359,8 @@ private struct PreferencesForm: View {
                                   : try await transport.signOut(host: selected)
                 apply(choice)
             } catch {
-                self.error = error.localizedDescription
+                self.error = (error as? TransportFailure)?.serviceRead == false
+                    ? "Check the SSH connection to the mini." : error.localizedDescription
             }
         }
     }
@@ -1639,7 +1581,6 @@ private struct PacketDetail: View {
     let confirm: (Packet, PacketAction) -> Void
     @ViewState private var activityExpanded = false
     @ObservedObject private var transport = ReadTransport.shared
-    private var blocked: String? { transport.blocked(snapshot.project, .packet(packet.id)) }
 
     private var prLinks: AttributedString {
         var links = AttributedString()
@@ -1779,10 +1720,6 @@ private struct PacketDetail: View {
                         ForEach(packet.actions, id: \.self) { action in
                             Button(action.label) { confirm(packet, action) }
                         }
-                        .disabled(blocked != nil)
-                    }
-                    if let blocked {
-                        Text(verbatim: blocked).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
                 if let entries = packet.activity, let started = packet.run_started_at.flatMap(snapshotDate) {
@@ -2148,21 +2085,20 @@ private struct MergesView: View {
                     Text("All projects").tag(false)
                     Text("Current project").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                if !model.loading.isEmpty { ProgressView().controlSize(.small) }
             }
             .padding(.horizontal, 20)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if ready, let discoveryError { ReadProblem(failure: discoveryError, saved: !projects.isEmpty) }
+                        if ready, let discoveryError { ReadProblem(failure: discoveryError) }
                         ForEach(connections, id: \.self) { connection in
-                            ProjectReadStatus(connection: connection, saved: model.saved[connection] != nil,
+                            ProjectReadStatus(connection: connection,
                                               updated: model.saved[connection]?.fetchedAt,
                                               failure: ready ? model.errors[connection] : discoveryError) {
                                 if ready { retry += 1 } else { reconnect() }
                             }
                         }
-                        if ready && days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
+                        if days.isEmpty && connections.allSatisfy({ model.saved[$0] != nil }) {
                             Text("No merges yet.").foregroundStyle(.secondary).padding(.vertical)
                         }
                         ForEach(days) { day in
@@ -2204,6 +2140,7 @@ private struct MergesView: View {
                 }
             }
         }
+        .preference(key: MiniUpdateRequired.self, value: connections.contains { model.errors[$0]?.needsUpdate == true })
         // Keep reads active when their status rows scroll out of the lazy stack.
         .background {
             ForEach(connections, id: \.self) { connection in
@@ -2224,32 +2161,19 @@ private struct MergesView: View {
     }
 }
 
-// A first load needs a way forward. With saved data keep each project's
-// transport diagnostics in help, even if discovery also failed.
 private struct ProjectReadStatus: View {
     let connection: Connection
-    let saved: Bool
     let updated: Date?
     let failure: ReadFailure?
     let retry: () -> Void
-    @ObservedObject private var contact = MiniContact.shared
 
     var body: some View {
-        let unreachable = contact.unreachable.contains(connection)
-        if failure != nil || (saved && unreachable) {
+        if let failure, failure.message != nil {
             HStack {
                 Text(verbatim: connection.instance).font(.caption.weight(.medium))
-                if let updated {
-                    ReadStatus(updated: updated, unreachable: unreachable, failure: failure)
-                } else if saved && unreachable {
-                    Text("Can’t reach the mini").font(.caption).foregroundStyle(.secondary)
-                }
-                if let failure {
-                    ReadProblem(failure: failure, saved: saved)
-                    if !saved || !failure.transport {
-                        Button("Retry", action: retry).buttonStyle(.borderless)
-                    }
-                }
+                if let updated { ReadStatus(updated: updated, failure: failure) }
+                ReadProblem(failure: failure)
+                Button("Retry", action: retry).buttonStyle(.borderless)
             }
         }
     }
@@ -2288,8 +2212,7 @@ private struct InboxView: View {
     let projects: [String]
     let discovered: Bool
     let discoveryError: ReadFailure?
-    let discoveryRead: ActionRead
-    let retryDiscovery: () -> Void
+    let discoveryReady: Bool
     let ready: Bool
     let reconnect: () -> Void
     let open: (Connection, String, Packet?) -> Void
@@ -2322,10 +2245,10 @@ private struct InboxView: View {
             ScrollViewReader { proxy in
                 List(selection: $selection) {
                     if ready, let discoveryError {
-                        ReadProblem(failure: discoveryError, saved: !projects.isEmpty).selectionDisabled()
+                        ReadProblem(failure: discoveryError).selectionDisabled()
                     }
                     ForEach(connections, id: \.self) { connection in
-                        ProjectReadStatus(connection: connection, saved: model.hasSavedRead(connection),
+                        ProjectReadStatus(connection: connection,
                                           updated: model.fetchedAt(connection),
                                           failure: ready ? model.errors[connection] : discoveryError) {
                             if ready { model.refresh(connection) } else { reconnect() }
@@ -2386,7 +2309,7 @@ private struct InboxView: View {
             ToolbarItemGroup { actions(for: targets, in: items) }
         }
         .sheet(item: $reviewing, onDismiss: { listFocused = true }) { review in
-            HandinSheet(review: review, inbox: model, discoveryRead: discoveryRead, retryDiscovery: retryDiscovery,
+            HandinSheet(review: review, inbox: model, discoveryReady: discoveryReady,
                         open: open, discuss: discuss)
         }
     }
@@ -2398,14 +2321,10 @@ private struct InboxView: View {
 
     @ViewBuilder
     private func empty(_ connections: [Connection]) -> some View {
-        if discoveryError == nil && !connections.contains(where: { model.errors[$0] != nil }) {
-            if discovered && model.verified(connections) {
-                Label(currentOnly ? "Nothing waiting in this project." : "You’re clear across all projects.",
-                      systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary).selectionDisabled()
-            } else {
-                Text("Checking projects…").foregroundStyle(.secondary).selectionDisabled()
-            }
+        if discovered && model.verified(connections) {
+            Label(currentOnly ? "Nothing waiting in this project." : "You’re clear across all projects.",
+                  systemImage: "checkmark.circle")
+                .foregroundStyle(.secondary).selectionDisabled()
         }
     }
 
@@ -2493,8 +2412,7 @@ private struct InboxView: View {
 private struct HandinSheet: View {
     @ObservedObject var review: HandinReview
     @ObservedObject var inbox: InboxModel
-    let discoveryRead: ActionRead
-    let retryDiscovery: () -> Void
+    let discoveryReady: Bool
     let open: (Connection, String, Packet?) -> Void
     let discuss: (Connection, String) -> Void
     @Environment(\.dismiss) private var close
@@ -2504,33 +2422,8 @@ private struct HandinSheet: View {
     @ObservedObject private var transport = ReadTransport.shared
     private var blocked: String? { transport.blocked(review.connection.instance, .handin(review.id)) }
     private var online: Bool {
-        discoveryRead == .ready && inbox.verified([review.connection]) && !contact.unreachable.contains(review.connection)
+        discoveryReady && inbox.verified([review.connection]) && !contact.unreachable.contains(review.connection)
     }
-    private var reviewRead: ActionRead {
-        if discoveryRead != .ready { return discoveryRead }
-        let project = review.connection
-        return ActionRead(current: review.detail != nil,
-                          running: review.loading || inbox.refreshing(project),
-                          failed: review.readFailed || inbox.errors[project] != nil || contact.unreachable.contains(project))
-    }
-
-    private func retryReview() {
-        if discoveryRead != .ready {
-            retryDiscovery()
-            if transport.enabled { return } // The baseline refreshes every Inbox.
-        }
-        // Becoming online triggers the detail read below. Queue a new Inbox
-        // read behind a slow one instead of just joining the stalled request.
-        if !online {
-            inbox.changed(review.connection)
-        } else {
-            Task {
-                await inbox.refresh(review.connection).value
-                if online { await review.load() }
-            }
-        }
-    }
-
     private var enabled: Bool {
         blocked == nil && review.canSubmit
     }
@@ -2556,9 +2449,7 @@ private struct HandinSheet: View {
             } else if let result = review.outcome {
                 Label(message(result), systemImage: "checkmark.circle")
             } else {
-                if let blocked, !review.sending {
-                    Text(verbatim: blocked).font(.callout).textSelection(.enabled)
-                }
+                if !review.sending { WritePrompt(blocked: blocked) }
                 if review.uncertain {
                     Text("Result uncertain. The mini didn’t confirm the action. It won’t be sent again automatically.")
                         .foregroundStyle(.orange)
@@ -2568,7 +2459,9 @@ private struct HandinSheet: View {
                 if review.sending {
                     ProgressView(transport.enabled ? "Saving…" : "Sending…").controlSize(.small)
                 } else if review.detail == nil {
-                    ActionReadStatus(read: reviewRead, retry: retryReview)
+                    if let failure = review.readFailure { ReadProblem(failure: failure) }
+                    Button("Reload hand-in") { Task { await review.load() } }
+                        .disabled(!online || review.loading)
                 }
                 if review.detail != nil {
                     if dismissing {
@@ -2761,8 +2654,10 @@ struct BacklogView: View {
                 .textSelection(.enabled)
             }
             .listStyle(.plain)
+        } else if items == nil {
+            Color.clear.preference(key: MiniUpdateRequired.self, value: true)
         } else {
-            Text(items == nil ? "Update sm on the mini to view the backlog." : "No open or held intake items.")
+            Text("No open or held intake items.")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -2773,7 +2668,6 @@ private struct WikiTab: View {
     let connection: Connection
     let sequence: Int?
     let ready: Bool
-    let unreachable: Bool
     let snapshotError: ReadFailure?
     let retrySnapshot: () -> Void
     @ObservedObject var cache: WikiCache
@@ -2783,16 +2677,16 @@ private struct WikiTab: View {
     var body: some View {
         VStack {
             if let saved = cache.latest(connection) {
-                ReadStatus(updated: saved.fetchedAt, unreachable: unreachable, failure: error ?? snapshotError)
-                if let error { ReadProblem(failure: error, saved: true) }
+                ReadStatus(updated: saved.fetchedAt, failure: error ?? snapshotError)
+                if let error { ReadProblem(failure: error) }
                 WikiView(snapshot: saved.value)
-            } else if let detail = error ?? snapshotError {
+            } else if let detail = error ?? snapshotError, detail.message != nil {
                 ReadProblem(failure: detail)
                 Button("Retry Wiki") {
                     if !ready || sequence == nil { retrySnapshot() } else { attempt += 1 }
                 }
             } else {
-                ProgressView("Loading wiki…")
+                Text("No saved wiki available.").foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

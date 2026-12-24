@@ -85,6 +85,7 @@ final class ClientUpdates {
     private func connection(_ name: String) -> Connection { Connection(host: root.host, instance: name) }
 
     private func contact(_ reached: Bool) {
+        MiniContact.shared.record(root, reached: reached)
         // Cold starts without a stream can still have a saved SSH project list.
         let cached: SavedRead<[String]>? = checkpoint.list.projects.isEmpty ? store.load(.projects, for: root) : nil
         for name in cached?.value ?? checkpoint.list.names {
@@ -202,7 +203,7 @@ final class ClientUpdates {
                     disconnected(ReadFailure(problem))
                 } else {
                     // Opening and iterating URLSession.AsyncBytes can both fail.
-                    let failure = error as? TransportFailure ?? ServiceFailure(error).transport(for: transport.account.address)
+                    let failure = error as? TransportFailure ?? ServiceFailure(error).transport
                     disconnected(ReadFailure(failure))
                 }
                 guard transport.active else { return }

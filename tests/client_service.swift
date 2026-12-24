@@ -34,7 +34,6 @@ for invalid in ["http://mini.example.ts.net", "ftp://mini.ts.net", "ssh:mini.ts.
 }
 
 func testFailures() {
-    let origin = "https://sm.example.ts.net"
     let secret = "one-use-secret sm-device.secret proxy-user:proxy-password"
     let cases: [(URLError.Code, String)] = [
         (.cannotFindHost, "DNS"), (.dnsLookupFailed, "DNS"), (.timedOut, "timed out"),
@@ -47,37 +46,20 @@ func testFailures() {
     ]
     for (code, reason) in cases {
         let error = NSError(domain: NSURLErrorDomain, code: code.rawValue, userInfo: [NSLocalizedDescriptionKey: secret])
-        let failure = ServiceFailure(error).transport(for: origin, proxySettings: nil)
+        let failure = ServiceFailure(error).transport
         let read = ReadFailure(failure)
-        precondition(read.transport && read.message(saved: true) == nil && read.message(saved: false) == read.detail)
+        precondition(read.transport && read.message == nil && read.help == read.detail)
         precondition(read.detail.contains(reason) && !read.detail.contains("secret") && !read.detail.contains("proxy"), "Expected \(reason) for \(code.rawValue)")
     }
 
-    // Let CFNetwork apply exceptions to the actual HTTPS URL with synthetic settings.
-    let manual: [String: Any] = ["HTTPSEnable": 1, "HTTPSProxy": "proxy.example", "HTTPSPort": 8080]
-    let automatic: [String: Any] = ["ProxyAutoConfigEnable": 1,
-        "ProxyAutoConfigURLString": "https://proxy-user:proxy-password@proxy.invalid/config.pac"]
     for status in 502...504 {
-        let failure = ServiceFailure.gateway(status)
-        for settings in [manual, automatic] {
-            let message = failure.transport(for: origin, proxySettings: settings as CFDictionary).detail
-            precondition(message.contains("HTTP \(status)") && message.contains("sm client status"))
-            precondition(message.contains("proxy may") && message.contains("*.ts.net"))
-            precondition(!message.contains("proxy-user") && !message.contains("proxy-password"))
-        }
-    }
-    let timeout = ServiceFailure.network(.timedOut)
-    for exception in ["*.ts.net", "sm.example.ts.net", "other.ts.net"] {
-        for var settings in [manual, automatic] {
-            settings["ExceptionsList"] = [exception]
-            let detail = timeout.transport(for: origin, proxySettings: settings as CFDictionary).detail
-            precondition(detail.contains("*.ts.net") == (exception == "other.ts.net"))
-        }
+        let message = ServiceFailure.gateway(status).transport.detail
+        precondition(message.contains("HTTP \(status)") && message.contains("sm client status"))
+        precondition(!message.contains("proxy") && !message.contains("*.ts.net"))
     }
     let other = NSError(domain: "fixture", code: URLError.timedOut.rawValue, userInfo: [NSLocalizedDescriptionKey: secret])
-    let fallback = ServiceFailure(other).transport(for: origin, proxySettings: nil)
+    let fallback = ServiceFailure(other).transport
     precondition(fallback.detail.contains("Can’t reach") && !fallback.detail.contains("secret"))
-    precondition(!timeout.transport(for: origin, proxySettings: [:] as CFDictionary).detail.contains("proxy"))
 }
 testFailures()
 let endpoint = try ServiceEndpoint("HTTPS://MINI.EXAMPLE.TS.NET:443/")
@@ -116,11 +98,15 @@ do {
     fatalError("rebound another mini")
 } catch ClientError.differentMini {}
 await vault.deny(true)
-route.select(a.host, account: account)
+// An updated build opens the same defaults and Keychain item.
+route.select(a.host, account: ServiceAccount.load(a.host, defaults: defaults))
 do { _ = try await a.read(); fatalError("read while locked") } catch ClientError.keychain {}
 precondition(route.enabled && !route.active)
+precondition(route.status(unreachable: true) == .keychain)
+precondition(ServiceAccount.load(a.host, defaults: defaults) == account)
 await vault.deny(false)
-route.select(a.host, account: account)
+route.select(a.host, account: route.account)
+precondition(route.status(unreachable: false) == nil)
 let client = try await route.service(on: a.host)!
 precondition(route.awaitingAccess && route.writeProblem != nil)
 do { _ = try await client.get(["redirect"]); fatalError("followed a redirect") } catch ClientError.redirect {}
@@ -163,6 +149,26 @@ precondition(handin.body == "longer text" && handin.attachments.first?.name == "
 var cache = LiveSnapshotCache(store: store)
 cache.record(snapshot, for: a)
 cache.record(try await b.read(), for: b, background: true)
+// Relaunch with a saved snapshot and a denied request from an ad-hoc build.
+// The existing sign-in must work after approval without pairing or SSH.
+do {
+    let updated = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: directory.appending(path: "journal")) { _ in
+        fatalError("Unexpected SSH verification on update")
+    }
+    await vault.deny(true)
+    updated.select(a.host, account: ServiceAccount.load(a.host, defaults: defaults))
+    do { _ = try await updated.service(on: a.host); fatalError("Opened without approval") }
+    catch ClientError.keychain {}
+    var restored = LiveSnapshotCache(store: store)
+    restored.restore(a)
+    precondition(restored[a]?.value.project == snapshot.project && updated.status(unreachable: false) == .keychain)
+    await vault.deny(false)
+    updated.select(a.host, account: updated.account)
+    let resumed = try await updated.service(on: a.host)!
+    try updated.baseline(try await resumed.get(["projects"]), from: resumed)
+    precondition(updated.access?.device_id == account.deviceID && updated.status(unreachable: false) == nil)
+    resumed.stop()
+}
 // Discussing a hand-in can switch to a saved project without another
 // event. Schedule its selected read even when there are no active runs.
 precondition(!cache.needsSelectedRead(a, discovered: names))
@@ -170,20 +176,12 @@ cache.invalidate()
 precondition(!cache.needsSelectedRead(b, discovered: nil))
 precondition(!cache.needsSelectedRead(b, discovered: ["alpha"]))
 precondition(cache.needsSelectedRead(b, discovered: names))
-let syncing = ActionRead(current: cache.isLive(b, through: cache[b]!.value.through_seq),
-                         running: true, failed: false)
-precondition(syncing.display(after: .milliseconds(200)) == .quiet)
-precondition(syncing.display(after: .seconds(1)) == .syncing)
-precondition(syncing.display(after: .seconds(8)) == .delayed)
-let failed = ActionRead(current: false, running: false, failed: true)
-precondition(failed.display(after: .zero) == .failed)
-precondition(ActionRead(current: false, running: false, failed: false).display(after: .seconds(1)) == .idle)
-precondition(ActionRead(current: false, running: true, failed: true).display(after: .seconds(1)) == .syncing)
+precondition(!cache.isLive(b, through: cache[b]!.value.through_seq))
+precondition(route.status(unreachable: false) == nil)
 cache.record(try await b.read(), for: b)
 precondition(!cache.needsSelectedRead(b, discovered: names))
-let current = ActionRead(current: cache.isLive(b, through: cache[b]!.value.through_seq),
-                         running: true, failed: false)
-precondition(current == .ready && current.display(after: .seconds(10)) == .quiet)
+precondition(cache.isLive(b, through: cache[b]!.value.through_seq))
+precondition(route.status(unreachable: false) == nil)
 
 var changes: [UpdateCheckpoint.Batch] = []
 var disconnected: [ReadFailure] = []
@@ -201,15 +199,25 @@ func stream() -> Task<Void, Never> {
     return Task { await updates.follow() }
 }
 // The fixture first returns a gateway reply, then ends a valid stream cleanly.
+let discovery = Connection(host: a.host, instance: "")
+MiniContact.shared.record(discovery, reached: false, at: .now - .seconds(180))
 for expected in ["HTTP 504", "dropped"] {
     let attempt = stream()
     try await until { !disconnected.isEmpty }
     attempt.cancel()
     await attempt.value
     let failure = disconnected.removeFirst()
-    if expected == "HTTP 504" { precondition(changes.isEmpty) }
+    let status = route.status(unreachable: MiniContact.shared.unreachable.contains(discovery), need: .chat)
+    if expected == "HTTP 504" {
+        precondition(changes.isEmpty && status == .unreachable)
+    } else {
+        // Opening the stream cleared the outage. A fresh short drop stays quiet.
+        precondition(!MiniContact.shared.unreachable.contains(discovery))
+        precondition(status == .chat(account.deviceID!))
+        precondition(route.status(unreachable: false) == nil)
+    }
     precondition(route.active && failure.transport && failure.detail.contains(expected))
-    precondition(failure.message(saved: true) == nil && failure.message(saved: false) == failure.detail)
+    precondition(failure.message == nil && failure.help == failure.detail)
     changes.removeAll()
 }
 let live = stream()
@@ -217,6 +225,9 @@ try await until { inbox.verified([a, b]) && changes.count == 1 }
 // Only the valid stream saved this cursor before disconnecting.
 precondition(changes[0].baseline && changes[0].changed == Set(names))
 precondition(!route.awaitingAccess)
+precondition(route.status(unreachable: false) == nil)
+precondition(route.status(unreachable: false, need: .write) == .write(account.deviceID!))
+precondition(route.status(unreachable: false, need: .chat) == .chat(account.deviceID!))
 precondition(route.writeProblem?.contains("sm client grant-write " + account.deviceID!) == true)
 precondition(route.writeProblem?.contains("Go can start agents") == true)
 do {

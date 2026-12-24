@@ -1,4 +1,3 @@
-import CFNetwork
 import Combine
 import Foundation
 import Security
@@ -22,7 +21,7 @@ enum ClientError: LocalizedError {
         case .incompatible: return "This address didn’t return a compatible sm client service. Check the address and update sm on the mini."
         case .invalidCode: return "The code is invalid, expired or already used. Run sm client pair again."
         case .revoked: return "The mini no longer accepts this Mac. Sign in again in Preferences."
-        case .keychain: return "Couldn’t read the sign-in from Keychain. Retry in Preferences and allow access, or sign in again."
+        case .keychain: return "Allow Keychain access to use the saved sign-in."
         case .store: return "Couldn’t save the sign-in in Keychain. Check sm client devices, revoke the unused device and pair again."
         case .signOut: return "Couldn’t remove the sign-in. Allow Keychain access and try again."
         case .differentMini: return "The SSH host and service address don’t match the same mini. Check both addresses. Use a separate SSH host for a different mini."
@@ -137,7 +136,7 @@ final class ClientService: Sendable {
         switch http.statusCode {
         case 200:
             guard http.mimeType == (operation == .updates ? "text/event-stream" : "application/json") else {
-                throw ServiceFailure.badResponse.transport(for: endpoint.address)
+                throw ServiceFailure.badResponse.transport
             }
         case 300..<400: throw ClientError.redirect
         case 401 where operation == .health: throw ClientError.incompatible
@@ -147,11 +146,11 @@ final class ClientService: Sendable {
                (try? JSONDecoder().decode(ServiceError.self, from: body))?.error == "project_unavailable" {
                 throw ClientError.unavailable
             }
-            throw ServiceFailure.gateway(http.statusCode).transport(for: endpoint.address)
+            throw ServiceFailure.gateway(http.statusCode).transport
         case 404 where (try? JSONDecoder().decode(ServiceError.self, from: body))?.error == "unsupported_version":
             throw ClientError.update
         case 404 where operation == .read: throw ClientError.unavailable
-        default: throw ServiceFailure.badResponse.transport(for: endpoint.address)
+        default: throw ServiceFailure.badResponse.transport
         }
     }
 
@@ -162,7 +161,7 @@ final class ClientService: Sendable {
             (data, response) = try await session.data(for: request)
         } catch {
             try Task.checkCancellation()
-            throw ServiceFailure(error).transport(for: endpoint.address)
+            throw ServiceFailure(error).transport
         }
         try Task.checkCancellation()
         try check(response, for: operation, body: data)
@@ -320,7 +319,7 @@ final class ClientService: Sendable {
         do { (data, response) = try await session.data(for: request) }
         catch {
             try Task.checkCancellation()
-            throw ServiceFailure(error).transport(for: endpoint.address)
+            throw ServiceFailure(error).transport
         }
         try Task.checkCancellation()
         try checkChat(response, data)
@@ -368,7 +367,7 @@ final class ClientService: Sendable {
             try await consume(bytes, receive: receive)
         } catch {
             watchdog.cancel()
-            if await watchdog.value { throw ServiceFailure.silent.transport(for: endpoint.address) }
+            if await watchdog.value { throw ServiceFailure.silent.transport }
             throw error
         }
     }
@@ -397,7 +396,7 @@ final class ClientService: Sendable {
             }
         }
         // A revoke can close the stream cleanly. Reopen to check for 401.
-        throw ServiceFailure.network(.networkConnectionLost).transport(for: endpoint.address)
+        throw ServiceFailure.network(.networkConnectionLost).transport
     }
 }
 
@@ -455,34 +454,8 @@ enum ServiceFailure {
         }
     }
 
-    private func proxyMayApply(to url: URL, settings: CFDictionary) -> Bool {
-        func firstRoute(_ settings: CFDictionary) -> String? {
-            let routes = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as NSArray
-            return (routes.firstObject as? NSDictionary)?[kCFProxyTypeKey] as? String
-        }
-
-        guard let type = firstRoute(settings), type != kCFProxyTypeNone as String else { return false }
-        // CFNetwork can return a PAC script even for an excepted hostname.
-        // Ask its manual HTTPS matcher about those exceptions in isolation.
-        // Neither lookup executes a script or changes URLSession routing.
-        if type == kCFProxyTypeAutoConfigurationURL as String || type == kCFProxyTypeAutoConfigurationJavaScript as String,
-           let exceptions = (settings as NSDictionary)[kCFNetworkProxiesExceptionsList] {
-            let probe: [String: Any] = [kCFNetworkProxiesHTTPSEnable as String: 1,
-                                        kCFNetworkProxiesHTTPSProxy as String: "proxy.invalid",
-                                        kCFNetworkProxiesHTTPSPort as String: 443,
-                                        kCFNetworkProxiesExceptionsList as String: exceptions]
-            return firstRoute(probe as CFDictionary) != kCFProxyTypeNone as String
-        }
-        return true
-    }
-
-    func transport(for address: String,
-                   proxySettings: CFDictionary? = CFNetworkCopySystemProxySettings()?.takeRetainedValue()) -> TransportFailure {
-        var detail = message
-        if let proxySettings, let url = URL(string: address), proxyMayApply(to: url, settings: proxySettings) {
-            detail += " A system proxy may interfere. Try adding *.ts.net to the proxy exceptions."
-        }
-        return TransportFailure(detail: detail, serviceRead: true, serviceReason: reason)
+    var transport: TransportFailure {
+        TransportFailure(detail: message, serviceRead: true, serviceReason: reason)
     }
 }
 
@@ -532,7 +505,9 @@ actor DeviceKeychain: DeviceCredentials {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { throw ClientError.revoked }
+        guard status == errSecSuccess,
               let data = result as? Data, let token = String(data: data, encoding: .utf8),
               ClientService.validToken(token) else { throw ClientError.keychain }
         return token
@@ -623,6 +598,18 @@ final class ReadTransport: ObservableObject {
         return lastChatGrant == true
     }
 
+    func status(unreachable: Bool, need: ConnectionStatus.Need? = nil, legacy: Bool = false) -> ConnectionStatus? {
+        // A temporary failure during an initial identity check cannot prove
+        // that SSH needs attention until the service itself has answered.
+        let issue = verificationIssue == .unchecked && access == nil ? nil : verificationIssue
+        return ConnectionStatus.choose(
+            problem: enabled ? problem : nil, verification: issue, unreachable: unreachable,
+            needsUpdate: legacy || (access != nil && (!supportsChat || !supportsDelivery)),
+            need: need, device: enabled ? account.deviceID : nil, write: access?.can_write ?? lastGrant,
+            chat: access?.can_chat ?? lastChatGrant, pendingWrite: !pending.isEmpty
+        )
+    }
+
     var chatProblem: String? {
         guard enabled else { return nil }
         if let reason = problem ?? verificationIssue { return reason.localizedDescription }
@@ -651,6 +638,11 @@ final class ReadTransport: ObservableObject {
         access?.can_chat = false
         rememberChatGrant(false)
         chatChanged.send()
+    }
+
+    // Keep local journal errors and outstanding changes beside their controls.
+    var waitingForWriteAccess: Bool {
+        enabled && (problem != nil || verificationIssue != nil || access?.can_write != true || !supportsDelivery)
     }
 
     // Settings and command delivery always require a live grant.

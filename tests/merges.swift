@@ -105,6 +105,7 @@ precondition(MergeItem.saved(packet: "pkt_cc", for: other, store: store) == nil)
 let legacy = MergesModel(store: store) { _, _, _ in throw ConnectionError.message("invalid choice: 'merges'") }
 await legacy.refresh(other)
 precondition(legacy.errors[other]?.detail.contains("Work") == true)
+precondition(legacy.errors[other]?.needsUpdate == true && legacy.errors[other]?.message == nil)
 
 // A review alone can resolve an already cached concern.
 let reviewOnly = MergesModel(store: store) { _, after, _ in

@@ -107,7 +107,7 @@ if phase == "first" {
     try await go("open", on: b)
     try await go("stale")
     await review.load()
-    precondition(review.readFailed && review.canSubmit)
+    precondition(review.readFailure != nil && review.canSubmit)
     await review.submit(.accept, in: inbox)
     precondition(review.outcome == nil && !review.canSubmit)
     try await Task.sleep(for: .milliseconds(200))

@@ -2,6 +2,9 @@ import CryptoKit
 import Foundation
 import SwiftUI
 
+// Use the property wrapper on Command Line Tools installations without SwiftUI macros.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 struct SavedRead<Value: Codable>: Codable {
     let value: Value
     let fetchedAt: Date
@@ -86,76 +89,203 @@ func writePrivate(_ data: Data, to url: URL, durable: Bool = false) throws {
 struct ReadFailure {
     let detail: String
     let transport: Bool
-    private let service: Bool
+    let connectionIssue: Bool
+    let help: String?
 
-    init(_ error: Error, operation: String? = nil) {
+    let needsUpdate: Bool
+
+    init(_ error: Error, operation: String? = nil, needsUpdate: Bool = false) {
+        self.needsUpdate = needsUpdate
         transport = error is TransportFailure
-        service = (error as? TransportFailure)?.serviceRead == true
+        let client = error as? ClientError
+        connectionIssue = needsUpdate || transport || client?.stopsService == true || client == .keychain || client == .address
         let prefix = operation.map { "\($0) failed at \(Date().formatted(date: .omitted, time: .standard)). " }
         detail = (prefix ?? "") + error.localizedDescription
+        // Service diagnostics use a fixed vocabulary. SSH stderr stays out of the UI.
+        help = (error as? TransportFailure)?.serviceRead == false ? nil : detail
     }
 
-    func message(saved: Bool) -> String? {
-        if !transport { return detail }
-        if service { return saved ? nil : detail }
-        return saved ? nil : "Couldn’t load data from the mini. Check the SSH connection and try again."
-    }
+    // The window owns connection failures, even before the first saved read.
+    var message: String? { connectionIssue ? nil : detail }
 }
 
 struct ReadStatus: View {
     let updated: Date
-    var unreachable = false
     var failure: ReadFailure?
 
-    static func label(_ updated: Date, unreachable: Bool) -> String {
+    static func label(_ updated: Date) -> String {
         let date = updated.formatted(date: Calendar.current.isDateInToday(updated) ? .omitted : .abbreviated,
                                      time: .shortened)
-        return (unreachable ? "Can’t reach the mini · " : "") + "Updated " + date
+        return "Updated " + date
     }
 
     var body: some View {
-        Text(verbatim: Self.label(updated, unreachable: unreachable))
+        Text(verbatim: Self.label(updated))
             .font(.caption).foregroundStyle(.secondary)
-            .help(failure?.detail ?? "Last successful read.")
+            .help(failure?.help ?? "Last successful read.")
     }
 }
 
 struct ReadProblem: View {
     let failure: ReadFailure
-    var saved = false
 
     var body: some View {
-        if let message = failure.message(saved: saved) {
+        if let message = failure.message {
             Text(verbatim: message).font(.callout).foregroundStyle(.secondary)
                 .textSelection(.enabled).help(failure.detail)
         }
     }
 }
 
-// Only describe the read that gates this action. A routine refresh of live
-// data, or a read for another project, shouldn't show any activity here.
-enum ActionRead: Equatable {
-    case ready, syncing, failed, idle
-
-    init(current: Bool, running: Bool, failed: Bool) {
-        if current { self = .ready }
-        else if running { self = .syncing }
-        else { self = failed ? .failed : .idle }
+// An explicit refusal takes precedence over a timeout. A cached grant is
+// useful only in the context of the control that needs it.
+enum ConnectionStatus: Hashable {
+    enum Need { case write, chat }
+    enum Action: Equatable {
+        case preferences, retry, check, keychain, copy(String)
     }
 
-    static let grace = Duration.milliseconds(300)
-    static let timeout = Duration.seconds(8)
+    case differentMini, address, keychain, signIn, update, unreachable, verify
+    case write(String), chat(String)
 
-    enum Display { case quiet, syncing, delayed, failed, idle }
-
-    func display(after elapsed: Duration) -> Display {
-        switch self {
-        case .ready: return .quiet
-        case .failed: return .failed
-        case .syncing, .idle:
-            guard elapsed >= Self.grace else { return .quiet }
-            if self == .idle { return .idle }
-            return elapsed < Self.timeout ? .syncing : .delayed
+    static func choose(problem: ClientError?, verification: ClientError?, unreachable: Bool,
+                       needsUpdate: Bool, need: Need?, device: String?, write: Bool?, chat: Bool?,
+                       pendingWrite: Bool = false) -> Self? {
+        switch problem {
+        case .differentMini: return .differentMini
+        case .redirect, .address: return .address
+        case .keychain: return .keychain
+        case .revoked: return .signIn
+        case .update: return .update
+        default: break
         }
+        if verification == .redirect || verification == .address { return .address }
+        if verification == .update || needsUpdate { return .update }
+        if unreachable { return .unreachable }
+        if verification != nil { return .verify }
+        guard let device, device.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil else { return nil }
+        // Pending deliveries still need permission even after leaving the packet.
+        if write == false && (need == .write || pendingWrite) { return .write(device) }
+        if chat == false && need == .chat { return .chat(device) }
+        return nil
+    }
+
+    var inComposer: Bool {
+        if case .chat = self { return true }
+        return false
+    }
+
+    var message: String {
+        switch self {
+        case .differentMini: "The SSH host and service address point to different minis."
+        case .address: "Check the mini’s service address in Preferences."
+        case .signIn: "Sign in again to connect to the mini."
+        case .keychain: "Allow Keychain access to use your saved sign-in."
+        case .verify: "Check that SSH and the service reach the same mini."
+        case .unreachable: "Can’t reach the mini. Check your connection."
+        case .update: "Update sm on the mini."
+        case .write: "This Mac needs write access. Run this on the mini to allow changes, including starting agents with Go."
+        case .chat: "Run this on the mini to let this Mac ask Chief to run commands in every project."
+        }
+    }
+
+    var action: Action {
+        switch self {
+        case .differentMini, .address, .signIn: .preferences
+        case .keychain: .keychain
+        case .verify: .check
+        case .unreachable: .retry
+        case .update: .copy("sm upgrade")
+        case .write(let device): .copy("sm client grant-write " + device)
+        case .chat(let device): .copy("sm client grant-chat " + device)
+        }
+    }
+
+    var button: String {
+        switch action {
+        case .preferences: self == .signIn ? "Sign In…" : "Preferences…"
+        case .keychain: "Retry Keychain"
+        case .check: "Retry Check"
+        case .retry: "Retry"
+        case .copy: "Copy Command"
+        }
+    }
+}
+
+struct ConnectionPrompt: View {
+    let status: ConnectionStatus
+    let perform: (ConnectionStatus.Action) -> Void
+    @ViewState private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true)
+                Text(verbatim: status.message).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                button
+            }
+            if case .copy(let command) = status.action {
+                Text(verbatim: command).font(.caption.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.09))
+        .accessibilityElement(children: .contain)
+        .accessibilitySortPriority(1)
+        .transition(.identity)
+    }
+
+    private var button: some View {
+        Button(copied ? "Copied" : status.button) {
+            if case .copy(let command) = status.action {
+                let board = NSPasteboard.general
+                board.clearContents()
+                copied = board.setString(command, forType: .string)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+            } else {
+                perform(status.action)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+// A sheet or split pane can explain its own permission only when the
+// underlying connection is usable. Keep all other blocks local to the item.
+private struct WindowStatusKey: EnvironmentKey {
+    static let defaultValue: ConnectionStatus? = nil
+}
+
+extension EnvironmentValues {
+    var windowStatus: ConnectionStatus? {
+        get { self[WindowStatusKey.self] }
+        set { self[WindowStatusKey.self] = newValue }
+    }
+}
+
+struct WritePrompt: View {
+    let blocked: String?
+    @Environment(\.windowStatus) private var windowStatus
+    @ObservedObject private var transport = ReadTransport.shared
+
+    var body: some View {
+        if let blocked {
+            if windowStatus == nil, let status = transport.status(unreachable: false, need: .write),
+               case .write = status {
+                ConnectionPrompt(status: status) { _ in }
+            } else if !transport.waitingForWriteAccess {
+                Text(verbatim: blocked).font(.callout).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+// Legacy SSH commands report missing features in the view that requested them.
+struct MiniUpdateRequired: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue() || value
     }
 }

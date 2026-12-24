@@ -218,7 +218,7 @@ final class ChiefChat: ObservableObject {
     private var pausedApproval: Event?
     var displayedApproval: Event? {
         if ready { return pending.first }
-        return usingService && running && !stopping && briefDrop ? pausedApproval : nil
+        return usingService && running && !stopping ? pausedApproval : nil
     }
     @Published private(set) var running = false
     @Published private(set) var ready = false
@@ -246,6 +246,7 @@ final class ChiefChat: ObservableObject {
     private var sleeping = false
     @Published private var resuming = false
     @Published private var pauseReason: String?
+    @Published private(set) var needsUpdate = false
     private var resumeAttempts = 0
     private var readySince: ContinuousClock.Instant?
     private var lastResumeError: String?
@@ -255,12 +256,11 @@ final class ChiefChat: ObservableObject {
     private var requestedCursor = false
     private var ifDetached = false
     private var stoppedSession: String?
+    private var hostFailureSince: SuspendingClock.Instant?
     private var lookup: Task<Void, Never>?
     private let makeProcess: (Connection, [String]) throws -> Process
     let connection: Connection
     @Published private(set) var connectionFailure: ReadFailure?
-    @Published private(set) var briefDrop = false
-    private var dropTimer: Task<Void, Never>?
     private let defaults: UserDefaults
     private let store: ReadStore?
     private var process: Process?
@@ -471,6 +471,7 @@ final class ChiefChat: ObservableObject {
         guard visible, foreground, !sleeping, !blocked, !takenOver, stoppedSession == nil, !stopping else { return }
         opening = false
         pauseReason = nil
+        needsUpdate = false
         if usingService { openService(.automatic) }
         else { findConversation(automatic: true) }
     }
@@ -479,6 +480,7 @@ final class ChiefChat: ObservableObject {
         resumeAttempts = 0
         lastResumeError = nil
         pauseReason = nil
+        needsUpdate = false
         waitingForDetach = false
         delay = 1
     }
@@ -564,7 +566,8 @@ final class ChiefChat: ObservableObject {
                     if automatic && status.attached != false {
                         occupied(draining: true)
                     } else if automatic && status.if_detached != true {
-                        pause("Update sm on the mini for safe automatic connection.")
+                        needsUpdate = true
+                        pause("Stopped")
                     } else {
                         ifDetached = automatic
                         discover(stream: status.stream)
@@ -696,7 +699,7 @@ final class ChiefChat: ObservableObject {
             visible = wasVisible
             return
         }
-        if resuming, let failure = connectionFailure { lastResumeError = failure.detail }
+        if resuming, let failure = connectionFailure { lastResumeError = failure.message }
         closeStream()
         opening = false
         guard foreground, visible, !sleeping else { running = false; return }
@@ -717,12 +720,6 @@ final class ChiefChat: ObservableObject {
             if attached { trace.close(.cancelled) }
             if ready {
                 pausedApproval = pending.first
-                briefDrop = true
-                dropTimer?.cancel()
-                dropTimer = Task {
-                    do { try await Task.sleep(for: ActionRead.timeout) } catch { return }
-                    briefDrop = false
-                }
             }
             updateWaitingTimes(connectedTurn: false)
             awaitingEcho = false
@@ -779,6 +776,7 @@ final class ChiefChat: ObservableObject {
     }
 
     func detach() {
+        hostFailureSince = nil
         connectionFailure = nil
         if stopping { stoppedSession = session }
         sleeping = false
@@ -1004,7 +1002,6 @@ final class ChiefChat: ObservableObject {
             }
             cursor.session = id
             subscribed = true
-            if !cursor.continued { line("Connected · " + (event.plan ?? "Claude")) }
             // The successor's end includes the previous live stream. Avoid
             // asking for turns already displayed in the retained prefix.
             let end = event.before ?? 0
@@ -1105,8 +1102,7 @@ final class ChiefChat: ObservableObject {
             priorCursor = nil
         }
         if subscribed && !stopping && !ready {
-            dropTimer?.cancel()
-            briefDrop = false
+            hostFailureSince = nil
             pausedApproval = nil
             ready = true
             readySince = .now
@@ -1414,8 +1410,16 @@ extension ChiefChat {
         case ChatFailure.changed, ChatFailure.lease:
             retryLater()
         case ChatFailure.host:
-            connectionFailure = ReadFailure(ConnectionError.message(
-                "Can’t reach the Chief host. Check the mini’s desktop login and update sm on the mini."))
+            // A client-service restart can precede the Chief host restart.
+            let start = hostFailureSince ?? .now
+            hostFailureSince = start
+            // If automatic launch attempts run out first, explain the pause
+            // immediately. Only ongoing retries get the outage grace period.
+            let reason = "Can’t reach the Chief host on the mini."
+            if resuming { lastResumeError = reason }
+            if start.duration(to: .now) >= MiniContact.threshold {
+                connectionFailure = ReadFailure(ConnectionError.message(reason))
+            }
             retryLater()
         case ClientError.unavailable:
             connectionFailure = ReadFailure(error)
@@ -1424,7 +1428,7 @@ extension ChiefChat {
             incompatible()
         default:
             MiniContact.shared.record(connection, reached: false)
-            let failure = error as? TransportFailure ?? ServiceFailure(error).transport(for: transport.account.address)
+            let failure = error as? TransportFailure ?? ServiceFailure(error).transport
             connectionFailure = ReadFailure(failure)
             retryLater(immediately: reason == .silent)
         }
@@ -2095,12 +2099,17 @@ private struct ChiefDraftField: NSViewRepresentable {
 }
 
 private struct ChiefComposer: View {
+    @Environment(\.windowStatus) private var windowStatus
     @ObservedObject var chat: ChiefChat
     let heightLimit: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !chat.ready && (!chat.usingService || !chat.running) {
+            if let status = windowStatus, status.inComposer {
+                ConnectionPrompt(status: status) { _ in }
+            } else if let issue = chat.serviceProblem, ReadTransport.shared.chatProblem == nil {
+                Text(verbatim: issue).font(.caption).textSelection(.enabled)
+            } else if chat.serviceProblem == nil && !chat.needsUpdate && !chat.ready && !chat.running {
                 Text(verbatim: chat.composerHint).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if !chat.attachments.isEmpty {
@@ -2180,30 +2189,25 @@ struct WorkspacePanes<Content: View>: View {
 
 struct ChiefView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject private var sshContact = MiniContact.ssh
-    @ObservedObject private var serviceContact = MiniContact.shared
+    @Environment(\.windowStatus) private var windowStatus
     @ViewState private var height: CGFloat = .infinity
     @ObservedObject var chat: ChiefChat
     var close: (() -> Void)? = nil
 
     var body: some View {
-        let contact = chat.usingService ? serviceContact : sshContact
         let approving = chat.displayedApproval != nil
-        let reconnecting = chat.usingService && chat.running && !chat.ready && chat.briefDrop
         VStack(spacing: 10) {
             HStack {
                 if close != nil { Text("Chief").font(.headline) }
-                if !reduceMotion && chat.running && !chat.stopping && (!chat.ready || chat.busy) {
+                if !reduceMotion && chat.running && !chat.stopping && chat.ready && chat.busy {
                     ProgressView().controlSize(.small)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: chat.stateLabel).foregroundStyle(.secondary)
-                    if !chat.ready, !reconnecting, let updated = chat.lastUpdated {
-                        ReadStatus(updated: updated, unreachable: close == nil && contact.unreachable.contains(chat.connection),
-                                   failure: chat.connectionFailure)
+                    if !chat.needsUpdate && chat.serviceProblem == nil && (chat.stopping || !chat.running || (chat.ready && chat.busy)) {
+                        Text(verbatim: chat.stateLabel).foregroundStyle(.secondary)
                     }
-                    if let failure = chat.connectionFailure, !reconnecting {
-                        ReadProblem(failure: failure, saved: chat.lastUpdated != nil)
+                    if windowStatus == nil, let failure = chat.connectionFailure, failure.message != nil {
+                        ReadProblem(failure: failure)
                         if chat.running { Button("Retry") { chat.wake() } }
                     }
                 }
@@ -2249,6 +2253,7 @@ struct ChiefView: View {
             }
             Divider()
             ChiefTranscriptView(chat: chat, transcript: chat.transcript)
+                .preference(key: MiniUpdateRequired.self, value: chat.needsUpdate)
                 .id(ObjectIdentifier(chat.transcript))
             if let problem = chat.queueProblem {
                 HStack {
