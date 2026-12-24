@@ -547,7 +547,11 @@ for line in sys.stdin:
             assert "sonnet" in await run("policy.shaper_model", "sonnet")
             assert config.load(path).role_settings("shaper").model == "sonnet"
             assert "Available agents: claude" in await run("policy.chief_agent", "codex", code=1)
-            assert "Cannot remove routes.default" in await run("routes.default", "--clear", code=2)
+            assert config.ROUTE_ERROR in await run("routes.custom", "demo", code=1)
+            assert "built-in" in await run("routes.default", "--clear")
+            assert "first" in await run("policy.research_thread_model")
+            await run("routes.complex", "demo")
+            assert "built-in" in await run("routes.complex", "--clear")
             await run("routes.default", "demo", "--effort", "high")
             assert "implementer.model = demo" in await run("implementer.model")
             assert "first" in await run("policy.research_thread_model")

@@ -450,12 +450,24 @@ with the join command in **Needs you**. The retry uses the planning settings.
 When you rejoin, Codex keeps the thread’s own settings, including changes you made
 with `/model`. Work shows the settings used for planning.
 
-Use `sm -i <project> config routes` to list packet models and efforts, with `default` first.
-Set any route with `sm -i <project> config routes.default MODEL --effort high`, replacing
-`default` with a name such as `light` or `complex` as needed. Omit `--effort` to use the
-model’s catalog default. Use `sm -i <project> config routes.light --clear` to remove
-a route. The default route cannot be removed. Service tier (`implementer.service_tier`)
-applies to all routes.
+Every project starts with three routes. Built-in settings follow sm releases.
+
+| Route | Codex model | Effort |
+| --- | --- | --- |
+| `default` | `gpt-6.3-astra` | high |
+| `light` | `gpt-6.2-sol` | high |
+| `complex` | `gpt-6.3-astra` | max |
+
+Run `sm -i <project> config routes` to see each pair and whether it’s built-in or saved.
+Upgrade keeps saved choices, including any default copied from Codex. To follow releases
+again, run `sm -i <project> config routes.default --clear`. Substitute `light` or `complex`
+to reset either of those. To save a pair, use `sm -i <project> config routes.light MODEL --effort high`.
+Omit `--effort` to save the model’s catalog default. Service tier applies to all three.
+
+If Codex on the mini lacks a requested model or effort, Work and Chief status show
+why that packet is waiting. This also applies to packet pins. Other work can start
+and sm retries automatically. Existing packets can still use a saved custom route.
+Once they’ve started, use the removal command shown by `sm config` or `sm upgrade`.
 
 Editing the default route preserves temporary overrides. Read `sm config routes.default`
 to see the effective pair, each override’s expiry and the saved value it returns to.
@@ -1245,7 +1257,8 @@ Open **Project Settings** to see the selected instance’s public configuration.
 reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),
 merge policy, hand-off lanes, role agents, models and efforts,
 chief permission mode, shell access or idle timeout, the project context folder, the runbook path, a route or the service tier.
-Each route has one row with a model and effort. Use **Overrides** on the default route
+Each route shows its model, effort and source. Choose **Reset to built-in** to follow sm releases.
+Use **Overrides** on the default route
 to set or clear a temporary model or effort. **Edit…** starts from the saved pair. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading

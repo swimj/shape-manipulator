@@ -61,7 +61,12 @@ for line in sys.stdin:
     if "id" not in req:
         continue
     reply = {"id": req["id"], "result": {}}
-    if req["method"] == "thread/list":
+    if req["method"] == "model/list":
+        reply["result"] = {"data": [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
+                                    for model, effort in (("test", "low"), ("packet-model", "high"), ("gpt-6.3-astra", "high"))]}
+    elif req["method"] == "thread/start" and req["params"].get("ephemeral"):
+        reply["result"] = {"model": "test", "reasoningEffort": "low"}
+    elif req["method"] == "thread/list":
         params = req["params"]
         if "includedThreadIds" in params:
             ids = [tid for tid in params["includedThreadIds"] if (archived / tid).exists() == params["archived"]]

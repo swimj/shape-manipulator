@@ -191,20 +191,19 @@ struct ProjectSettings: View {
                                         Text("Unsaved").font(.caption).foregroundStyle(Color.accentColor)
                                     }
                                 }
-                                if !row.adding {
-                                    Text(verbatim: change?.proposed ?? row.displayed).monospacedDigit().textSelection(.enabled)
-                                }
+                                Text(verbatim: change?.proposed ?? row.displayed).monospacedDigit().textSelection(.enabled)
                                 Text(verbatim: row.note).font(.caption).foregroundStyle(.secondary)
                             }.help(row.key)
                             Spacer()
                             if row.canReset && change?.clear != true {
-                                Button("Reset to default") {
+                                Button(row.isRoute ? "Reset to built-in" : "Reset to default") {
                                     var reset = SettingEdit(row)
                                     reset.clear = true
                                     var updated = current
                                     updated.stage(reset, replacing: row.key, research: research)
                                     update(updated)
-                                }.accessibilityLabel("Reset \(row.title) to default")
+                                }.disabled(row.overrideFields.contains { current.edit(for: $0.key) != nil })
+                                    .accessibilityLabel("Reset \(row.title) to default")
                             }
                             if row.editable == true {
                                 if row.isDefaultRoute {
@@ -216,7 +215,7 @@ struct ProjectSettings: View {
                                         }
                                     }.fixedSize().disabled(loadingCatalog || change != nil)
                                 }
-                                Button(row.adding ? "Add…" : "Edit…") { selected = change ?? SettingEdit(row) }
+                                Button("Edit…") { selected = change ?? SettingEdit(row) }
                                     .disabled((row.modelEfforts == true ? loadingResearch : loadingCatalog && current.usesCodex(row)) ||
                                               current.hasNoEffort(row, research: research) ||
                                               row.overrideFields.contains { current.edit(for: $0.key) != nil })
@@ -369,25 +368,18 @@ private struct EditSetting: View {
         guard let catalog, !catalog.names.isEmpty else { return nil }
         return ModelSelection(edit: edit, draft: draft, catalog: catalog)
     }
-    private var duplicate: Bool {
-        row.adding && edit.key != initial.key && draft.contains(edit.key)
-    }
-
     var body: some View {
         let selection = selection
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: row.title).font(.title2)
             Text(verbatim: "\(instance) · \(edit.key)").foregroundStyle(.secondary)
             Form {
-                if row.adding {
-                    TextField("Route name", text: $edit.name)
-                    if duplicate { Text("That route exists. Edit it from the list.").foregroundStyle(.red) }
-                } else if row.isRunbook && row.value != nil {
+                if row.isRunbook && row.value != nil {
                     Toggle("Clear managed service", isOn: $edit.clear)
                 } else if row.isDefaultRoute && row.overrides != nil {
                     Text("Edit the saved route. Temporary overrides stay in effect until they expire.")
-                } else if row.removable || row.until != nil {
-                    Toggle(row.isRoute ? "Remove this route" : "Restore permanent pin", isOn: $edit.clear)
+                } else if row.until != nil {
+                    Toggle("Restore permanent pin", isOn: $edit.clear)
                 }
                 if !edit.clear {
                     if let values = selection?.values {
@@ -459,7 +451,7 @@ private struct EditSetting: View {
                     stage(edit)
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(duplicate || (row.adding && edit.name.isEmpty) || (!edit.clear && edit.value.isEmpty)
+                    .disabled((!edit.clear && edit.value.isEmpty)
                               || (draft.isRouteOverride(row) && !edit.clear && edit.until.isEmpty)
                               || (draft.edit(for: initial.key) == nil && edit.proposed == row.displayed))
             }

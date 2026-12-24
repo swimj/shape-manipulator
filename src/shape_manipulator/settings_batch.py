@@ -79,21 +79,15 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
             override = default.get("overrides", {}).get(name, {})
             current = default["value" if name == "model" else "effort"]
             row = {"editable": "[redacted]" not in (current, override.get("pinned")), **override}
-        elif key == "routes.default":
-            if edit == {"clear": True}:
-                raise ValueError(config.DEFAULT_ROUTE_REQUIRED)
-        elif section == "routes":
-            if not config.valid_route_name(name) or inspection.public_identifier(cfg, name) != name:
-                raise ValueError("Invalid or reserved route name")
-            if name not in cfg.routes:
-                row = rows["routes.NAME"]
+        elif section == "routes" and name not in config.BUILTIN_ROUTES:
+            raise ValueError(config.ROUTE_ERROR)
         if not row or not row.get("editable"):
             raise ValueError("The batch contains a setting that is not publicly editable")
         if not isinstance(edit, dict):
             raise ValueError(f"{key} requires an edit object")
         if edit.get("clear") is True and len(edit) == 1:
             if ("defaultValue" in row or key in ("service.runbook", "project.context_path") or row.get("until")
-                    or (section == "routes" and name in cfg.routes)):
+                    or section == "routes"):
                 continue
             raise ValueError(f"{key} has no route or override to clear")
         allowed = {"value"}
@@ -148,8 +142,7 @@ def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str,
     return changes
 
 
-def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict[str, dict],
-                *, check_all_routes: bool = True) -> None:
+def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict[str, dict]) -> None:
     roles = _stage_roles(doc, cfg, edits)
     other_edits = edits.keys() - config.ROLE_KEYS.keys() - config.THREAD_KEYS.keys()
     thread = {config.THREAD_KEYS[key]: edit["value"] for key, edit in edits.items() if key in config.THREAD_KEYS}
@@ -175,8 +168,13 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             if inspection.public_identifier(cfg, value, inspection.LOCAL_PATH) == "[redacted]":
                 raise ValueError(f"{key} requires a path that can be shown in public settings")
         elif section == "routes":
+            if name not in config.BUILTIN_ROUTES:
+                raise ValueError(config.ROUTE_ERROR)
             if name == "default" and value is None:
-                raise ValueError(config.DEFAULT_ROUTE_REQUIRED)
+                if edits.keys() & config.DEFAULT_ROUTE_ALIASES:
+                    raise ValueError("Conflicting edits for routes.default and implementer aliases.")
+                config.set_implementer_pins(doc, None)
+                continue
             if name == "light":
                 doc.get("policy", {}).pop("light_implementers", None)
             if value is None:
@@ -234,17 +232,16 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 headless_codex.probe(wiki.CODEX if role == "compactor" else completion.CODEX, selection)
             except ValueError as exc:
                 raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
-    check_implementer = bool(settings.values or routes or staged.routes) and any(
-        not key.startswith("policy.") for key in other_edits)
-    if not check_implementer:
+    tier_edit = "implementer.service_tier" in edits
+    check_default = "default" in routes or bool(edits.keys() & config.DEFAULT_ROUTE_ALIASES)
+    if not (routes or tier_edit or check_default):
         return
     if routes and not agents.is_app_server(cfg):
         raise ValueError("packet settings require the Codex app-server implementer")
-    if check_implementer and "default" not in routes:
+    if check_default and "default" not in routes:
         config.validate_identifiers(settings.pins)
     try:
-        catalog, defaults = implementer.read_catalog(staged, home, require_pins=check_implementer,
-                                                     replacing_pair="default" in routes)
+        catalog, defaults = implementer.read_catalog(staged, home, require_pins=True)
     except (OSError, codex_app.AppServerError, ValueError):
         # Provider diagnostics may include private command lines.
         raise ValueError("Could not validate settings against the Codex catalog on the mini.") from None
@@ -275,6 +272,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
 
     # Include discovered defaults in validation even for route-only edits, without pinning them.
     table.update(defaults)
-    implementer.validate_batch_choices(catalog, table, config.configured_routes(doc) if check_all_routes else {})
+    affected = {name: pair for name, pair in config.configured_routes(doc).items() if tier_edit or name in routes}
+    implementer.validate_batch_choices(catalog, table, affected, check_default=check_default, tier_edit=tier_edit)
     if deadlines and min(deadlines) <= config.implementer_now():
         raise ValueError("--until must be in the future")

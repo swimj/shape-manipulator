@@ -127,12 +127,12 @@ project codebases ("codelines") and manages the work that flows into them:
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
   For both modes, the rationale names the route and explains why. Use `default` for everyday
-  work, when in doubt or when the appropriate named route is unavailable. If configured,
-  choose `complex` when design choices affect invariants such as permissions or event replay,
-  correctness requires investigating behavior during the run, a failed or reworked run needs
+  work or when in doubt. Choose `complex` when design choices affect invariants such as
+  permissions or event replay, correctness requires investigating behavior during the run,
+  a failed or reworked run needs
   a second attempt, or the problem is hard. Size alone doesn't qualify. Max effort holds a
   hand-off lane longer. Resolve open questions during shaping or raise a tension.
-  If configured, choose `light` only when the brief determines the diff, a mechanical check
+  Choose `light` only when the brief determines the diff, a mechanical check
   catches mistakes, the blast radius is small and the change stays within one surface.
   Event schema, projector, concurrency, async code, locks, permissions, security, Git,
   dispatch and merge work are never light.
@@ -799,9 +799,9 @@ public Codex choices. Read research models independently with
 the draft model. Interactive research always uses the Codex entry with no
 agent picker. Preview the model default without posting a derived effort
 as an explicit pin. Disable the editor for a model without effort.
-List each route once, with `default` first. Every route has an
-editable model and effort. Show **Service tier (all routes)** separately. The default
-route offers **Overrides** for model and effort and no removal option. Show the
+List `default`, `light` and `complex` with their source and a **Reset to built-in** action
+for saved pairs. Keep custom routes read-only. Show **Service tier (all routes)** separately.
+The default route offers **Overrides** for model and effort. Show the
 effective values, expiries and saved values. Start the route editor from the saved pair.
 Menus narrow by model and flag conflicting efforts or tiers before confirmation. Missing catalog choices leave text entry available.
 Shaper rules, hold defaults, merge policy, lanes, role agents, models and efforts,
@@ -998,8 +998,11 @@ the override. Both forms accept `--all-instances`.
 `sm config routes` lists packet models and efforts, with `default` first.
 Use `sm config routes.default MODEL --effort high` for any route, substituting its name.
 Omit the effort to store the catalog default. An offline set requires both values.
-Read a route with its key alone. Use `--clear` to remove a route. The default route
-cannot be removed. Route edits accept `--all-instances`. Service tier applies to all routes.
+Read a route with its key alone. Use `--clear` to return to the built-in pair on any of
+the three. Route edits accept `--all-instances`. Service tier applies to all routes.
+Keep all saved choices on upgrade, including defaults copied from Codex. Warn about custom
+names on upgrade and in config. Keep their labels and resolve them for existing packets.
+Remove one with `sm config routes.NAME --clear` once no waiting packet needs it.
 
 Store the default pair only in `[implementer]`. Editing `routes.default` preserves
 temporary overrides. Read their expiry and saved values in `config_view.routes.default.overrides`.
@@ -1213,14 +1216,17 @@ packets can take new items with that label on revision. Editing labels leaves ex
 packets unchanged. Justin can always override execution on go.
 Choose a route from `shaper_context.routes` in either mode. Changing execution at go
 keeps the route or pin unless the same decision overrides it.
-At dispatch each route supplies one model and effort. Store additional routes in `[routes.NAME]` tables.
-The built-in `default` uses the effective instance settings. On Justin's word the chief can
+Keep release pairs in `config.BUILTIN_ROUTES`. Use gpt-6.3-astra at high for `default`,
+gpt-6.2-sol at high for `light` and gpt-6.3-astra at max for `complex`. Store saved
+named pairs under `[routes.light]` or `[routes.complex]`. On Justin's word the chief can
 select a route by name or pin model or effort with `packet_route` or the go decision.
 An empty `implementer` object restores the default.
 The Mac Work list marks named routes and pinned packets. Open a waiting packet to see what
 its route currently resolves to or which keys the chief pinned. After kickoff the page shows
 recorded settings. For attached work the list and page label these as Planning.
-Dispatch logs a missing named route or a failed catalog check and uses instance defaults.
+Before claiming a Codex kickoff check the route or packet pin against the mini’s catalog.
+On failure record `packet_route_waiting`, keep the packet approved without a lane, and
+show `route_wait` in Chief status and Work. Retry automatically. Skip custom commands.
 Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase conflict.
@@ -1857,9 +1863,10 @@ Codex app-server (the default implementer):
   for four live synthetic merges, a cache check and a forced compaction.
 - **Packet settings (0.167.2).** The instance's `[implementer]` table holds `model`,
   `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
-  packet kickoff pins missing values using an ephemeral `thread/start` in the project, without a
-  model turn. When `reasoningEffort` is null, `model/list` supplies the model's
-  `defaultReasoningEffort`. A null `serviceTier` uses standard speed, pinned as `default`.
+  packet kickoff can discover a missing service tier with an ephemeral `thread/start`.
+  Never copy the Codex model and effort into the default route. For a partial
+  `policy.light_implementers` entry, preserve its inherited fields in `[routes.light]`.
+  A null `serviceTier` uses standard speed, pinned as `default`.
   `sm -i <project> config` shows the catalog's model IDs and the effective model's supported
   efforts and service tiers. Set the pair with `sm -i <project> config routes.default MODEL --effort EFFORT`.
   A model switch requires a compatible effort and tier, including as overrides expire. A rejection lists the choices

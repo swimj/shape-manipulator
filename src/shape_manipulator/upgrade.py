@@ -115,6 +115,8 @@ def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
     from .policy_cleanup import notice
 
     notice(home, cfg)
+    for warning in cfg.route_warnings():
+        print(warning, file=sys.stderr)
     failed = False
     try:
         if count := _prepare_holds(cfg):
@@ -141,7 +143,7 @@ def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
         except agents.LockBusy:
             raise
         except (OSError, ValueError, RuntimeError) as exc:
-            print(f"{home.name}: could not pin implementer settings: {exc}. Retry with sm config.", file=sys.stderr)
+            print(f"{home.name}: could not prepare implementer settings: {exc}. Retry with sm config.", file=sys.stderr)
             failed = True
     return int(failed)
 

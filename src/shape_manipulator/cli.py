@@ -355,6 +355,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append("      " + label + " · ".join(v for v in settings if v))
             if state == "deferred" and p["decision_note"]:
                 out.append(f"      {p['decision_note']}")
+            if p["route_wait"]:
+                out.append(f"      {p['route_wait']}")
             if p["waiting_on"]:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
@@ -1276,60 +1278,57 @@ def _config_key(key: str) -> str:
     if key == "policy.notify_command_configured" or (
             key.startswith("policy.") and key[7:] in config.DEFAULT_POLICY and key != "policy.notify_command"):
         return key
-    if key in EDITABLE and key != "routes.NAME":
+    if key in EDITABLE:
         return key
-    if key.startswith("routes.") and config.valid_route_name(key.removeprefix("routes.")):
-        return key
+    if key.startswith("routes."):
+        if config.valid_route_name(key.removeprefix("routes.")):
+            return key
+        raise argparse.ArgumentTypeError(config.ROUTE_ERROR)
     raise argparse.ArgumentTypeError(f"invalid choice: {key!r}")
 
 
 def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None) -> tuple[str, str]:
-    from . import implementer
+    from .settings_batch import stage_batch
 
     cfg = config.load(home / "config.toml")
+    for warning in cfg.route_warnings():
+        print(warning, file=sys.stderr)
     routes = public_routes(cfg, config.ImplementerSettings(cfg.implementer), cfg.routes)
     if args.key == "routes":
         current = json.dumps(routes)
         return current, current
     name = args.key.removeprefix("routes.")
+    if name not in config.BUILTIN_ROUTES and (name not in cfg.routes or args.value is not None):
+        raise ValueError(config.ROUTE_ERROR)
     if public_identifier(cfg, name) != name:
         raise ValueError("A route name must be a public identifier")
-    old = json.dumps(routes[name]) if name in routes else "(unset)"
+    old = json.dumps(routes[name])
     if doc is None:
         return old, old
-    if name == "light":
-        # A legacy partial entry may still be waiting for its first implementer bootstrap.
-        doc.get("policy", {}).pop("light_implementers", None)
-    if args.clear:
+    if name not in config.BUILTIN_ROUTES:
+        # Only --clear is allowed on existing custom entries.
         doc.get("routes", {}).pop(name, None)
         return old, "(unset)"
-    choice = {"model": args.value}
-    if args.effort is not None:
-        choice["reasoning_effort"] = args.effort
-    config.validate_packet_implementer(choice)
-    if name == "default":
-        from .settings_batch import stage_batch
-
-        if args.offline:
-            config.set_implementer_pins(doc, choice)
+    if args.offline:
+        pair = {"model": args.value, "reasoning_effort": args.effort}
+        config.validate_packet_implementer(pair)
+        if name == "default":
+            config.set_implementer_pins(doc, pair)
         else:
-            edit = {"value": args.value}
-            if args.effort is not None:
-                edit["effort"] = args.effort
-            try:
-                stage_batch(doc, cfg, home, {args.key: edit}, check_all_routes=False)
-            except ValueError as exc:
-                raise ValueError(validation_message(cfg, exc)) from None
-        settings = config.ImplementerSettings(doc["implementer"])
-        return old, json.dumps(public_routes(cfg, settings, {})["default"])
-    if not args.offline:
-        cwd = Path(cfg.project.get("repo_path") or home).expanduser()
-        values = implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values,
-                                             choice, model_default_effort=args.effort is None)
-        choice["reasoning_effort"] = values["reasoning_effort"]
-    if doc.get("routes", {}).get(name) != choice:
-        doc.setdefault("routes", {})[name] = choice
-    return old, json.dumps({k: public_identifier(cfg, v) for k, v in choice.items()})
+            if name == "light":
+                doc.get("policy", {}).pop("light_implementers", None)
+            doc.setdefault("routes", {})[name] = pair
+    else:
+        edit = {"clear": True} if args.clear else {"value": args.value}
+        if args.effort is not None:
+            edit["effort"] = args.effort
+        try:
+            stage_batch(doc, cfg, home, {args.key: edit})
+        except ValueError as exc:
+            raise ValueError(validation_message(cfg, exc)) from None
+    settings = config.ImplementerSettings(doc.get("implementer", {}))
+    updated = public_routes(cfg, settings, config.configured_routes(doc))
+    return old, json.dumps(updated[name])
 
 
 RESEARCH_MODELS = ("policy.research_model", "policy.research_thread_model")
@@ -1644,8 +1643,6 @@ def cmd_config(args: argparse.Namespace) -> int:
     if args.clear and (args.value is not None or not (
             reset or route_key or args.key in ("service.runbook", "project.context_path"))):
         return _failure(args, 2, "--clear requires an editable policy default, routes.NAME, service.runbook or project.context_path without a value", "error: ")
-    if args.key == "routes.default" and args.clear:
-        return _failure(args, 2, config.DEFAULT_ROUTE_REQUIRED, "error: ")
     if args.key == "routes" and (args.value is not None or args.clear):
         return _failure(args, 2, "set or clear routes.NAME", "error: ")
     if args.effort is not None and not ((route_key or args.key in RESEARCH_MODELS) and args.value is not None):
@@ -1680,12 +1677,14 @@ def cmd_config(args: argparse.Namespace) -> int:
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
         if chief and not edit_key:
-            # Normal catalog discovery may write missing pins to the private TOML.
-            settings, choices, routes = config.ImplementerSettings(cfg.implementer), {}, cfg.route_settings
+            # Keep Chief reads offline.
+            settings, choices, routes = config.ImplementerSettings(cfg.implementer), {}, cfg.routes
         else:
             settings, choices, routes = implementer.configure(cfg, home, key=edit_key, value=args.value,
                                                               until=until, show_choices=key is None, offline=args.offline)
         if key is None:
+            for warning in cfg.route_warnings():
+                print(warning, file=sys.stderr)
             print(f"project.merge_policy = {cfg.merge_policy}")
             for name in config.DEFAULT_POLICY:
                 if "policy." + name not in config.ROLE_KEYS:
@@ -1818,7 +1817,7 @@ def _codex_resume_settings(cfg: config.Config, store: Store, packet: dict) -> li
     if attached and packet["joined"]:
         return []
     recorded = recorded_settings(store, packet["id"])
-    settings = recorded or config.ImplementerSettings(cfg.implementer).values
+    settings = recorded or config.ImplementerSettings(cfg.implementer).explicit_values
     use_recorded_tier = attached and "service_tier" in recorded
 
     args = []
@@ -2193,7 +2192,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("config", "one instance", "show or set instance settings (all instances with --all-instances)",
                 description="Set a route with routes.default MODEL --effort EFFORT or routes.NAME MODEL --effort EFFORT. "
-                            "The default route cannot be removed. Editing it preserves temporary overrides. "
+                            "Choose default, light or complex. --clear resets to built-in. Default overrides survive edits. "
                             "implementer.model and implementer.reasoning_effort are aliases for its saved values. "
                             "Use policy.research_model MODEL [--effort LEVEL] for background research. "
                             "Use policy.research_thread_model MODEL [--effort LEVEL] for interactive Codex research. "
@@ -2232,7 +2231,7 @@ def build_parser() -> argparse.ArgumentParser:
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
-    override.add_argument("--clear", action="store_true", help="reset an editable policy default or remove a named route, service declaration or context path setting")
+    override.add_argument("--clear", action="store_true", help="reset a policy or route to built-in, or remove a legacy route, service declaration or context path setting")
     p.add_argument("--effort", metavar="EFFORT",
                    help="effort for a route or research model (required for offline routes)")
     p.add_argument("--restart", action="store_true",

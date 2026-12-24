@@ -2,7 +2,7 @@
 let json = #"""
 {"revision":"abc","groups":[{"title":"Settings","rows":[
   {"key":"policy.sync_interval_days","title":"Sync","value":"7","note":"Next sync."},
-  {"key":"routes.NAME","title":"Add route","note":"Next kickoff.","editable":true,"restart":true},
+  {"key":"routes.complex","title":"Complex","note":"Next kickoff.","editable":true,"restart":true},
   {"key":"implementer.model","title":"Model","value":"first","until":"2027-01-02T12:00:00Z",
    "pinned":"second","note":"Next turn.","editable":true},
   {"key":"routes.light","title":"light","value":"first","effort":"low","note":"Next kickoff.","editable":true},
@@ -16,7 +16,6 @@ let rows = settings.groups[0].visibleRows
 precondition(rows.count == 6 && rows[2].editable == true && !rows.contains { $0.isDefaultRoute })
 precondition(rows[0].editable == nil && rows[0].displayed == "7")
 var route = SettingEdit(rows[1])
-route.name = "small"
 route.value = "--all-instances"
 route.effort = "--offline"
 var draft = SettingsDraft(settings)
@@ -28,7 +27,7 @@ func changes(_ args: [String]) throws -> [String: [String: String]] {
     return try JSONDecoder().decode([String: [String: String]].self, from: Data(args[1].dropFirst(8).utf8))
 }
 let payload = try changes(arguments)
-precondition(payload == ["routes.small": ["value": "--all-instances", "effort": "--offline"]])
+precondition(payload == ["routes.complex": ["value": "--all-instances", "effort": "--offline"]])
 let connection = Connection(host: "mini", instance: "demo")
 let ssh = try connection.sshProcess("config", arguments: arguments)
 let remote = ssh.arguments!.last!
@@ -46,7 +45,7 @@ draft.stage(pin, replacing: pin.key)
 let combined = try draft.arguments(restart: false)
 let values = try changes(combined)
 precondition(values.count == 2 && values["implementer.model"] == ["value": "first", "until": "23:00"])
-precondition(combined.count == 2 && draft.restartKeys == ["routes.small"])
+precondition(combined.count == 2 && draft.restartKeys == ["routes.complex"])
 draft.remove(route.key)
 let withoutRestart = try draft.arguments(restart: true)
 precondition(withoutRestart.count == 2 && draft.restartKeys.isEmpty)
@@ -110,7 +109,6 @@ precondition(selection(effort, in: unpinned).values == ["low"])
 precondition(selection(tier, in: unpinned).values == ["default"])
 
 var add = SettingEdit(rows[1])
-add.name = "quick"
 precondition(selection(add).values == ["first", "legacy", "second"])
 add.value = "first"
 precondition(selection(add).options?.default_effort == "high" && selection(add).conflict == nil)
@@ -121,10 +119,7 @@ add.effort = "low"
 precondition(selection(add).conflict == nil)
 precondition(add.payload.effort == "low" && add.payload.value == "legacy")
 draft.stage(add, replacing: rows[1].key)
-precondition(draft.contains("routes.quick") && draft.contains("routes.light"))
-add.name = "renamed"
-draft.stage(add, replacing: "routes.quick")
-precondition(!draft.contains("routes.quick") && draft.contains("routes.renamed"))
+precondition(draft.edit(for: "routes.complex")?.value == "legacy" && draft.contains("routes.light"))
 
 let failure = Process()
 failure.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -169,33 +164,41 @@ precondition(roleDraft.edits.isEmpty && roleDraft.value(model.key) == "sonnet")
 let routesJSON = #"""
 {"revision":"routes","groups":[{"title":"Hand-offs and implementers","rows":[
   {"key":"routes.default","title":"Route · default","value":"second","effort":"low","note":"Next kickoff.",
-   "editable":true,"overrides":{"model":{"until":"2030-01-02T12:00:00Z","pinned":"first"},
+   "editable":true,"routeSource":"saved","builtIn":{"model":"astra","reasoning_effort":"high"},"overrides":{"model":{"until":"2030-01-02T12:00:00Z","pinned":"first"},
    "reasoning_effort":{"until":"2030-01-02T13:00:00Z","pinned":"high"}}},
-  {"key":"routes.light","title":"Route · light","value":"second","effort":"low","note":"Next kickoff.","editable":true},
-  {"key":"routes.complex","title":"Route · complex","value":"first","effort":"high","note":"Next kickoff.","editable":true},
+  {"key":"routes.light","title":"Route · light","routeSource":"saved","builtIn":{"model":"sol","reasoning_effort":"high"},"value":"second","effort":"low","note":"Next kickoff.","editable":true},
+  {"key":"routes.complex","title":"Route · complex","routeSource":"built-in","builtIn":{"model":"first","reasoning_effort":"high"},"value":"first","effort":"high","note":"Next kickoff.","editable":true},
   {"key":"routes.NAME","title":"Add route","note":"Next kickoff.","editable":true},
   {"key":"implementer.service_tier","title":"Service tier (all routes)","value":"default","note":"Next kickoff.","editable":true}
 ]}]}
 """#
 let routeSettings = try JSONDecoder().decode(InstanceSettings.self, from: Data(routesJSON.utf8))
 let routeRows = routeSettings.groups[0].visibleRows
-precondition(routeRows.map(\.key) == ["routes.default", "routes.light", "routes.complex", "routes.NAME", "implementer.service_tier"])
+precondition(routeRows.map(\.key) == ["routes.default", "routes.light", "routes.complex", "implementer.service_tier"])
 let standard = routeRows[0]
-precondition(!standard.removable && routeRows[1].removable && routeRows[1].overrideFields.isEmpty)
-precondition(standard.displayed == "second (until 2030-01-02T12:00:00Z, then first) · low (until 2030-01-02T13:00:00Z, then high)")
+precondition(standard.canReset && routeRows[1].canReset && !routeRows[2].canReset && routeRows[1].overrideFields.isEmpty)
+precondition(standard.displayed == "second (until 2030-01-02T12:00:00Z, then first) · low (until 2030-01-02T13:00:00Z, then high) (saved)")
 var routeDraft = SettingsDraft(routeSettings)
 var savedPair = SettingEdit(standard)
 precondition(savedPair.value == "first" && savedPair.effort == "high" && savedPair.proposed == standard.displayed)
 savedPair.clear = true
 routeDraft.stage(savedPair, replacing: standard.key)
-precondition(routeDraft.edits.isEmpty)
+precondition(routeDraft.changes["routes.default"]?.clear == true)
+precondition(routeDraft.implementerValue("model") == "second")
+precondition(savedPair.proposed.contains("then astra") && savedPair.proposed.contains("built-in"))
+var resetLight = SettingEdit(routeRows[1])
+resetLight.clear = true
+routeDraft.stage(resetLight, replacing: resetLight.key)
+precondition(routeDraft.changes[resetLight.key]?.clear == true)
+routeDraft.remove(resetLight.key)
+routeDraft.remove(standard.key)
 savedPair.clear = false
 savedPair.effort = "low"
 routeDraft.stage(savedPair, replacing: standard.key)
 let savedChanges = try changes(routeDraft.arguments(restart: false))
 precondition(savedChanges == ["routes.default": ["value":"first", "effort":"low"]])
 precondition(routeDraft.implementerValue("model") == "second")
-precondition(ModelSelection(edit: SettingEdit(routeRows[4]), draft: routeDraft, catalog: catalog).values == ["default"])
+precondition(ModelSelection(edit: SettingEdit(routeRows[3]), draft: routeDraft, catalog: catalog).values == ["default"])
 routeDraft.remove(standard.key)
 var temporary = SettingEdit(standard.overrideFields[0])
 temporary.clear = true

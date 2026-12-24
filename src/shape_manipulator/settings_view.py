@@ -46,7 +46,7 @@ EDITABLE = {
     "policy.research_thread_model": "For new Codex threads. Changing the model selects its default effort.",
     "policy.research_thread_effort": "For new Codex threads. Open threads keep their settings.",
     "implementer.service_tier": "Applies to all routes at the next kickoff.",
-    "routes.NAME": "At the next shaping pass or packet kickoff.",
+    **{f"routes.{name}": "At the next shaping pass or packet kickoff." for name in config.BUILTIN_ROUTES},
 }
 
 
@@ -153,33 +153,38 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
 
     # Only format the public projection. In particular, don't use raw pin or route labels.
     public = inspection.public_settings(cfg, home)
-    revision = hashlib.sha256(json.dumps([home.name, public], sort_keys=True).encode()).hexdigest()
+    # A release can change the reset preview even when the saved route stays the same.
+    inputs = [home.name, public, config.BUILTIN_ROUTES]
+    revision = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     managed = job_installed(home, "serve")
     thread_pins = cfg.research_thread_pins()
 
     def row(key, title, note=None, **fields):
         section, name = key.split(".", 1)
-        canonical = "routes.NAME" if section == "routes" else key
-        value = None if key == "routes.NAME" else public[section][name]
+        value = public[section][name]
         if section == "agents":
             value = " · ".join(str(v) for v in value.values())
             note = "At the next agent launch."
         elif section == "implementer":
             fields.update(public["implementer_overrides"].get(name, {}))
-        elif section == "routes" and value is not None:
+        elif section == "routes":
+            if name in config.BUILTIN_ROUTES:
+                fields.update(routeSource=value["source"], builtIn=config.BUILTIN_ROUTES[name])
+            else:
+                note = f"No longer offered. Remove with sm config routes.{name} --clear after waiting packets start."
             if "overrides" in value:
                 fields["overrides"] = value["overrides"]
             fields["effort"] = value.get("reasoning_effort")
             value = value.get("model")
-        if canonical in EDITABLE:
-            note = EDITABLE[canonical]
+        if key in EDITABLE:
+            note = EDITABLE[key]
             if key == "service.runbook" and (warning := runbook_warning(cfg, cfg.service_runbook)):
                 note = f"{warning} {note}"
         if isinstance(value, bool):
             value = str(value).lower()
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
         pins = [entry["pinned"] for entry in fields.get("overrides", {}).values()]
-        if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
+        if key in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
             result["editable"] = True
             result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
                                  and key not in ("service.runbook", "project.context_path", "policy.worktree_limit")
@@ -216,7 +221,6 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             "Hand-offs and implementers",
             "Dispatch starts approved work with the settings in effect at kickoff.",
             *(row(f"routes.{name}", f"Route · {name}") for name in public["routes"]),
-            row("routes.NAME", "Add route"),
             row("implementer.service_tier", "Service tier (all routes)"),
             row("agents.implementer", "Implementer tool"),
             row("project.merge_policy", "Merge policy", choices=["review", "auto"]),

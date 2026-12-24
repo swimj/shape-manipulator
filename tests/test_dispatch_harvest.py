@@ -1121,6 +1121,8 @@ def test_revision_wins_while_dispatch_is_opening_attached_thread(world, monkeypa
     turns = []
 
     def request(method, params):
+        if method == "model/list":
+            return {"data": [{"model": "gpt-6.3-astra", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]}
         if method == "thread/start":
             if params.get("ephemeral"):
                 return {"model": "test", "reasoningEffort": "low"}
@@ -1481,6 +1483,7 @@ def test_dispatch_waits_for_handoff_outcome_past_one_hour(world, monkeypatch, ex
     pid = approve(core, execution)
     server = Mock(spec=codex_app.AppServer)
     server.request.side_effect = lambda method, params, **kw: {
+        "model/list": {"data": [{"model": "gpt-6.3-astra", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]},
         "thread/start": {"thread": {"id": "thread"}, "model": "test", "reasoningEffort": "low"},
         "turn/start": {"turn": {"id": "turn"}},
     }.get(method, {})
@@ -2139,7 +2142,7 @@ def test_prepare_only_trusts_sm_worktrees(world, codex_config):
 
 
 @pytest.mark.parametrize("expires_before_start", [False, True])
-def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
+def test_handoff_follows_builtins_and_records_thread_readback_on_start_and_resume(
     world, monkeypatch, capsys, expires_before_start,
 ):
     from unittest.mock import Mock
@@ -2149,6 +2152,7 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
     cfg, core, instance, repo = app_world(world)
     store = core.store
     pid, gh = approve(core), FakeGh()
+    monkeypatch.setitem(config.BUILTIN_ROUTES, "default", {"model": "initial-model", "reasoning_effort": "low"})
     defaults = {"model": "initial-model", "reasoningEffort": None, "serviceTier": None}
     reported = {"model": "served-model", "reasoningEffort": "high", "serviceTier": "priority"}
     expected = {"model": "served-model", "reasoning_effort": "high", "service_tier": "priority"}
@@ -2208,13 +2212,14 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
     worker.next_message.return_value = {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: worker)
     assert cli.main(["config"]) == 0
-    assert "pinned implementer model=initial-model, reasoning_effort=low, service_tier=default" in capsys.readouterr().out
+    assert "pinned implementer service_tier=default" in capsys.readouterr().out
     defaults.update(model="different-desktop-model", reasoningEffort="high", serviceTier="priority")
     assert cli.main(["config", "implementer.service_tier", "fast", "--until", expiry.isoformat()]) == 0
     if expires_before_start:
         now = expiry
     assert "needs you" in dispatch_once(cfg, store, instance, cmd=gh)
-    assert config.load(instance / "config.toml").implementer["service_tier"] == "default"
+    saved = config.load(instance / "config.toml").implementer
+    assert saved["service_tier"] == "default" and "model" not in saved and "reasoning_effort" not in saved
     now = expiry + timedelta(minutes=1)
     if expires_before_start:
         later = (now + timedelta(hours=1)).isoformat()
@@ -2248,7 +2253,7 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     core = cli._core(cfg)
     server = Mock(spec=codex_app.AppServer)
     server.request.return_value = {"data": [{"model": model, "supportedReasoningEfforts": [
-        {"reasoningEffort": e} for e in ("low", "medium", "high")]} for model in ("sol", "batch-model")]}
+        {"reasoningEffort": e} for e in ("low", "medium", "high")]} for model in ("sol", "batch-model", "standard")]}
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
 
     def waiting(route):
@@ -2268,7 +2273,7 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     assert core.shaper_context(SHAPER)["routes"]["light"] == current
     for pid in (light, pinned, default):
         core.packet_decide(CHIEF, pid, "go")
-    core.packet_decide(CHIEF, batch, "go", route="batch")
+    core.store.append("packet_go", actor="human:chief", subject=batch, payload={"route": "batch"})
     # An already-approved packet from an older event log receives the same treatment on replay.
     legacy = "pkt_legacy"
     core.store.append("packet_proposed", actor="shaper:old", subject=legacy, payload={"implementer": current})
@@ -2276,7 +2281,7 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     core.store.rebuild_index()
     assert core.packet_get(CHIEF, legacy)["route"] == "light"
     snap = snapshot(config.load(path), view="live")
-    assert snap["implementer_routes"] == {"light": current, "batch": batch_settings, "default": defaults}
+    assert snap["implementer_routes"] == {**config.BUILTIN_ROUTES, "light": current, "batch": batch_settings, "default": defaults}
     assert {p["id"]: p["route"] for p in snap["packets"]} == {
         light: "light", default: "default", pinned: "pinned", attached: "pinned", legacy: "light", batch: "batch"}
 
@@ -2309,7 +2314,7 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     ({"model": "light"}, "catalog unavailable"),
     ({"model": "light"}, "no configured entry"),
 ])
-def test_routed_kickoff_fallback_and_handoff_reply(world, monkeypatch, choice, drift, execution):
+def test_routed_kickoff_wait_and_handoff_reply(world, monkeypatch, choice, drift, execution):
     from shape_manipulator import codex_app
 
     cfg, core, instance, _ = app_world(world)
@@ -2323,7 +2328,7 @@ def test_routed_kickoff_fallback_and_handoff_reply(world, monkeypatch, choice, d
     server = Mock(spec=codex_app.AppServer)
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
     starts = []
-    expected = cfg.implementer if drift else {**cfg.implementer, **choice}
+    expected = {**cfg.implementer, **choice}
 
     def request(method, params, **kwargs):
         if method == "config/read":
@@ -2351,6 +2356,7 @@ def test_routed_kickoff_fallback_and_handoff_reply(world, monkeypatch, choice, d
     pid = core.packet_propose(SHAPER, "Label", "S", "Edit the label", [item], "Mechanical",
                               execution=execution, route="light")["id"]
     core.packet_decide(CHIEF, pid, "go")
+    original = catalog.copy()
     if drift == "model retired":
         catalog.pop()
     elif drift == "no configured entry":
@@ -2358,17 +2364,23 @@ def test_routed_kickoff_fallback_and_handoff_reply(world, monkeypatch, choice, d
             del doc["routes"]["light"]
     elif drift:
         catalog.clear()
+    if drift:
+        assert dispatch_once(cfg, core.store, instance, cmd=FakeGh()) == "nothing to dispatch"
+        assert not starts and not core.store.events(kinds=["run_started"])
+        waiting = core.status(CHIEF)["in_flight"][0]
+        assert waiting["state"] == "approved" and "light" in waiting["route_wait"]
+        assert snapshot(config.load(path), view="live")["packets"][0]["route_wait"] == waiting["route_wait"]
+        assert waiting["route_wait"] in cli.board(cfg, core.store, instance)
+        catalog[:] = original
+        path.write_text(config.render(cfg))
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
     assert starts == [(expected["model"], expected["reasoning_effort"], "fast")]
     event, = core.store.events(kinds=["run_started"])
     readback = {"model": expected["model"], "reasoning_effort": "low", "service_tier": "priority"}
     assert {k: event.payload[k] for k in readback} == readback
-    assert event.payload["applied_route"] == ("default" if drift else "light")
-    assert event.payload["requested_implementer"] == ({} if drift == "no configured entry" else cfg.routes["light"])
-    if drift:
-        log = (instance / "runs" / (event.payload["run_id"] + ".log")).read_text()
-        assert "Using instance implementer settings" in log
-        assert ("Unsupported implementer.model" if drift == "model retired" else drift) in log
+    assert event.payload["applied_route"] == "light"
+    assert event.payload["requested_implementer"] == cfg.routes["light"]
+    assert core._packet(pid)["route_wait"] is None
 
     # A later instance edit and an unavailable catalog must not reroute the recorded thread.
     catalog.clear()
@@ -2432,11 +2444,12 @@ def test_first_handoff_with_unresolved_defaults_releases_lane(world, monkeypatch
 
     monkeypatch.setattr(codex_app, "AppServer", Mock(spec=codex_app.AppServer))
     monkeypatch.setattr(codex_app, "discover_settings", disconnected)
-    assert "run failed" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
-    assert core._packet(pid)["state"] == "failed" and path.read_bytes() == before
+    assert dispatch_once(cfg, core.store, instance, cmd=FakeGh()) == "nothing to dispatch"
+    assert core._packet(pid)["state"] == "approved" and path.read_bytes() == before
+    assert "gpt-6.3-astra" in core._packet(pid)["route_wait"]
     assert not core.store.events(kinds=["run_started"])
     waiting = approve(core)
-    assert next_packet(core.store)["id"] == waiting
+    assert next_packet(core.store, skipped=[pid])["id"] == waiting
 
 
 @pytest.mark.parametrize("opens_pr", [False, True])
@@ -3165,7 +3178,9 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     def fail(*args, **kwargs):
         raise ValueError("codex unavailable")
 
-    monkeypatch.setattr(dispatch.implementer, "kickoff_settings", fail)
+    monkeypatch.setattr(dispatch.implementer, "kickoff_settings",
+                        lambda *args: dispatch.implementer.KickoffSettings({}, {}, "default"))
+    monkeypatch.setattr(agents, "execute_app_thread", fail)
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh)
     assert core._packet(child)["state"] == "failed"
     notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
@@ -3323,3 +3338,89 @@ def test_host_overlaps_runtime_with_fetch_and_joins_before_grants(world, monkeyp
         assert record["timings_ms"]["publish"] >= record["timings_ms"]["fetch"] > 0
         assert "private import failure" not in json.dumps(record)
     assert not list(home.glob(".chief-*/work"))
+
+
+def test_builtin_routes_follow_releases_at_kickoff(world, monkeypatch):
+    from shape_manipulator import codex_app
+
+    cfg, core, home, _ = app_world(world)
+    expected = {"default": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
+                "light": {"model": "gpt-6.2-sol", "reasoning_effort": "high"},
+                "complex": {"model": "gpt-6.3-astra", "reasoning_effort": "max"}}
+    assert cfg.route_settings == core.shaper_context(SHAPER)["routes"] == expected
+    assert core.config_view(CHIEF)["routes"] == {k: {**v, "source": "built-in"} for k, v in expected.items()}
+    server = Mock(spec=codex_app.AppServer)
+    server.request.return_value = {"data": [
+        {"model": model, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ("low", "high", "max")]}
+        for model in ("gpt-6.3-astra", "gpt-6.2-sol", "next")]}
+    monkeypatch.setattr(codex_app, "AppServer", lambda *args, **kwargs: server)
+    monkeypatch.setattr(codex_app, "discover_settings", lambda *args: {
+        "model": "desktop", "reasoning_effort": "low", "service_tier": "default"})
+    started = {}
+
+    def execute(plan, *, settings, on_thread_started, **kwargs):
+        started[plan.subject] = settings
+        on_thread_started(plan.subject, settings)
+        return agents.RunResult(plan.run_id, 0, "Question", 1, thread_id=plan.subject)
+
+    monkeypatch.setattr(agents, "execute_app_thread", execute)
+    for name in (*expected, "default"):
+        item = core.intake_add(CHIEF, "A label")["id"]
+        pid = core.packet_propose(SHAPER, name, "S", "Edit label", [item], "Checked", route=name)["id"]
+        core.packet_decide(CHIEF, pid, "go")
+        if len(started) == 3:
+            expected[name] = {"model": "next", "reasoning_effort": "low"}
+            monkeypatch.setitem(config.BUILTIN_ROUTES, name, expected[name])
+        assert "needs you" in dispatch_once(cfg, core.store, home, cmd=FakeGh())
+        assert started[pid] == {**expected[name], "service_tier": "default"}
+        assert config.load(home / "config.toml").implementer == {"service_tier": "default"}
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("pin", [None, {"model": "retiring"}, {"reasoning_effort": "max"}])
+def test_unavailable_route_yields_lane_and_retries(world, monkeypatch, pin):
+    from shape_manipulator import codex_app
+
+    cfg, core, home, _ = app_world(world)
+    cfg.implementer = {"service_tier": "default"}
+    path = home / "config.toml"
+    path.write_text(config.render(cfg))
+    models = {"gpt-6.3-astra": ["high", "max"], "gpt-6.2-sol": ["high"], "retiring": ["high"]}
+    server = Mock(spec=codex_app.AppServer)
+    server.request.side_effect = lambda *args: {"data": [
+        {"model": m, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in efforts]}
+        for m, efforts in models.items()]}
+    monkeypatch.setattr(codex_app, "AppServer", lambda *args, **kwargs: server)
+    waiting = propose(core)
+    core.packet_decide(CHIEF, waiting, "go", **({"implementer": pin} if pin else {"route": "light"}))
+    other = approve(core)
+    model = pin.get("model", "gpt-6.3-astra") if pin else "gpt-6.2-sol"
+    if pin and "reasoning_effort" in pin:
+        models[model].remove("max")
+    else:
+        del models[model]
+    started = []
+
+    def execute(plan, *, settings, on_thread_started, **kwargs):
+        started.append((plan.subject, settings["model"], settings["reasoning_effort"]))
+        on_thread_started(plan.subject, settings)
+        return agents.RunResult(plan.run_id, 0, "Question", 1, thread_id=plan.subject)
+
+    monkeypatch.setattr(agents, "execute_app_thread", execute)
+    dispatch_once(cfg, core.store, home, cmd=FakeGh(), drain=True)
+    assert started == [(other, "gpt-6.3-astra", "high")]
+    assert not (home / "worktrees" / waiting).exists()
+    core.store.rebuild_index()
+    packet = core.packet_get(CHIEF, waiting, view="current")
+    assert packet["state"] == "approved" and model in packet["route_wait"]
+    assert ("pinned" if pin else "light") in packet["route_wait"]
+    assert dispatch_once(cfg, core.store, home, cmd=FakeGh()) == "nothing to dispatch"
+    assert len(core.store.events(kinds=["packet_route_waiting"])) == 1
+    if pin:
+        models[model] = ["high", "max"]
+    else:
+        assert cli.main(["config", "routes.light", "gpt-6.3-astra", "--effort", "high"]) == 0
+    dispatch_once(cfg, core.store, home, cmd=FakeGh())
+    assert started[1:] == [(waiting, model if pin else "gpt-6.3-astra", (pin or {}).get("reasoning_effort", "high"))]
+    assert core._packet(waiting)["route_wait"] is None
+    assert core.store.verify() == []

@@ -320,10 +320,13 @@ to make an edit work without his say-so.
   both values. Only new threads pick up the change. They use the saved service
   tier and ignore temporary overrides. Use `policy.research_thread_timeout_seconds`
   for the unattended first turn (1800 seconds by default). Joining lifts that limit.
-- Read `config_view.routes` for hand-off and attached models and efforts. Set any route with
+- Read `config_view.routes` for the model, effort and source (built-in or saved).
+  Choose `default`, `light` or `complex`. Set a pair with
   `args=["routes.default", "MODEL", "--effort", "high"]`, using the name Justin specified.
-  Omit `--effort` for the model’s catalog default. Remove a route with
-  `args=["routes.light", "--clear"]`. The default route cannot be removed.
+  Omit `--effort` for the model’s catalog default. On his word reset any of the
+  three with `args=["routes.default", "--clear"]` to follow sm releases.
+  A custom name is only for existing packets. Check for waiting packets before
+  removing its saved settings with `--clear`.
   Service tier (`implementer.service_tier`) applies to all routes.
 - Editing the default route preserves temporary overrides. Report the effective values,
   expiry and saved values from `routes.default.overrides` when present. For a temporary
@@ -805,11 +808,13 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Avoid asking him the same question again. A fresh stop can have a new question.
   For `in_discussion`, bring him the shaper's fast-lane review note.
   When a proposal has a `revised_seq`, tell Justin it was revised so he can re-read the brief.
+  If an approval has `route_wait`, tell Justin which Codex settings are unavailable.
+  Dispatch retries automatically. Other approvals can still start.
   Show Justin the packet's route alongside the shaper's difficulty judgment. For a named route,
   `config_view.routes` shows the model and effort the name currently selects at kickoff. For a pinned route, show the packet's explicit `implementer` model or effort.
   Missing keys inherit instance settings.
   On his word, use `packet_route` before a decision or override routing on go. Pass `route` to
-  select a name from `config_view.routes`, or `implementer` to pin settings. Use `route="default"`
+  select `default`, `light` or `complex`, or `implementer` to pin settings. Use `route="default"`
   to restore instance defaults. Changing execution at go preserves the route or pin unless
   he overrides it. Attached planning and the first join use the same settings. Later joins
   keep the thread's model and effort. The packet shows what planning used.
