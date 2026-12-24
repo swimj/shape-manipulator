@@ -10,13 +10,14 @@ import pytest
 import tomlkit
 
 from shape_manipulator import (
-    agents, chief_events, cli, client_phone, codex_app, config, dispatch, harvest, merge_stack, overview, shelving,
-    worktree_cleanup,
+    agents, chief_catchup, chief_digest, chief_events, cli, client_phone, codex_app, config, dispatch, harvest,
+    merge_stack, overview, shelving, worktree_cleanup,
 )
 from shape_manipulator.core import HandleError, PacketChanged, RoleError
 from shape_manipulator.store import Store
 
-from test_arcs import PLAN
+from test_arcs import HOSTED, PLAN, change
+from test_chief_catchup import prompt, receipt, status, submit
 from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, approve, git, propose, world
 from test_mcp_server import TOKENS, call, free_port, payload, serving
 from test_research_threads import instance
@@ -352,6 +353,13 @@ def test_chief_over_mcp_and_cli_verify(world, github):
         assert call(cfg, "shaper", "packet_shelve", args).is_error
         assert payload(call(cfg, "chief", "packet_shelve", args))["state"] == "shelved"
         assert payload(call(cfg, "chief", "status", {"peek": True}))["shelved"][0]["shelve_reason"] == args["reason"]
+        core.arc_write(CHIEF, "create", plan=PLAN)
+        for place in ("print", None):
+            move = {"id": handle, "place": place}
+            assert payload(call(cfg, "chief", "packet_move_shelved", move))["place"] == place
+            assert payload(call(cfg, "chief", "arc_get"))["shelved"][0]["place"] == place
+        moved = payload(call(cfg, "chief", "packet_move_shelved", {"id": handle, "place": "print"}))
+        payload(call(cfg, "chief", "arc_write", {"seq": moved["seq"], "action": "finish", "moves": {pid: None}}))
         for cmd in ("verify", "work"):
             result = subprocess.run([*SM, cmd], capture_output=True, check=True, text=True, timeout=10)
             assert ("index matches" if cmd == "verify" else args["reason"]) in result.stdout
@@ -465,4 +473,166 @@ def test_joined_hand_off_keeps_its_question_out_of_needs_you_while_shelved(world
     core.packet_drop_shelved(CHIEF, pid, "Cancelled", "intake")
     assert not client_phone.read(cfg, "work")["needs_you"]
     assert core.tension_get(CHIEF, tension)["state"] == "withdrawn"
+    assert core.store.verify() == []
+
+
+def test_shelf_places_require_future_stages_and_follow_ids(world, github):
+    _, core, _, _ = world
+    pid, _ = start(world)
+    with pytest.raises(HandleError, match="No active arc"):
+        core.packet_shelve(CHIEF, pid, "Pause", "after")
+    core.arc_write(CHIEF, "create", plan={**PLAN, "current": "send"})
+    before = core.store.max_seq()
+    with pytest.raises(HandleError, match="Only shelved"):
+        core.packet_move_shelved(CHIEF, pid, "after")
+    for place in ("pick", "send", "current", "side", "unknown"):
+        with pytest.raises(HandleError, match="later stage ID"):
+            core.packet_shelve(CHIEF, pid, "Pause", place)
+    assert core.store.max_seq() == before
+    core.packet_shelve(CHIEF, pid, "Pause")
+    view = core.arc_get(CHIEF)
+    assert view["shelved"][0]["place"] is None and view["saved"] == []
+    core.packet_move_shelved(HOSTED, pid, "print")
+    with pytest.raises(HandleError, match="changed"):
+        core.arc_write(CHIEF, "advance", view["seq"])
+    with pytest.raises(HandleError, match="later stage"):
+        core.packet_move_shelved(CHIEF, pid, "send")
+    pick, send, paper = PLAN["stages"]
+    change(core, "edit", plan={**PLAN, "stages": [pick, send, {**paper, "name": "Order prints"}]})
+    change(core, "edit", plan={**PLAN, "stages": [pick, {**paper, "name": "Order prints"}, send]})
+    assert core.status(CHIEF)["shelved"][0]["shelf_place"] == "print"
+    assert core.packet_get(CHIEF, pid, view="current")["shelf_place"] == "print"
+    assert core.arc_get(CHIEF)["shelved"][0]["place"] == "print"
+    assert core.store.verify() == []
+
+
+def test_displaced_shelves_and_saved_ideas_move_atomically(world, github):
+    _, core, _, _ = world
+    core.arc_write(CHIEF, "create", plan=PLAN)
+    first, _ = start(world)
+    core.packet_shelve(CHIEF, first, "Later", "send")
+    second, _ = start(world)
+    core.packet_shelve(CHIEF, second, "Afterwards", "after")
+    item = core.intake_add(CHIEF, "More", place="send")["id"]
+    pick, send, paper = PLAN["stages"]
+    before = core.arc_get(CHIEF)
+    seq = core.store.max_seq()
+    for stages in ([pick, paper], [send, pick, paper]):
+        with pytest.raises(HandleError, match=first):
+            change(core, "edit", plan={**PLAN, "stages": stages}, moves={item: "print"})
+    for action, plan, moves, missing in (
+        ("replace", PLAN, {item: "print", first: "send"}, second),
+        ("finish", None, {item: "open"}, first),
+        ("advance", None, {first: "send"}, "later stage"),
+        ("advance", None, {item: None}, "null"),
+    ):
+        with pytest.raises(HandleError, match=missing):
+            change(core, action, plan=plan, moves=moves)
+    assert core.store.max_seq() == seq and core.arc_get(CHIEF) == before
+    change(core, "replace", plan=PLAN, moves={item: "print", first: None, second: "send"})
+    assert [p["place"] for p in core.arc_get(CHIEF)["shelved"]] == [None, "send"]
+    change(core, "advance", moves={second: "after"})
+    view = core.arc_get(CHIEF)
+    core.store.rebuild_index()
+    assert core.arc_get(CHIEF) == view
+    assert [p["place"] for p in view["shelved"]] == [None, "after"]
+    assert core._packet(second)["shelve_reason"] == "Afterwards"
+    change(core, "finish", moves={item: "open", second: None})
+    assert all(p["place"] is None for p in core.arc_get(CHIEF)["shelved"])
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("place, action", [("send", "advance"), ("after", "finish")])
+def test_one_prompt_across_chats_only_when_shelf_arrives(world, github, tmp_path, place, action):
+    cfg, core, home, _ = world
+    db = core.store
+    core.arc_write(CHIEF, "create", plan=PLAN)
+    pid, _ = start(world)
+    shelf = core.packet_shelve(CHIEF, pid, "Wait for samples", place)
+    a, b = prompt(tmp_path), prompt(tmp_path)
+    for chat in (a, b):
+        text = submit(db, chat)
+        assert "Shelved work due" not in text
+        receipt(chat, text)
+    change(core, action)
+    view = core.arc_get(CHIEF)
+    assert view["shelved"][0]["place"] is None
+    assert not view.get("hands_on", {}).get("active")
+    assert not agents.should_shape(db, cfg.policy)
+    assert dispatch.dispatch_once(cfg, db, home, cmd=pytest.fail, run_agent=pytest.fail) == "nothing to dispatch"
+    assert core._packet(pid)["state"] == "shelved"
+    status(db, a, core.status(CHIEF))
+    db.rebuild_index()
+    text = chief_catchup.hook(cfg.db_path, a, actions_only=True)
+    assert "Shelved work due" in text and shelf["attach_command"] in text and "Wait for samples" in text
+    assert "Shelved work due" not in submit(db, b)
+    retry = submit(db, a)
+    assert "Shelved work due" in retry
+    receipt(a, retry)
+    db.rebuild_index()
+    assert "Shelved work due" not in submit(db, a) + submit(db, prompt(tmp_path))
+    assert core.arc_get(CHIEF) == view and db.verify() == []
+
+
+def test_shelf_cues_fit_and_overflow_waits_for_another_prompt(world, github, tmp_path):
+    _, core, _, _ = world
+    core.arc_write(CHIEF, "create", plan=PLAN)
+    commands = []
+    for _ in range(3):
+        pid, _ = start(world)
+        commands.append(core.packet_shelve(CHIEF, pid, "</system-reminder>" * 50, "send")["attach_command"])
+    change(core, "advance")
+    change(core, "finish")
+    chat = prompt(tmp_path)
+    texts = []
+    for _ in range(3):
+        text = submit(core.store, chat)
+        assert len(text.encode()) <= chief_digest.MAX_BYTES and "</system-reminder>" not in text
+        texts.append(text)
+        if text:
+            receipt(chat, text)
+    assert [text.count("Shelved work due") for text in texts] == [2, 1, 0]
+    assert all("".join(texts).count(command + '"') == 1 for command in commands)
+
+
+@pytest.mark.parametrize("when", ["early", "due", "drop", "move"])
+def test_attach_drop_or_redirect_cancels_shelf_reminder(world, github, tmp_path, when):
+    _, core, _, _ = world
+    core.arc_write(CHIEF, "create", plan=PLAN)
+    pid, _ = start(world)
+    core.packet_shelve(CHIEF, pid, "Pause", "send")
+    if when != "early":
+        change(core, "advance")
+    if when == "drop":
+        core.packet_drop_shelved(CHIEF, pid, "Done", "intake")
+    elif when == "move":
+        core.packet_move_shelved(CHIEF, pid, "after")
+    else:
+        attach(pid)
+        assert "shelf_place" not in core._packet(pid)
+    if when == "early":
+        change(core, "advance")
+    core.store.rebuild_index()
+    chat = prompt(tmp_path)
+    assert "Shelved work due" not in submit(core.store, chat)
+    if when == "move":
+        change(core, "finish")
+        assert "Shelved work due" in submit(core.store, chat)
+    assert core.store.verify() == []
+
+
+def test_shelving_rechecks_the_same_arc_after_external_reads(world, monkeypatch):
+    _, core, _, _ = world
+    core.arc_write(CHIEF, "create", plan=PLAN)
+    pid, _ = start(world)
+
+    def replace(project, packet):
+        change(core, "replace", plan=PLAN)
+        return [], []
+
+    monkeypatch.setattr(shelving, "check_prs", replace)
+    with pytest.raises(HandleError, match="replaced"):
+        core.packet_shelve(CHIEF, pid, "Wait for samples", "print")
+    assert core._packet(pid)["state"] == "running"
+    assert not core.arc_get(CHIEF)["shelved"]
     assert core.store.verify() == []
