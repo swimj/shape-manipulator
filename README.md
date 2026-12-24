@@ -930,9 +930,15 @@ Read the effect and confirm. You can add a note to No-go or Defer.
 Accept adds a hand-in to intake with the original or edited summary.
 Dismiss needs a reason. Use Chief or the Mac for questions and other stuck work.
 
-The phone refreshes on return and pauses actions when disconnected. Leave
-an uncertain decision to the app to check on reconnect or reload. It can
-recover the original result without starting work that never reached the mini.
+You can confirm a decision or review while the phone refreshes or reconnects.
+**Sending…** means the phone saved your choice and is waiting for the mini
+to confirm it. Tap **Cancel** before it leaves the phone. If the reply gets
+lost, the app checks what happened before trying again. If a proposal
+changed, read the new brief and decide again.
+
+Keep the app open or return within five minutes for automatic delivery.
+Time away counts. After five minutes choose **Send now** to give it another
+five minutes or **Discard**. The same limit applies to Chief text messages.
 Open from the Home Screen after an sm upgrade to load the current app.
 There is no separate app update.
 
@@ -997,7 +1003,11 @@ Terminal chats, syncs and research threads stay separate.
   to move it here. Choose **Take over** on the Mac to take it back.
   The phone reconnects after a reload. When Chief is stopped, check the
   reason and choose whether to resume or start fresh.
-* Return adds a line. Tap the arrow to send. Use the paperclip for up to
+* Return adds a line. Tap the arrow to send text even while reconnecting.
+  If Chief is busy, the text waits for the turn to end. Time spent connected
+  and waiting for that turn doesn't count against the five minutes.
+  Open Chief to take over from the Mac or resume a stopped conversation.
+* With a live chat, use the paperclip for up to
   10 photos or files, 10 MiB each and 20 MiB total. You can send files alone.
   The mini keeps uploaded copies for 30 days.
 * Check the tool, summary and reason before choosing **Allow** or **Deny**.
