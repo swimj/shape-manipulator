@@ -7,6 +7,15 @@ enum ClientError: LocalizedError {
     case address, incompatible, invalidCode, revoked, keychain, store, signOut, differentMini, redirect, unavailable
     case update, unchecked
 
+    // Only an actionable refusal can pause the whole pairing. A single
+    // malformed or incomplete response during a restart isn't evidence of one.
+    var stopsService: Bool {
+        switch self {
+        case .revoked, .differentMini, .redirect, .update: return true
+        default: return false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .address: return "Enter the mini’s .ts.net hostname or HTTPS address without a path or query."
@@ -114,7 +123,7 @@ final class ClientService: Sendable {
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 30 // SSE has a comment every ten seconds.
+        config.timeoutIntervalForRequest = 30 // Older minis ping every ten seconds.
         session = URLSession(configuration: config, delegate: DirectRequests(), delegateQueue: nil)
     }
 
@@ -128,19 +137,21 @@ final class ClientService: Sendable {
         switch http.statusCode {
         case 200:
             guard http.mimeType == (operation == .updates ? "text/event-stream" : "application/json") else {
-                throw ClientError.incompatible
+                throw ServiceFailure.badResponse.transport(for: endpoint.address)
             }
         case 300..<400: throw ClientError.redirect
         case 401 where operation == .health: throw ClientError.incompatible
         case 401: throw operation == .pair ? ClientError.invalidCode : ClientError.revoked
-        case 502...504:
+        case 408, 429, 500...599:
             if http.statusCode == 503, operation == .read, http.mimeType == "application/json",
                (try? JSONDecoder().decode(ServiceError.self, from: body))?.error == "project_unavailable" {
                 throw ClientError.unavailable
             }
             throw ServiceFailure.gateway(http.statusCode).transport(for: endpoint.address)
+        case 404 where (try? JSONDecoder().decode(ServiceError.self, from: body))?.error == "unsupported_version":
+            throw ClientError.update
         case 404 where operation == .read: throw ClientError.unavailable
-        default: throw ClientError.incompatible
+        default: throw ServiceFailure.badResponse.transport(for: endpoint.address)
         }
     }
 
@@ -249,12 +260,13 @@ final class ClientService: Sendable {
         } catch { return .lost }
     }
 
-    func updates(after cursor: String, receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
+    func updates(after cursor: String, opened: @MainActor () async throws -> Void,
+                 receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         var request = try authorized(["updates"])
         request.setValue("1", forHTTPHeaderField: "X-Sm-Access")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue(cursor, forHTTPHeaderField: "Last-Event-ID")
-        try await events(request, receive: receive)
+        try await events(request, opened: opened, receive: receive)
     }
 
     func chatRequest(_ project: String, mini: String, action: String? = nil, body: Data? = nil,
@@ -278,10 +290,13 @@ final class ClientService: Sendable {
         guard let http = response as? HTTPURLResponse, data.range(of: Data(token.utf8)) == nil else {
             throw ClientError.incompatible
         }
-        if (400...599).contains(http.statusCode), http.statusCode != 401,
+        if http.statusCode == 503, (try? JSONDecoder().decode(Failure.self, from: data))?.error == ChatFailure.host.rawValue {
+            throw ChatFailure.host
+        }
+        if (400...499).contains(http.statusCode), ![401, 408].contains(http.statusCode),
            let code = try? JSONDecoder().decode(Failure.self, from: data).error {
-            if code == "different_mini" { throw ClientError.differentMini }
-            if let failure = ChatFailure(rawValue: code) {
+            if http.statusCode == 409 && code == "different_mini" { throw ClientError.differentMini }
+            if let failure = ChatFailure(rawValue: code), http.statusCode != 429 || failure == .uploading {
                 // Only the service's precise refusal can release a message
                 // for another attempt. A gateway error still needs a lookup.
                 switch failure {
@@ -289,6 +304,8 @@ final class ClientService: Sendable {
                     if http.statusCode == 409 { throw failure }
                 case .uploading:
                     if http.statusCode == 429 { throw failure }
+                case .forbidden:
+                    if http.statusCode == 403 { throw failure }
                 default: throw failure
                 }
             }
@@ -310,7 +327,8 @@ final class ClientService: Sendable {
         return data
     }
 
-    func events(_ request: URLRequest, receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
+    func events(_ request: URLRequest, opened: @MainActor () async throws -> Void = {},
+                receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         if request.httpMethod == "POST", (response as? HTTPURLResponse)?.statusCode != 200 {
@@ -323,6 +341,40 @@ final class ClientService: Sendable {
         }
         try check(response, for: .updates)
         try Task.checkCancellation()
+        try await opened()
+        guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Sm-Ping-Seconds") == "3" else {
+            return try await consume(bytes, receive: receive)
+        }
+
+        // Watch the actual transfer, independent of frame boundaries and time
+        // spent applying a batch. Leave slow handshakes and ordinary reads alone.
+        let watchdog = Task { [task = bytes.task] in
+            var count = task.countOfBytesReceived
+            var last = ContinuousClock.now
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(50)) } catch { break }
+                let received = task.countOfBytesReceived
+                if received != count {
+                    count = received
+                    last = .now
+                } else if last.duration(to: .now) >= .seconds(9) {
+                    task.cancel()
+                    return true
+                }
+            }
+            return false
+        }
+        do {
+            try await consume(bytes, receive: receive)
+        } catch {
+            watchdog.cancel()
+            if await watchdog.value { throw ServiceFailure.silent.transport(for: endpoint.address) }
+            throw error
+        }
+    }
+
+    private func consume(_ bytes: URLSession.AsyncBytes,
+                         receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         var event = ServiceEvent()
         var line = Data()
         for try await byte in bytes {
@@ -354,6 +406,24 @@ final class ClientService: Sendable {
 enum ServiceFailure {
     case network(URLError.Code)
     case gateway(Int)
+    case silent, badResponse
+
+    var reason: ConnectionReason {
+        switch self {
+        case .silent: return .silent
+        case .badResponse: return .badResponse
+        case .gateway(408): return .timeout
+        case .gateway(429): return .rateLimited
+        case .gateway(502...504): return .gateway
+        case .gateway: return .serverError
+        case .network(.timedOut): return .timeout
+        case .network(.networkConnectionLost): return .lost
+        case .network(.cannotFindHost), .network(.dnsLookupFailed): return .dns
+        case .network(.cannotConnectToHost): return .unreachable
+        case .network(.notConnectedToInternet): return .offline
+        default: return .network
+        }
+    }
 
     init(_ error: Error) {
         let nsError = error as NSError
@@ -366,7 +436,7 @@ enum ServiceFailure {
             return "A server replied (HTTP \(status)), but the client service behind it may be stopped. Run sm client status on the mini."
         case .network(.cannotFindHost), .network(.dnsLookupFailed):
             return "Couldn’t find the mini’s hostname. Check the spelling and Tailscale DNS."
-        case .network(.timedOut):
+        case .silent, .network(.timedOut):
             return "The client service timed out. Check that the mini is awake and connected to Tailscale."
         case .network(.cannotConnectToHost):
             return "Couldn’t open a connection to the mini. Check that Tailscale Serve is running."
@@ -412,7 +482,7 @@ enum ServiceFailure {
         if let proxySettings, let url = URL(string: address), proxyMayApply(to: url, settings: proxySettings) {
             detail += " A system proxy may interfere. Try adding *.ts.net to the proxy exceptions."
         }
-        return TransportFailure(detail: detail, serviceRead: true)
+        return TransportFailure(detail: detail, serviceRead: true, serviceReason: reason)
     }
 }
 
@@ -504,6 +574,8 @@ final class ReadTransport: ObservableObject {
     @Published private(set) var pending: [PendingChange] = []
     @Published private var journalError: String?
     private let changeDirectory: URL
+    private(set) lazy var connectionLog = ConnectionLog(directory: changeDirectory.deletingLastPathComponent()
+        .appending(path: "Connections", directoryHint: .isDirectory))
     private var journal: ChangeJournal?
     @Published private(set) var sending = Set<UUID>()
     private var retry: Task<Void, Never>?
@@ -763,11 +835,13 @@ final class ReadTransport: ObservableObject {
     func baseline(_ data: Data, from service: ClientService) throws {
         struct Capabilities: Decodable { let mini_id: String?; let receipt_only, mac_chat, mac_delivery: Bool? }
         guard service === client else { throw CancellationError() }
-        let api = try? JSONDecoder().decode(Capabilities.self, from: data)
-        if let id = api?.mini_id, let pinned = account.miniID, id != pinned { throw ClientError.differentMini }
-        supportsDelivery = api?.mac_delivery == true
-        supportsChat = api?.mac_chat == true && api?.receipt_only == true && api?.mini_id != nil
-        guard api?.receipt_only == true, api?.mini_id != nil else {
+        guard let api = try? JSONDecoder().decode(Capabilities.self, from: data) else {
+            throw ClientError.incompatible
+        }
+        if let id = api.mini_id, let pinned = account.miniID, id != pinned { throw ClientError.differentMini }
+        supportsDelivery = api.mac_delivery == true
+        supportsChat = api.mac_chat == true && api.receipt_only == true && api.mini_id != nil
+        guard api.receipt_only == true, api.mini_id != nil else {
             access = nil
             verificationIssue = .update
             chatChanged.send()
@@ -905,7 +979,8 @@ final class ReadTransport: ObservableObject {
         let data: Data
         do { data = try await service.get(["projects"]) }
         catch let error as ClientError {
-            if error == .unavailable { retryLater() } else { stop(error, for: service) }
+            if error.stopsService { stop(error, for: service) }
+            else if service === client { retryLater() }
             throw error
         } catch {
             if service === client { retryLater() }
@@ -918,8 +993,11 @@ final class ReadTransport: ObservableObject {
             let can_write, receipt_only, mac_delivery: Bool?
             let projects: [ProjectPosition]
         }
-        guard let check = try? JSONDecoder().decode(Check.self, from: data),
-              check.receipt_only == true, check.mac_delivery == true else {
+        guard let check = try? JSONDecoder().decode(Check.self, from: data) else {
+            retryLater()
+            throw ClientError.incompatible
+        }
+        guard check.receipt_only == true, check.mac_delivery == true else {
             stop(.update, for: service)
             throw ClientError.update
         }
@@ -1054,7 +1132,7 @@ final class ReadTransport: ObservableObject {
             try Task.checkCancellation()
             guard route == revision, history == histories[connection] else { throw CancellationError() }
             if let service {
-                if let issue = error as? ClientError, issue == .revoked || issue == .redirect || issue == .incompatible {
+                if let issue = error as? ClientError, issue.stopsService {
                     stop(issue, for: service)
                 }
                 MiniContact.shared.record(connection, reached: !(error is TransportFailure))

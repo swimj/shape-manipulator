@@ -207,13 +207,14 @@ for expected in ["HTTP 504", "dropped"] {
     attempt.cancel()
     await attempt.value
     let failure = disconnected.removeFirst()
+    if expected == "HTTP 504" { precondition(changes.isEmpty) }
     precondition(route.active && failure.transport && failure.detail.contains(expected))
     precondition(failure.message(saved: true) == nil && failure.message(saved: false) == failure.detail)
     changes.removeAll()
 }
 let live = stream()
 try await until { inbox.verified([a, b]) && changes.count == 1 }
-// The two previous streams saved this same cursor before disconnecting.
+// Only the valid stream saved this cursor before disconnecting.
 precondition(changes[0].baseline && changes[0].changed == Set(names))
 precondition(!route.awaitingAccess)
 precondition(route.writeProblem?.contains("sm client grant-write " + account.deviceID!) == true)

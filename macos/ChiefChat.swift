@@ -273,11 +273,13 @@ final class ChiefChat: ObservableObject {
     private var priorCursor: Cursor?
     private var resetting = false
     private var retry: Task<Void, Never>?
+    private var throttle = RetryThrottle()
     private var keepalive: Task<Void, Never>?
     private var delay = 1
     private let writes = DispatchQueue(label: "sm.chief.stdin")
 
     private let transport = ReadTransport.shared
+    private lazy var trace = StreamTrace(.chief, log: transport.connectionLog)
     private var accessChanges: AnyCancellable?
     @Published private(set) var usingService = false
     @Published private(set) var serviceProblem: String?
@@ -445,12 +447,22 @@ final class ChiefChat: ObservableObject {
             sleeping = false
             running = false
             opening = false
+        } else if usingService && (opening || (running && retry == nil)) {
+            return
         }
+        automatic()
+    }
+
+    func retryNow() {
+        // A hint can shorten a scheduled delay only. It cannot request a
+        // takeover, undo Stop or start a conversation for a queued message.
+        guard usingService, retry != nil, throttle.allow() else { return }
         automatic()
     }
 
     func sleep() {
         sleeping = true
+        if usingService { trace.close(.sleep) }
         if stopping { detach() }
         else { closeStream() }
     }
@@ -507,6 +519,7 @@ final class ChiefChat: ObservableObject {
         }
         if status.restarting == true {
             // The mini owns these retries. Rediscover the successor and its owner.
+            if usingService { trace.failed(.restarting) }
             retryLater()
             return false
         }
@@ -663,6 +676,7 @@ final class ChiefChat: ObservableObject {
     }
 
     private func incompatible() {
+        if usingService && attached { trace.close(.protocolError) }
         blocked = true
         detach()
         line("Incompatible chief host protocol. Update the app and sm on the mini.")
@@ -675,7 +689,7 @@ final class ChiefChat: ObservableObject {
         retryLater()
     }
 
-    private func retryLater() {
+    private func retryLater(immediately: Bool = false) {
         if stopping {
             let wasVisible = visible
             detach()
@@ -687,6 +701,10 @@ final class ChiefChat: ObservableObject {
         opening = false
         guard foreground, visible, !sleeping else { running = false; return }
         running = true
+        if immediately {
+            automatic()
+            return
+        }
         retry = Task { [delay] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             automatic()
@@ -696,6 +714,7 @@ final class ChiefChat: ObservableObject {
 
     private func closeStream() {
         if usingService {
+            if attached { trace.close(.cancelled) }
             if ready {
                 pausedApproval = pending.first
                 briefDrop = true
@@ -886,6 +905,7 @@ final class ChiefChat: ObservableObject {
             }
             attached = true
             if usingService {
+                trace.connected()
                 startingFresh = false
                 identifyConversation(stream: next)
             }
@@ -914,6 +934,11 @@ final class ChiefChat: ObservableObject {
             caughtUp = true
             subscribed = available
         case .absent, .ended, .takenOver:
+            if usingService {
+                if event.type == .takenOver { trace.close(.takenOver) }
+                else if stopping || event.deliberateStop == true { trace.close(.stopped) }
+                else { trace.failed(event.reason == "upgrade" ? .upgrade : .lost) }
+            }
             if event.type == .ended, startAfterStop, outstanding?.action == .stop {
                 // Wait for both the receipt and the end of this exact stream.
                 endedWhileStopping = event
@@ -1247,6 +1272,11 @@ extension ChiefChat {
         let box = transport.chatDirectory(on: connection.host).map { ChiefOutbox($0, project: connection.instance) }
         guard usingService != selected || serviceProblem != issue || outbox != box else { return }
         let requested = usingService && opening && serviceProblem != nil
+        if usingService, let issue = transport.problem {
+            trace.close(ConnectionReason(issue))
+        } else if usingService && transport.access?.can_chat == false {
+            trace.close(.accessRemoved)
+        }
         let wasVisible = visible
         let wasSleeping = sleeping
         if stopping || running || channel != nil { detach() }
@@ -1366,7 +1396,7 @@ extension ChiefChat {
             transport.chatDenied(link.service)
             return true
         }
-        if let reason = error as? ClientError, [.revoked, .redirect, .differentMini].contains(reason) {
+        if let reason = error as? ClientError, reason.stopsService {
             transport.stop(reason, for: link.service)
             return true
         }
@@ -1374,7 +1404,10 @@ extension ChiefChat {
     }
 
     private func serviceFailed(_ error: Error, _ link: ClientChat) {
-        guard channel === link, !lostAccess(error, link) else { return }
+        guard channel === link else { return }
+        let reason = ConnectionReason(error)
+        trace.failed(reason)
+        guard !lostAccess(error, link) else { return }
         switch error {
         case ChatFailure.occupied:
             occupied(draining: false)
@@ -1393,7 +1426,7 @@ extension ChiefChat {
             MiniContact.shared.record(connection, reached: false)
             let failure = error as? TransportFailure ?? ServiceFailure(error).transport(for: transport.account.address)
             connectionFailure = ReadFailure(failure)
-            retryLater()
+            retryLater(immediately: reason == .silent)
         }
     }
 

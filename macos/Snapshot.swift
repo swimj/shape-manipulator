@@ -576,6 +576,7 @@ final class MiniContact: ObservableObject {
 struct TransportFailure: LocalizedError {
     let detail: String
     var serviceRead = false
+    var serviceReason: ConnectionReason?
     var errorDescription: String? { detail }
 }
 
