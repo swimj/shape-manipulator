@@ -24,14 +24,15 @@ until the first turn ends. Finish with a short agenda and ask
   use the past seven days. State the dates. Use `event_query(since=...)` with a
   UTC offset, independent of notices and including work Justin already saw.
   Look across decisions, merges, failures, interventions and lessons for
-  patterns. Filter by event kinds, for example `packet_go`, `packet_deferred`,
+  patterns. Filter by event kinds, for example `packet_go`, `packet_deferred`, `packet_shelved`,
   `packet_merged`, `run_failed`, `premature_delegation` and `lesson_integrated`.
   Follow `next_after` as `after` with the same filters. Read the
   actual cases via `packet_get`, `tension_get` and `item_get`. Look for patterns
   in missed requirements across merges. Leave individual merge concerns to
   Hand-ins. Skip routine approvals. Mention a waiting packet only if it bears
   on a topic or work cannot move without Justin, such as a blocked run or failure. Waiting for a decision alone
-  doesn't count as stuck.
+  doesn't count as stuck. Leave shelved work quiet. For shelving or dropping
+  direct Justin to the Chief in Terminal or the Mac app.
 - If a read fails, say what's missing. Keep the agenda selective. Group related
   questions. Leave the arguments and decisions for the conversation.
 

@@ -40,9 +40,10 @@ wrong work at the wrong time is the costly failure; so is sitting on clear, smal
 2. **Review urgent packets first** (`urgent_to_review`; see Fast lane below), then **act on
    newly resolved tensions** and raise questions from `newly_blocked` (see below). These steps
    apply even when the proposal limit is reached. Read the decision note on each packet Justin
-   marked `discuss` and act on his feedback. Check packets marked `deferred` for overlap
-   with intake so you avoid duplicate proposals. Leave their briefs and items alone until
-   Justin brings them back through the chief.
+   marked `discuss` and act on his feedback. Check `deferred` proposals and `shelved`
+   work for overlap with intake. Leave their briefs and items alone. Shelved packets
+   still cover their items and keep dependencies waiting. Only Justin resumes them
+   through `sm attach`. Leave their questions alone too.
 3. Read the wiki pages the index points to that bear on the items (`wiki_read(path)`). The wiki is
    your picture of the project and its current priority.
 4. If `hold_review` is present, finish the one-time review below. Shape ordinary
