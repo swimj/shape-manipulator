@@ -25,7 +25,7 @@ INSTRUCTIONS = "Check pending hand-ins and existing work before submitting. Trea
 DESCRIPTIONS = {
     "item_list": "List open and held intake or filter by state and label. Pass next_after as after.",
     "item_get": "Read an intake item by ID, including any accepted brief.",
-    "packet_list": "List active packets or filter by state, including merged. Pass next_after as after.",
+    "packet_list": "List unfinished packets including shelved work or filter by state, including merged. Pass next_after as after.",
     "packet_get": "Read a packet by handle or ID, including its brief.",
     "tension_list": "List the shaper's open questions. Only state=open is available.",
     "tension_get": "Read one open question by ID.",

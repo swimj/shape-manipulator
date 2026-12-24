@@ -56,7 +56,7 @@ def due(store: Store, cfg: Config, *, scheduled: bool) -> bool:
     if deltas and deltas >= cfg.policy["compactor_pending_threshold"]:
         return True
     if not (deltas or store.query_one("SELECT 1 FROM wiki_gaps LIMIT 1") or
-            store.events(after=cursor, kinds=["tension_opened", "tension_resolved"], limit=1)):
+            store.query_one("SELECT 1 FROM tensions WHERE updated_seq>? LIMIT 1", (cursor,))):
         return False
     last = store.query_one("SELECT ts FROM events WHERE kind='wiki_compacted' ORDER BY seq DESC LIMIT 1")
     return (not scheduled or not last or datetime.fromisoformat(last[0]) +

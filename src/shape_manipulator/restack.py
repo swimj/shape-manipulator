@@ -146,6 +146,10 @@ class Restack:
                 p = Core(self.store)._packet(pid)
                 if p["state"] not in OPEN_PR_STATES:
                     return None
+                if self.stacked(p):
+                    parent = Core(self.store)._packet(p["builds_on"])
+                    if parent["state"] == "shelved":
+                        return f"Waiting on shelved parent {parent['handle']}"
                 try:
                     return self._sync(p, expected_head, observe_only)
                 except (CommandError, OSError, json.JSONDecodeError) as exc:
@@ -522,9 +526,10 @@ class Restack:
 
     def post_comments(self, pid: str | None = None) -> list[str]:
         """Caller holds the harvester lock. Retry delivery even if the child has since merged."""
-        where, args = (" WHERE packet_id=?", (pid,)) if pid else ("", ())
+        where, args = (" AND packet_id=?", (pid,)) if pid else ("", ())
         errors = []
-        for row in self.store.query(f"SELECT * FROM restack_comments{where} ORDER BY seq", args):
+        for row in self.store.query(f"""SELECT * FROM restack_comments
+            WHERE packet_id NOT IN (SELECT id FROM packets WHERE state='shelved'){where} ORDER BY seq""", args):
             url = row["pr_url"]
             try:
                 pr = json.loads(self.gh(url, "view", "--json", "url,comments"))

@@ -242,15 +242,21 @@ def latest_completed_turn(argv: list[str], cwd: Path, thread_id: str) -> str:
         return turns[-1]["id"]
 
 
+def latest_turn(argv: list[str], cwd: Path, thread_id: str) -> dict | None:
+    """Read persisted turn metadata without loading the conversation or claiming the thread."""
+    with closing(AppServer(argv, env={}, cwd=cwd)) as server:
+        server.initialize(timeout=2)
+        turns = server.request("thread/turns/list", {
+            "threadId": thread_id, "itemsView": "notLoaded", "sortDirection": "desc", "limit": 1,
+        }, timeout=2)["data"]
+        return turns[0] if turns else None
+
+
 def still_at_plan(argv: list[str], cwd: Path, thread_id: str, turn_id: str) -> bool:
     """Check a short-lived terminal's exit without loading the conversation."""
     try:
-        with closing(AppServer(argv, env={}, cwd=cwd)) as server:
-            server.initialize(timeout=2)
-            turns = server.request("thread/turns/list", {
-                "threadId": thread_id, "itemsView": "notLoaded", "sortDirection": "desc", "limit": 1,
-            }, timeout=2)["data"]
-            return len(turns) == 1 and turns[0]["id"] == turn_id and turns[0]["status"] == "completed"
+        turn = latest_turn(argv, cwd, thread_id)
+        return bool(turn and turn["id"] == turn_id and turn["status"] == "completed")
     except (AppServerError, OSError, KeyError, TypeError):
         return False  # Unknown history must not undo a possible join.
 

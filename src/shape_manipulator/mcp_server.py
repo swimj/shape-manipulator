@@ -633,7 +633,7 @@ def registered_tools() -> list[Tool]:
                      since_seq: int | None = None,
                      after: int | str = 0) -> dict[str, Any]:
         """Compact digest of decisions, discussions, tensions, blocked questions, ready plans, failures,
-        deferred and in-flight packets, lessons, hand-ins, held count and due holds.
+        deferred, shelved and in-flight packets, lessons, hand-ins, held count and due holds.
         Syncs also see the schedule. Chiefs see sync,
         candidates, project context, research and notices since last look. Read truncated fields by record ID
         or handle. Pass notice_seq alone for original notice text or a sync gist without moving cursors.
@@ -663,7 +663,7 @@ def registered_tools() -> list[Tool]:
         """Oldest first, returns packets, total and next_after. Keep filters and pass next_after as after
         until null (limit 1-50). Defaults to unfinished packets including failed, with finished_counts.
         Filter by state (proposed, discuss, deferred, approved, queued, running, blocked, pr_open,
-        merge_blocked, failed, merged, rejected, abandoned, dismissed). full=true for detailed summaries,
+        merge_blocked, shelved, failed, merged, rejected, abandoned, dismissed). full=true for detailed summaries,
         packet_get by handle for a brief or truncated fields. [chief, shaper, compactor, research]"""
         return await call(ctx, "packet_list", state=state, after=after, limit=limit, full=full)
 
@@ -703,6 +703,18 @@ def registered_tools() -> list[Tool]:
         """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
         was closed deliberately. Record his reason in note. This leaves other parts alone. [chief]"""
         return await call(ctx, "packet_dismiss", id=id, note=note)
+
+    @registry.add_tool
+    async def packet_shelve(ctx: Context, id: str, reason: str) -> dict[str, Any]:
+        """Only on Justin's explicit word with his reason. Ask him to confirm the desktop thread is closed.
+        Shelve started attached work or a joined hand-off until sm attach. Relay GitHub warnings. [chief]"""
+        return await call(ctx, "packet_shelve", id=id, reason=reason)
+
+    @registry.add_tool
+    async def packet_drop_shelved(ctx: Context, id: str, reason: str, ideas: str) -> dict[str, Any]:
+        """Only on Justin's separate explicit decision to end shelved work. Require his reason and his choice of
+        intake or drop for uncovered ideas. Report open PRs and warnings. Leaves Git and GitHub alone. [chief]"""
+        return await call(ctx, "packet_drop_shelved", id=id, reason=reason, ideas=ideas)
 
     @registry.add_tool
     async def fast_track(
@@ -753,7 +765,7 @@ def registered_tools() -> list[Tool]:
     async def tension_list(ctx: Context, state: str | None = "open",
                            after: int | str = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any] | list[dict]:
         """Tensions with their full question (body) and resolution. state: open (default),
-        resolved, or null for all.
+        resolved, shelved, withdrawn or null for all.
         Chiefs get 1–50 rows and a total. Oldest first. Pass next_after as after until null. [chief, shaper, research]"""
         return await call(ctx, "tension_list", after=after, limit=limit, state=state)
 

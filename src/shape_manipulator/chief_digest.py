@@ -16,6 +16,7 @@ MAX_ROWS = 20
 CHIEF_ACTIONS = {
     "packet_go": "go", "packet_no_go": "no-go", "packet_discuss": "discuss",
     "packet_deferred": "defer", "packet_undeferred": "undefer",
+    "packet_shelved": "shelved", "packet_abandoned": "dropped shelved work",
     "tension_resolved": "answered", "guidance_added": "guidance", "run_steer_requested": "guidance",
     "item_moved": "moved idea", "item_appended": "added to saved idea",
     "item_added": "added intake", "item_dropped": "dropped intake", "item_completed": "completed split item",
@@ -80,7 +81,8 @@ def _requests(db: sqlite3.Connection, after: int):
                  ELSE 'Awaiting decision' END AS label, handle AS ref, title, NULL AS source_packet
         FROM packets p WHERE updated_seq > :after AND (
              (state='proposed' AND go_on_clear=0) OR (state='discuss' AND discussion_owner='human')
-             OR (state='blocked' AND joined=0 AND NOT ({replies.queued_sql(db)}))
+             OR (state='blocked' AND (joined=0 OR (execution='attached' AND stop_reason='plan_ready'))
+                 AND NOT ({replies.queued_sql(db)}))
              OR (state='pr_open' AND restack_attention=1 AND feedback_question IS NULL)
              OR state IN ('failed','merge_blocked'))
         UNION ALL SELECT created_seq, 'Open tension', id, title, NULL FROM tensions WHERE state='open' AND created_seq>:after
@@ -102,6 +104,8 @@ def _chief_actions(db: sqlite3.Connection, after: int):
         SELECT e.seq, e.kind, coalesce(p.handle, e.subject), substr(coalesce(p.title, t.title, i.text),1,181),
                substr(CASE e.kind WHEN 'tension_resolved' THEN json_extract(e.payload,'$.resolution')
                        WHEN 'item_dropped' THEN json_extract(e.payload,'$.reason')
+                       WHEN 'packet_shelved' THEN json_extract(e.payload,'$.reason')
+                       WHEN 'packet_abandoned' THEN json_extract(e.payload,'$.reason')
                        WHEN 'item_completed' THEN json_extract(e.payload,'$.reason')
                        WHEN 'guidance_added' THEN json_extract(e.payload,'$.message')
                        WHEN 'run_steer_requested' THEN json_extract(e.payload,'$.message')

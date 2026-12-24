@@ -27,7 +27,7 @@ FINISHED_PACKET_STATES = ("merged", "rejected", "abandoned", "dismissed")
 OPEN_PACKET = f"state NOT IN {FINISHED_PACKET_STATES}"
 # Failed runs still need attention on the board, but no longer cover a live part.
 LIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running",
-                      "blocked", "pr_open", "merge_blocked")
+                      "blocked", "pr_open", "merge_blocked", "shelved")
 # Even a failure can end live coverage by a recovered, retired attempt.
 COVERAGE_ENDINGS = {"packet_merged", "packet_no_go", "packet_abandoned", "packet_dismissed", "run_failed"}
 QUEUE_KEY = "COALESCE(queue_seq, approved_seq, created_seq)"
@@ -165,6 +165,10 @@ CREATE TABLE IF NOT EXISTS packets (
     start_commit  TEXT,                  -- original checkout, including unstacked runs
     context_version INTEGER,             -- context at run start, independent of later restacks
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
+    shelved_seq   INTEGER,               -- packet_shelved carries the Git comparison points
+    shelved_from  TEXT,
+    shelved_at    TEXT,
+    shelve_reason TEXT,
     hands_on      INTEGER NOT NULL DEFAULT 0,
     execution     TEXT NOT NULL,         -- handoff | attached
     merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
@@ -255,7 +259,7 @@ CREATE TABLE IF NOT EXISTS tensions (
     packet_id   TEXT,
     blocked_seq INTEGER UNIQUE,
     suggested_reply TEXT,
-    state       TEXT NOT NULL,           -- open | resolved
+    state       TEXT NOT NULL,           -- open | resolved | shelved | withdrawn
     resolution  TEXT,
     created_seq INTEGER NOT NULL,
     updated_seq INTEGER NOT NULL
@@ -361,7 +365,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 50
+INDEX_VERSION = 51
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -433,7 +437,7 @@ def _on(*kinds: str) -> Callable[[Handler], Handler]:
 def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
     if "state" in cols and cols["state"] != "approved":
         cols["route_wait"] = None
-    if cols.get("state") in (*FINISHED_PACKET_STATES, "failed", "deferred"):
+    if cols.get("state") in (*FINISHED_PACKET_STATES, "failed", "deferred", "shelved"):
         # A failure releases immediately. Later cleanup of that failure cannot release twice.
         conn.execute(f"""UPDATE project_arc SET opening_seq=? WHERE EXISTS (
             SELECT 1 FROM packets WHERE id=? AND {arcs.PACED_PACKET})""", (e.seq, e.subject))
@@ -937,12 +941,30 @@ def _steer_status(conn: sqlite3.Connection, e: Event) -> None:
                  (status, _str(e.payload.get("reason")) or None, e.seq, _seq(e.payload.get("steer_seq")), e.subject))
 
 
+@_on("packet_shelved")
+def _packet_shelved(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, state="shelved", shelved_from=_str(e.payload.get("from_state")),
+                shelved_seq=e.seq, shelved_at=e.ts, shelve_reason=_str(e.payload.get("reason")))
+    # A hand-off can already have a shaper question in the Inbox when Justin joins it.
+    conn.execute("UPDATE tensions SET state='shelved', updated_seq=? WHERE packet_id=? AND state='open'",
+                 (e.seq, e.subject))
+
+
 @_on("run_joined")
 def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE packets SET restack_job=NULL WHERE id=? AND json_extract(restack_job,'$.kind')='check_fix'"
                  " AND json_extract(restack_job,'$.sending') IS NULL", (e.subject,))
     _set_packet(conn, e, joined=1, awaiting_turn=0)
     _end_pending_steers(conn, e, "Justin joined the thread before delivery")
+    # A return starts with a recap. Keep even the exact waiting stop until
+    # Justin continues it. A joined hand-off now counts as hands-on too.
+    if shelf := _seq(e.payload.get("shelved_seq")):
+        conn.execute("""UPDATE packets SET state=shelved_from, shelved_from=NULL, shelved_seq=NULL,
+                            shelved_at=NULL, shelve_reason=NULL, hands_on=(execution='handoff' OR hands_on)
+                        WHERE id=? AND state='shelved' AND shelved_seq=?""", (e.subject, shelf))
+        conn.execute("UPDATE tensions SET state='open', updated_seq=? WHERE packet_id=? AND state='shelved'",
+                     (e.seq, e.subject))
+        return  # Live coverage on both sides.
     # A terminal or PR thread can be reopened without changing the packet's outcome.
     conn.execute("""UPDATE packets SET state='running', question=NULL, failure=NULL, blocked_seq=NULL,
                         blocked_turn_id=NULL, reply_deferred=NULL, stop_reason=NULL
@@ -1366,7 +1388,12 @@ def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_abandoned")
 def _packet_abandoned(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, state="abandoned", failure=_str(e.payload.get("reason")) or None)
+    if _seq(e.payload.get("shelved_seq")):
+        conn.execute("DELETE FROM restack_comments WHERE packet_id=?", (e.subject,))
+        conn.execute("UPDATE tensions SET state='withdrawn', updated_seq=? WHERE packet_id=? AND state='shelved'",
+                     (e.seq, e.subject))
+    _set_packet(conn, e, state="abandoned", failure=_str(e.payload.get("reason")) or None,
+                shelved_from=None, shelved_seq=None, shelved_at=None, shelve_reason=None)
 
 
 @_on("packet_merged")

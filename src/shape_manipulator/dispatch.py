@@ -298,11 +298,12 @@ def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | No
 
 
 def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[str],
-             cmd: Cmd, *, base_commit: str | None = None, checks: bool = False) -> list[dict[str, Any]]:
+             cmd: Cmd, *, base_commit: str | None = None, checks: bool = False,
+             auto_merge: bool = False) -> list[dict[str, Any]]:
     """Every PR for a packet, oldest first: on the branches made in its worktree, plus any
     recorded before (the worktree may be gone). A packet with neither (attached work started
     before sm made its worktrees) falls back to its id in a PR body."""
-    local = worktree_branches(proj, Path(worktree), cmd, base_commit) if worktree else []
+    local = worktree_branches(proj, Path(worktree), cmd, base_commit, strict=auto_merge) if worktree else []
     branches = list(dict.fromkeys([*known, *local]))
     repo_args = ["--repo", proj.github] if proj.github else []
     queries = [["--head", b] for b in branches] or ([["--search", f"{packet_id} in:body"]] if not worktree else [])
@@ -310,6 +311,8 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     fields = "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable"
     if checks:
         fields += ",baseRefName,isCrossRepository,statusCheckRollup"
+    if auto_merge:
+        fields += ",autoMergeRequest"
     for query in queries:
         out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all", "--json", fields], cwd=proj.repo)
         for pr in json.loads(out or "[]"):
