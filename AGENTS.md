@@ -671,13 +671,13 @@ Check existing unverified pairings on open. Refuse mismatches. If verification
 can't finish, existing pairings keep reads only. A passed check survives
 SSH outages. Use the same host and
 instance keys for both transports. Normalize bare `.ts.net` hostnames to HTTPS
-before checking the origin. Keep safe, specific service transport failures
-through sign-in, reads and stream retries. Use CFNetwork’s URL-specific
-proxy choice only for a hint. Never run a proxy script for diagnostics,
-change routing or display raw network errors. Selecting SSH keeps the sign-in. Sign
+before checking the origin. Use fixed diagnostics in hover help, the local
+connection log and sign-in errors. Keep raw network errors, credentials
+and proxy details out of view. Selecting SSH keeps the sign-in. Sign
 Out deletes it. Keep codes and credentials out of preferences, arguments,
 URLs, logs and saved reads. Refuse redirects. Keychain access can prompt
-after an ad-hoc update. On denial offer Retry Keychain. On 401 stop reads
+after an ad-hoc update. App and mini upgrades preserve the pairing.
+On denial offer Retry Keychain in the window with the existing sign-in. On 401 stop reads
 until another sign-in. Never switch automatically. Reads, packet decisions,
 hand-in reviews, settings saves with resets and an optional restart and
 Chief chat all use the selected connection. In service mode check
@@ -794,12 +794,14 @@ Updated time and a date for other days. Track read transport contact per host an
 `MiniContact`, separately from read freshness. Use `SuspendingClock` to exclude sleep.
 Report an unreachable mini only on continued failure after three awake minutes.
 Contact clears the message. With SSH reads this includes a heartbeat or
-Chief frame. Keep SSH contact separate during service reads. Keep transport details in hover help or logs. Explain failed first
-loads with retry and keep application errors visible. Explain disabled decisions,
-hand-in reviews, saves and Send beside the controls.
-Use `ActionReadStatus` for actions waiting on fresh data. Keep quick reads
-quiet, respect Reduce Motion and offer read-only Retry after eight seconds,
-on failure or when idle. Preserve specific write blocks. On both transports
+Chief frame. Keep SSH contact separate during service reads.
+Use `ConnectionStatus` in `macos/ReadStore.swift` for one accessible prompt
+with one action. Prefer an explicit stop, then missing features, sustained
+outage, incomplete verification and the grant needed at the current control.
+Use the confirmation sheet, hand-in review or composer for grant commands.
+Keep ordinary reads, Chief starts and expected restarts quiet. Preserve
+controls during a short drop. Keep project errors and uncertain deliveries
+beside the item. On both transports
 refresh a discovered selection without a live snapshot when idle, respecting
 failure backoff. Include project switches from hand-in discussions.
 Discard unreadable files. Keep the last good read and time on failure or sequence regression.
