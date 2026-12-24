@@ -16,7 +16,7 @@ project codebases ("codelines") and manages the work that flows into them:
 
 - **Project arc** follows the [arc rules](docs/spec.md#project-arc).
   Use `arc_get` for the goal, scope, ordered stage IDs and names, current
-  stage, progress, unknowns and saved previews. On Justin's explicit word
+  stage, progress, unknowns, saved ideas and shelved packets. On Justin's explicit word
   use `arc_write` at the reviewed seq. Keep IDs through renames and reordering.
   The Chief can maintain `arc_progress` independently. Sync preparation stays
   read-only and sync edits require his word. Reserve a short current view in
@@ -166,7 +166,13 @@ project codebases ("codelines") and manages the work that flows into them:
   when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
   For [shelving started work](docs/spec.md#shelving-started-work), first check with Justin
   that he closed the desktop thread. Only on his explicit word with his reason use
-  `packet_shelve(id, reason)` for an attached packet after kickoff or a joined hand-off.
+  `packet_shelve(id, reason, place?)` for an attached packet after kickoff or a joined hand-off.
+  Only on his word set a later stage ID or after, or use `packet_move_shelved`
+  to change or clear it. Show displaced packets separately and require full
+  packet IDs in arc moves, with null for no place. Reserve the reason and
+  attach command once across Chief prompts when the stage opens or the
+  arc ends for work placed `after`.
+  Clear placement and pending reminders on attach or drop.
   Keep shelved packets live for item coverage and waits, outside attention and PR tracking.
   Report GitHub auto-merge and uncertainty. Only `sm attach` brings one back.
   Only on a separate explicit decision use `packet_drop_shelved(id, reason, ideas)` with
@@ -225,7 +231,7 @@ project codebases ("codelines") and manages the work that flows into them:
   last meeting, preserving cursors. Stop at a short agenda and a question
   about what's top of mind. Let Justin steer. Take one topic at a time, usually
   candidates, design questions, patterns and due experiments. Refresh the arc
-  on each message. Check for overlooked saved ideas, work added to the arc
+  on each message. Check for overlooked saved ideas and shelved work, work added to the arc
   since the last sync and finished work outside it. Batch the other
   due holds. The sync lacks tools for packet decisions, fast-track, recording
   tension answers, changing settings and deployment. Use another Chief chat

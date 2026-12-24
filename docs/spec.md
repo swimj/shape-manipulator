@@ -721,7 +721,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
-| arc | arc_changed, arc_progressed, hands_on_started, hands_on_finished | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
+| arc | arc_changed, arc_progressed, shelf_moved, hands_on_started, hands_on_finished | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief or sync for an appointment or held outcome, chief for a skip, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges. Syncs act on his word |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff`, `implementer:<run id>` or `harvester:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
@@ -751,7 +751,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **restack_comments** holds the PR URL and comment for each rebase sm performed until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge. A verified outside rebase has no comment.
@@ -894,6 +894,20 @@ Require explicit `moves` for every displaced home, even if a replacement
 uses the same key. Use destinations in the resulting arc or `open` on finish.
 Redirecting the fallback of a live packet preserves the attempt. Reject the
 whole write if any destination is missing, stale or invalid.
+
+Show started work from `arc_get.shelved` separately from intake. Keep its
+place through renames and reordering while the stage is ahead. Apply the same
+review and transaction to displaced shelves. Require Justin's `moves` by full
+packet ID to a later stage in the resulting plan, `after`, or null to leave
+shelved without a place. Replacing displaces every assigned shelf. Finishing
+displaces skipped stages and brings `after` due. As with a stage becoming
+current, he can redirect arrivals in the same write.
+
+Record each change with `shelf_moved`. For an arrival, record the reached
+place in `arrived`, clear the place and project the event sequence as
+`shelf_due_seq`. This leaves the thread, packet state, linked ideas and
+hands-on count alone. Advance the active arc revision whenever its shelf
+inventory changes.
 
 ### Item coverage
 
@@ -1870,8 +1884,13 @@ the packet. Skip dispatch, PR outcomes, merges, rebases and PR turns.
 Keep the checkout under the joined and attached worktree exemption.
 
 List `shelved` separately in status, `sm work` and Mac Work. Include the time
-and reason in packet lists and reads. Leave the work quiet until Justin
-returns via [attach](#joining-implementation-work) or explicitly drops it.
+and reason in packet lists and reads along with `shelf_place`. With an arc
+Justin can specify a later stage ID or `after` at shelving. Otherwise leave
+the packet unplaced. Full `arc_get` includes unplaced shelves even without
+an arc. On his word `packet_move_shelved` changes just the reminder, using
+null to clear it. Validate against the live arc under the write lock.
+A move, successful [attach](#joining-implementation-work) or drop cancels any
+pending reminder. Attach and drop clear the place. Only attach resumes work.
 
 Dropping through `packet_drop_shelved` requires a separate reason and choice
 of `intake` or `drop`. Append `packet_abandoned` with the shelf sequence and
@@ -2313,7 +2332,8 @@ run headers. Intersect each recorded list with the corresponding read or write
 handles for the sync role. A research credential, including one issued before
 syncs existed, cannot gain these writes. Syncs get the research reads plus
 `candidate_list` and `arc_get`. Refresh the arc on each new message.
-Check for overlooked or misplaced saved ideas, scope added since the last
+Check for overlooked or misplaced saved ideas and shelved work (including
+unplaced packets), scope added since the last
 sync and merged work that didn't serve the arc, accounting for side fixes.
 In a sync, `status` includes the schedule, preserves cursors and never
 records releases. Check the opening, close and first-turn outcome
@@ -2361,10 +2381,15 @@ snapshot, with no model call, network request, hold observation or shared status
 cursor change. Reserve a short line for the active arc on every prompt,
 including fresh and resumed sessions and live terminals. Include the revision,
 goal, current stage, progress, unknowns and hands-on capacity. Refresh details with `arc_get`.
-The prompt transaction reserves [hands-on cues](#hands-on-work) in
+The prompt transaction reserves [hands-on cues](#hands-on-work) and
+[shelved work arrivals](#moving-on) in
 `chief_arc_notices`, independently of status, sync preparation and replay.
 Only the claiming chat retries undelivered output until its transcript receipt.
-Seed these positions at upgrade so old completions stay quiet.
+Seed the hands-on positions at upgrade so old completions stay quiet.
+Reserve each arrival by packet and sequence even after the arc ends.
+Include up to two per prompt, oldest first, leaving overflow eligible.
+On that cue the Chief checks the packet and mentions its shelving reason
+and terminal attach command once across chats. Never start work on arrival.
 Report a finish once on the action checkpoint. With no active arc an empty
 selection adds nothing. Hook errors, lock contention and
 timeouts leave the prompt free to proceed and the gap eligible for retry.
@@ -2587,7 +2612,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
 | `research_get(id, after?)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
-| `arc_get(brief?, after?)` | chief, shaper, sync | Read the plan, revision and saved previews with their homes and states. Both views include hands-on work. Use `brief=true` to omit scope and saved previews |
+| `arc_get(brief?, after?)` | chief, shaper, sync | Read the plan, revision, saved ideas and shelved packets with their homes and states. Both views include hands-on work. Use `brief=true` to omit scope and inventory |
 | `arc_write(action, seq?, plan?, moves?)` | chief, sync | Create, edit, advance, replace or finish on Justin's explicit word under the [arc rules](#project-arc) |
 | `arc_progress(seq, progress, unknowns)` | chief, sync | Update the short evidence and unknowns at the reviewed revision |
 | `hands_on_work(title?, finish_seq?)` | chief, sync | On Justin's word start a named session or finish one by its starting sequence |
@@ -2613,7 +2638,8 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred packet in either execution mode before go. |
 | `packet_prioritize(id, urgent?, before?)` | chief | On Justin’s word, set or clear urgency or move the packet immediately before another. Both packets must be approved and unstarted. A move adopts the target’s urgency. Returns the ordered queue with handles, titles, urgency and any waiting parent. |
-| `packet_shelve(id, reason)` | chief | On Justin’s explicit word shelve started attached work or a joined hand-off. Return the attach command and PR warnings |
+| `packet_shelve(id, reason, place?)` | chief | On Justin’s explicit word shelve started attached work or a joined hand-off, with an optional reminder at a later stage or after the arc. Return the attach command and PR warnings |
+| `packet_move_shelved(id, place)` | chief | Change the reminder on Justin’s word. Use null for no place |
 | `packet_drop_shelved(id, reason, ideas)` | chief | On his separate explicit decision end the packet. Require his choice of intake or drop for uncovered ideas. Report PRs still open |
 | `packet_dismiss(id, note)` | chief | On Justin’s explicit word that the PR was closed deliberately, append packet_dismissed with his nonblank reason. Accepts only failed packets. |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |

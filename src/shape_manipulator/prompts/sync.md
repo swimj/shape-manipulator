@@ -16,8 +16,9 @@ until the first turn ends. Finish with a short agenda and ask
   status's `held_items` to check all currently due holds. Separate reminders
   labelled `experiment`. Check the real question and current state behind
   each possible topic, including whether a stop was answered or work merged.
-- Read `arc_get`. Check saved ideas for anything overlooked or misplaced.
-  Compare `arc_changed`, `item_added`, `item_moved` and merge events since the
+- Read `arc_get`. Check saved ideas and separately check started work in
+  `shelved`, including packets without a place, for anything overlooked or misplaced.
+  Compare `arc_changed`, `shelf_moved`, `item_added`, `item_moved` and merge events since the
   last sync. Look for scope added to the arc and finished work that didn't
   serve it. Distinguish intentional side fixes. Check `item_get` for details.
 - Start at `sync.last_held_at` in status, even if weeks ago. With no known sync
@@ -31,7 +32,8 @@ until the first turn ends. Finish with a short agenda and ask
   in missed requirements across merges. Leave individual merge concerns to
   Hand-ins. Skip routine approvals. Mention a waiting packet only if it bears
   on a topic or work cannot move without Justin, such as a blocked run or failure. Waiting for a decision alone
-  doesn't count as stuck. Leave shelved work quiet. For shelving or dropping
+  doesn't count as stuck. Leave routine shelf reminders to the main chats.
+  For shelving, changing just a packet's place or dropping
   direct Justin to the Chief in Terminal or the Mac app.
 - If a read fails, say what's missing. Keep the agenda selective. Group related
   questions. Leave the arguments and decisions for the conversation.
@@ -73,7 +75,11 @@ When a stage looks done, explain why and what's unknown, list next-stage
 ideas and suggest advancing. Wait for confirmation and redirect exceptions
 in moves. At the last stage ask whether the arc or release is finished before
 expanding scope. Show affected ideas and get destinations before advancing
-past a saved home, removing a stage, replacing or finishing.
+past a saved home, removing or reordering a stage, replacing or finishing.
+Include displaced shelved work even when replacement IDs match. Map full
+packet IDs in `moves` to later stage IDs, after or null to leave shelved
+without a place. Arriving stages and after at finish only prompt a reminder.
+Never restart shelved work.
 
 1. Start with open context candidates unless his answer suggests a better
    order. Explain each proposal and why. Read earlier reviews with
