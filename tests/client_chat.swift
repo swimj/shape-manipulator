@@ -13,7 +13,9 @@ let defaults = UserDefaults(suiteName: suite)!
 defer { defaults.removePersistentDomain(forName: suite) }
 let cache = ReadStore(directory: root.appending(path: "cache"))
 var checks = 0
-let route = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: root.appending(path: "journal")) { _ in
+var clock = Date()
+let route = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: root.appending(path: "journal"),
+                          now: { clock }) { _ in
     checks += 1
     precondition(checks == 1, "SSH offline after first check")
     return mini
@@ -46,10 +48,18 @@ func sync(_ name: String) {
     precondition(readLine() == "ok")
 }
 if !first {
+    clock.addTimeInterval(600)
+    let committed = chat.messages.first!
+    precondition(chat.expired(committed) && committed.attempt != nil)
     let live = follow()
     chat.activate()
     try await until { chat.ready && !chat.pending.isEmpty && chat.outstanding == nil }
     precondition(chat.transcript.blocks.filter { $0.kind == .user }.count == 1)
+    chat.cancelMessage(committed.id)
+    chat.confirmMessage(committed.id, in: chat.session)
+    precondition(chat.messages.count == 1 && !chat.canControl)
+    chat.checkMessage(committed.id)
+    try await until { chat.messages.isEmpty }
     try mark("fault", "lost")
     chat.interrupt()
     try await until { chat.pending.isEmpty && chat.outstanding == nil }
@@ -71,32 +81,37 @@ var live = follow()
 try await until { chat.serviceProblem?.contains("sm client grant-chat " + device) == true }
 chat.reattach()
 chat.startNewConversation()
+chat.draft = "keep until allowed"
+chat.submit()
+precondition(!chat.canSubmit && chat.messages.isEmpty && chat.draft == "keep until allowed")
+precondition(chat.composerHint.contains("sm client grant-chat " + device))
 precondition(!chat.running && route.writeProblem == nil)
 signal("writer")
 try await until { route.writeProblem != nil && chat.serviceProblem == nil && chat.noConversation }
 precondition(!chat.running && checks == 1)
 signal("launch")
 chat.startNewConversation()
-try await until { chat.ready }
-let sessionID = chat.session!
+// Queue before a fresh start even has a stream. Lose the first POST,
+// then interrupt its replacement after admission but before forwarding.
 chat.draft = "The missed message"
 try mark("fault", "miss")
-chat.submit()
-try await until { chat.outstanding == nil }
-precondition(chat.deliveryProblem?.contains("didn’t receive") == true && chat.draft == "The missed message")
-precondition(!chat.busy)
 try mark("unknown")
 chat.submit()
-try await until { chat.reviewReceipt }
-precondition(chat.deliveryProblem?.contains("uncertain") == true && chat.draft == "The missed message")
-precondition(!chat.canSubmit)
-chat.dismissDelivery()
+precondition(chat.draft.isEmpty && chat.messages.first?.text == "The missed message")
+try await until { chat.ready && chat.messages.first?.problem == .unknown }
+let sessionID = chat.session!
+let uncertain = chat.messages[0]
+precondition(uncertain.attempt != nil && !chat.busy && !chat.canControl)
+chat.cancelMessage(uncertain.id)
+precondition(chat.messages.count == 1)
+chat.discardAfterReview(uncertain.id)
+precondition(chat.messages.isEmpty)
 
 try mark("drop")
 try mark("fault", "lost")
 chat.draft = "overflow /Users/mini/log sm-device.never-send"
 chat.submit()
-try await until { chat.ready && chat.pending.count == 1 && chat.outstanding == nil }
+try await until { chat.ready && chat.pending.count == 1 && !chat.commandPending }
 let promptID = chat.pending[0].id
 precondition(chat.draft.isEmpty && chat.pending[0].text == "cat /tmp/note")
 let users = chat.transcript.blocks.filter { $0.kind == .user }
@@ -114,31 +129,51 @@ try await until { chat.takenOver && !chat.running }
 chat.wake()
 chat.activate()
 precondition(!chat.running && chat.draft == "keep this")
+chat.submit()
+precondition(chat.messages.count == 1 && chat.composerHint.contains("Take over"))
 sync("displaced")
 // Simulate a cold launch without a local takeover flag while the phone is idle.
 let restored = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalError("Unexpected SSH") }
 restored.activate()
 try await until { restored.takenOver }
 precondition(restored.transcript.blocks.filter { $0.kind == .user }.count == 1)
+precondition(restored.messages.first?.text == "keep this" && restored.messages[0].attempt == nil)
 restored.detach()
+chat.cancelMessage(chat.messages[0].id)
+chat.draft = "keep this"
 sync("occupied")
 chat.discuss("packet xy")
 try await until { chat.ready && chat.pending.first?.id == promptID }
 precondition(chat.draft == "keep this\n\npacket xy")
-try mark("fault", "lost")
-chat.answer(chat.pending[0], allow: true)
-try await until { chat.outstanding == nil && !chat.busy && chat.pending.isEmpty }
-precondition(chat.transcript.blocks.last?.text.hasSuffix("allow.") == true)
-chat.interact()
-chat.interact()
+let discussion = chat.draft
+chat.draft = "cancel while reconnecting"
+chat.submit()
+clock.addTimeInterval(450)
+chat.sleep()
+precondition(!chat.canControl && chat.displayedApproval?.id == promptID)
+clock.addTimeInterval(20)
+chat.wake()
+precondition(!chat.expired(chat.messages[0]))
+chat.cancelMessage(chat.messages[0].id)
+chat.draft = discussion
+precondition(chat.canSubmit && !chat.canControl && chat.messages.isEmpty)
+try await until { chat.ready && chat.pending.first?.id == promptID }
 let file = root.appending(path: "big.txt")
 try Data(repeating: 120, count: ChiefAttachment.fileLimit).write(to: file)
 chat.attach([.file(file), .file(file)])
 try await until { !chat.preparing }
-precondition(chat.attachments.count == 2)
-try mark("fault", "lost")
+precondition(chat.attachments.count == 2 && chat.busy)
 chat.submit()
-try await until { chat.outstanding == nil && !chat.busy && chat.attachments.isEmpty }
+precondition(chat.messages.count == 1 && chat.messages[0].attempt == nil && chat.attachments.isEmpty)
+clock.addTimeInterval(600)
+precondition(!chat.expired(chat.messages[0]) && chat.canControl)
+try mark("fault", "lost")
+try mark("lose-upload")
+chat.answer(chat.pending[0], allow: true)
+try await until { !chat.commandPending && !chat.busy && chat.pending.isEmpty && chat.messages.isEmpty }
+precondition(chat.transcript.blocks.contains { $0.text.hasSuffix("allow.") })
+chat.interact()
+chat.interact()
 precondition(chat.transcript.blocks.filter { $0.kind == .user }.count == 2 && chat.draft.isEmpty)
 signal("upload")
 
@@ -180,6 +215,9 @@ precondition(!cold.running)
 cold.activate()
 try await until { !cold.running }
 precondition(cold.stateLabel == "Stopped" && !cold.noConversation)
+cold.draft = "do not restart"
+cold.submit()
+precondition(cold.messages.first?.attempt == nil && cold.composerHint.contains("Resume"))
 sync("legacy")
 cold.wake()
 try await until { !cold.running }
@@ -195,6 +233,7 @@ precondition(cold.stateLabel.contains("Chief host"))
 cold.activate()
 cold.wake()
 precondition(!cold.running)
+cold.cancelMessage(cold.messages[0].id)
 cold.detach()
 sync("manual")
 chat.reattach()
@@ -221,10 +260,16 @@ precondition(chat.draft == "private-draft" && chat.attachments.first?.id == sele
 signal("restart")
 try mark("fault", "slow")
 chat.startNewConversation()
+chat.draft = "only for the old conversation"
+chat.submit()
+chat.draft = "private-draft"
 try await until { chat.ready && chat.session != sessionID }
 precondition(!chat.transcript.hasMessages && chat.draft == "private-draft")
+let oldMessage = chat.messages[0]
+precondition(chat.differentConversation(oldMessage) && oldMessage.attempt == nil)
+chat.cancelMessage(oldMessage.id)
 signal("fresh")
-chat.removeAttachment(selected)
+clock = Date()
 try mark("fault", "quit")
 chat.submit()
 try await Task.sleep(for: .seconds(20))

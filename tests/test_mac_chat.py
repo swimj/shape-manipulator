@@ -60,6 +60,9 @@ async def app(scope, receive, send):
                 raise asyncio.CancelledError
             await send(message)
         return await serve(scope, receive, stream)
+    if op == "message" and not replay and Path("lose-upload").exists():
+        Path("lose-upload").unlink()
+        Path("fault").write_text("gateway")
     if op in ("message", "stop", "permission", "interrupt") and not replay and Path("fault").exists():
         fault = Path("fault").read_text()
         Path("fault").unlink()
@@ -69,6 +72,10 @@ async def app(scope, receive, send):
             if message["type"] == "http.response.start":
                 assert message["status"] == 200
         await serve(scope, receive, lost)
+        if fault == "gateway":
+            # Even a familiar code on a gateway error proves nothing.
+            return await Response(b'{"error":"request_not_received"}', status_code=502,
+                                  media_type="application/json")(scope, receive, send)
         if fault == "quit":
             Path("committed").touch()
             await receive()  # HTTP disconnect when the app exits
@@ -131,7 +138,7 @@ raise SystemExit(cli.main())
 
     def open_mac():
         return swift_client(tmp_path, "client_chat.swift",
-                            extra=["Markdown", "ChiefAttachments", "ClientChat", "ChiefChat"])
+                            extra=["Markdown", "ChiefAttachments", "ClientChat", "ChiefOutbox", "ChiefChat"])
 
     def login(send, phase):
         for value in (phase, url, device, issued["token"], registry.mini_id, sys.executable):
@@ -225,12 +232,16 @@ raise SystemExit(cli.main())
             app.wait()
             journal = tmp_path / "journal"
             record, = [p for p in (journal / "Chief").rglob("*") if p.is_file()]
-            grant = journal / record.parent.name / ".writer"
-            assert {p for p in journal.rglob("*") if p.is_file()} == {record, grant}
+            grant = journal / record.parent.parent.name / ".writer"
+            chat_grant = grant.with_name(".chat")
+            assert {p for p in journal.rglob("*") if p.is_file()} == {record, grant, chat_grant}
+            assert chat_grant.read_bytes() == b"true" and chat_grant.stat().st_mode & 0o777 == 0o600
             assert grant.read_bytes() == b"false" and grant.stat().st_mode & 0o777 == 0o600
             assert record.stat().st_mode & 0o777 == 0o600
             assert record.parent.stat().st_mode & 0o777 == 0o700
-            receipt = json.loads(base64.b64decode(json.loads(record.read_text())["receipt"]))
+            message, = json.loads(record.read_text())
+            assert message["text"] == "private-draft" and "lease" not in message
+            receipt = json.loads(base64.b64decode(message["attempt"]["receipt"]))
             assert receipt.keys() == {"text_sha256", "request_id", "stream"}
         with open_mac() as (app, send, wait):
             login(send, "recover")
@@ -243,3 +254,61 @@ raise SystemExit(cli.main())
         assert calls.count(op + " lookup") == (2 if op == "stop" else count)
     for log in ("requests", "swift.log", "server.log"):
         assert issued["token"] not in (tmp_path / log).read_text()
+
+
+def test_mac_message_delivery(mini, binary, tmp_path):
+    # Short, permission-free turns exercise the race between SSE end and
+    # the independent HTTP receipt for each entry in the queue.
+    binary.with_name("reply").write_text('["done"]')
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    issued = registry.exchange(registry.pair("Mac"))
+    device = issued["device_id"]
+    assert registry.set_chat(device, True)
+
+    @contextmanager
+    def mac(phase):
+        with swift_client(tmp_path, "client_messages.swift",
+                          extra=["Markdown", "ChiefAttachments", "ClientChat", "ChiefOutbox", "ChiefChat"]) as client:
+            for value in (phase, f"http://127.0.0.1:{port}", device, issued["token"], registry.mini_id):
+                client[1](value)
+            yield client
+
+    def messages():
+        return [line for line in (tmp_path / "requests").read_text().splitlines() if line.startswith("message ")]
+
+    with running(tmp_path, SERVER):
+        with mac("first") as (app, send, wait):
+            wait("launch")
+            wait_for((tmp_path / "kicks").exists)
+            host = serve(mini)
+            wait("quit")
+            assert app.wait(timeout=10) == 0
+        index, = (tmp_path / "journal" / "Chief").rglob("messages")
+        waiting, upload = json.loads(index.read_text())
+        assert "attempt" not in waiting and "attempt" not in upload
+        payload = index.parent / upload["id"]
+        assert payload.read_bytes() == b"only inside the attachment"
+        assert index.parent.stat().st_mode & 0o777 == 0o700
+        assert all(path.stat().st_mode & 0o777 == 0o600 for path in (index, payload))
+        with mac("resume") as (app, send, wait):
+            wait("expired")
+            assert messages() == ["message request", "message lookup", "message request", "message request"]
+            send()
+            wait("committed")
+            app.kill()
+            app.wait()
+            assert index.exists() and not payload.exists()
+        with mac("lookup") as (app, send, wait):
+            wait("done")
+            assert app.wait(timeout=10) == 0
+            assert host.wait(timeout=10) == 0
+        assert messages()[4:] == ["message request"] * 5 + ["message lookup"]
+        assert not payload.exists() and not index.exists()
+        for log in ("requests", "swift.log", "server.log"):
+            contents = (tmp_path / log).read_text()
+            for private in ("only inside the attachment", "queued.txt", "saved text", issued["token"]):
+                assert private not in contents
