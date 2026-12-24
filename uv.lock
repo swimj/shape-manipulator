@@ -1057,7 +1057,7 @@ wheels = [
 
 [[package]]
 name = "shape-manipulator"
-version = "0.73.0"
+version = "0.74.0"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
