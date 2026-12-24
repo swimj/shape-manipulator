@@ -348,7 +348,8 @@ on temporary failures. Never send private parser or subprocess diagnostics.
 `projects` array. Optional native fields `mini_id`, `device_id`, `can_write`,
 `can_chat` and `receipt_only: true` identify the pairing, its current grants
 and support for receipt lookups. Native `mac_chat: true` advertises Mac path
-display and compact receipt-only chat recovery. Each project entry has `project` (the instance directory name),
+display and compact receipt-only chat recovery. Native `mac_delivery: true`
+advertises history-bound, time-limited decisions and reviews. Each project entry has `project` (the instance directory name),
 `status` and `through_seq`. An optional opaque `history_id` follows the project
 in baselines and changes. The observer preserves it across restarts, config
 edits and temporary unavailability. Assign a new one for a new discovery,
@@ -356,6 +357,9 @@ a replaced database or a sequence regression. This lets a client recognize
 a reset even after the reset batch expires. Use the exact name as one percent-encoded path
 segment. Each row below is a GET under `/v1/projects/{project}/` and returns
 the same public document as its CLI read, with credential redaction.
+For a native snapshot or hand-in detail, `X-Sm-History: 1` also requests
+the observed `history_id`. Return 503 if the database cannot be matched to
+the observation or changes files during the read.
 
 | Path | CLI read and options |
 | --- | --- |
@@ -423,7 +427,8 @@ Each device starts read-only, including pairings from an older installation.
 Only Justin on the mini can grant or remove write access. A writer can make
 the following changes to **all current and future projects**. Go can start
 agents that run code on the mini. Show the effect and get Justin's confirmation
-against a fresh view before submitting.
+against the version he reviewed. The phone requires a live view. On the Mac,
+settings saves require a current read and decisions can use saved data.
 
 Send `POST` under `/v1/projects/{project}/` with the exact instance name,
 the device bearer and `Content-Type: application/json`. The UTF-8 body is one
@@ -448,6 +453,16 @@ A successful response might be `{"applied":true,"state":"approved","seq":45}`.
 Refuse future sequences and any packet updated after the displayed sequence
 under the project writer. Unrelated events don't invalidate the review.
 Check that a hand-in is still pending under that same writer.
+
+For Mac decisions and reviews require `mac_delivery` on the project list.
+Include `mini_id` and the following three fields together. Use the paired
+`device_id`, the displayed copy's `history_id` and the absolute five-minute
+deadline `deliver_by` in integer Unix milliseconds. Check the device against
+the bearer. Under the writer, after receipt handling and before applying new
+work, compare the database identity and sequence with the observed history
+and check the deadline. Record a refusal with the request ID on a mismatch
+or expiry. Keep these fields optional for v1 clients without queued actions.
+A late lookup can still return an existing receipt.
 
 * Packet and hand-in successes return 200 with `applied`, `state` and the
   committed event `seq`. Acceptance also returns `item_id`. Rebase acknowledges
@@ -476,8 +491,11 @@ current packet, pending review or settings revision. If no request was
 admitted, reserve its ID under the project writer or config lock and
 record `409 request_not_received`. This prevents a delayed original from
 running. An ordinary POST without the header can execute on first receipt.
-Never send a fresh ID automatically. After a stale or missed result, reload
-and obtain a new confirmation. The server returns a JSON `error` for failures.
+Only a Mac decision or review with time left on the confirmation may use
+a fresh ID automatically, and only after the mini has reserved the missed
+ID. A stale result always requires another review. Phone actions and settings
+saves require a fresh confirmation after a miss. The server returns a JSON
+`error` for failures.
 
 | HTTP | Error and handling |
 | --- | --- |
@@ -486,7 +504,8 @@ and obtain a new confirmation. The server returns a JSON `error` for failures.
 | 404 | `unknown_project` for an instance outside discovery. |
 | 409 | `stale_packet`, `stale_revision` or `handin_reviewed` requires a refresh. A reviewed hand-in includes `state` and `applied:false`. |
 | 409 | `request_conflict` for a different device, target, operation or body using an admitted ID. No result is disclosed. |
-| 409 | `request_not_received` for a receipt lookup that preceded the original request. Review and confirm again. |
+| 409 | `request_not_received` reserves a missed original against late delivery. Follow the retry rules above. |
+| 409 | `history_changed` requires review of the replacement project. `delivery_expired` requires renewed consent. |
 | 409 | `receipt_missing`, `save_interrupted` or `save_unknown` requires reconciliation on the mini. Never repeat the action under another ID without review. |
 | 410 | `request_expired` after 30 days from admission. Reload and reconcile. The ID stays reserved permanently. |
 | 413 / 415 | `request_too_large` or `expected_json`. |
@@ -3226,19 +3245,44 @@ can ask Chief to run commands in every project. Keep write access independent.
 On chat permission loss, close chat without stopping Chief, answering pending
 permissions or clearing the draft. Apply grant changes without relaunching.
 
-For each [confirmed change](#confirmed-changes), atomically save the target
-and serialized body before sending. Keep separate 0600 files in a private
-0700 directory under Application Support/Shape Manipulator/PendingChanges,
-scoped to SSH host, origin, mini and device. Never persist a token there.
-If saving fails, send nothing. Allow long waits for rebase and restart.
-On a lost response, including a timeout or server error, use only
-[receipt lookups](#retry-and-recovery). Resume unfinished lookups on launch,
-reconnect and permission restoration. Never queue offline work. Block
-another submission for the same target while unresolved. Report a missed
-request and ask for a fresh review and confirmation. Report an unknown
-outcome explicitly. Remove the recovery copy on a known outcome or after
-Justin checks a terminal unknown result on the mini. Keep request contents
-and diagnostics out of logs.
+**Delivering confirmed changes.** Before accepting a [confirmed change](#confirmed-changes)
+through the service, atomically save the target and serialized body in a
+0600 file under Application Support/Shape Manipulator/PendingChanges. Use a
+private 0700 directory scoped to SSH host, origin, verified mini and device.
+Keep tokens out of it and request contents out of logs. If saving fails, say
+so and send nothing. Allow one unresolved change per project and target.
+Allow long waits for rebase and restart. Keep settings saves online
+and recover a lost reply only by [receipt
+lookup](#retry-and-recovery). Never repeat a save or restart.
+
+For packet actions and hand-in reviews, accept the copy Justin read during
+refresh, disconnect, or relaunch. Keep its history and packet sequence fixed.
+A copy without a service history needs a service read before it can be queued.
+Remember the verified pairing's last write grant for local acceptance during
+an outage. A known denial, missing sign-in or mini mismatch blocks the action
+with a remedy. Require a live grant to deliver. Load the journal before the
+stream connects. Show **Sending…** on the item and keep the displayed state
+until the mini confirms a result. Refresh on confirmation or refusal and
+explain a changed packet, replaced project or existing review.
+
+While waiting, retry a read of the project list and offer **Cancel**. Remove
+the saved action on cancellation and recheck it after any outstanding read.
+Check the pairing, write permission and project history. Before starting a
+POST, durably mark the attempt as possibly sent and withdraw Cancel. After
+a crash or lost reply check only that exact request's receipt. Only a
+`request_not_received` result permits an automatic replacement. Atomically
+replace the same journal file with an unsent attempt using a fresh request
+ID and the original deadline. A crash leaves either the old lookup or the
+new unsent attempt. Resume on launch, reconnect and permission restoration.
+
+Use an absolute five-minute limit from confirmation, counting sleep and
+time closed. Recheck just before each POST. Once expired, stop automatically
+sending even lookups. For a known unsent action ask Justin to **Send now**
+with a new five minutes or **Discard**. For an uncertain attempt offer only
+**Check receipt**. A miss then needs the same send or discard decision.
+Keep unknown results explicit until Justin checks them on the mini.
+SSH uses the displayed packet sequence and the pending hand-in check.
+Run each command once, never queue it or resend after uncertainty.
 
 Show connection failures in Preferences during sign-in and in read details
 for project requests and live updates. Give a specific next step for name
@@ -3288,17 +3332,18 @@ A saved view shows a quiet “Updated” time with the date for another day. Kee
 
 Track read transport contact separately for each host and instance. On the first failed contact start timing with the Mac’s awake clock. On a further failure after three minutes without contact, show “Can’t reach the mini” once alongside the update time. Successful service contact clears it in service mode. With SSH reads a changed heartbeat, a reply rejecting a command or a Chief relay frame also clears it. Cancellation, sleep and path changes alone provide no evidence of failure. Keep transport details in hover help or the SSH log. With no saved read, explain a failed load immediately and offer retry. Surface application errors and uncertain writes even with saved data.
 
-Explain unavailable decisions, hand-in reviews, saves and sends beside their controls. A successful contact alone cannot authorize a write. Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
+Explain unavailable decisions, hand-in reviews, saves and sends beside their
+controls. Snapshot freshness drives refresh scheduling. Unrelated events,
+heartbeats, read failures and reconnects leave actions and confirmations
+in place. Keep the project and reviewed version fixed through confirmation.
 
-For packet decisions, settings saves and hand-in reviews, show “Syncing…”
-beside the action during a required read, reconnect or queued follow-up.
-Keep the first 300 ms quiet. Use a small spinner unless Reduce Motion is on.
-After eight seconds replace it with a delay message and Retry. A failed
-read shows a failure and Retry even during automatic backoff. If no read
-is scheduled, explain that the data isn’t current and offer Retry without
-animation. Keep specific reasons for other blocks. Retry uses ⌘R’s refresh
-for packets, reloads settings for a save and checks the Inbox and hand-in
-for a review. Reconnect or repeat discovery as needed. Never retry the write.
+For a settings save or an initial hand-in read, show “Syncing…” beside the
+action during a required read, reconnect or queued follow-up. Keep the first
+300 ms quiet. Use a small spinner unless Reduce Motion is on. After eight
+seconds replace it with a delay message and Retry. A failed read shows a
+failure and Retry even during automatic backoff. If no read is scheduled,
+explain that the data isn’t current and offer Retry without animation.
+Retry only the read, including discovery or reconnect as needed.
 
 On either transport, schedule a selected read as soon as the app is awake,
 connected and idle with a discovered project lacking a live snapshot. This
@@ -3437,12 +3482,14 @@ reason. Use the service's review endpoint or, over SSH, send
 string on standard input. An empty string selects the summary or omits the reason.
 Keep this input out of command history. Return the review state and `applied`.
 If another reviewer won, return the existing outcome with `applied: false` and
-append nothing. Require current Inbox and hand-in reads before accepting or
-dismissing. Disable those actions while a request is outstanding.
-Keep loaded text and drafts in memory. On a lost reply report uncertainty and
-check only the receipt or the current hand-in. Refresh the project after a decision, allowing an older poll
-to finish first. Remove handled rows on the next complete read and show the
-recorded outcome in any open sheet.
+append nothing. Permit review from a loaded pending brief even when the
+Inbox or detail read is refreshing or offline. Save opened pending briefs
+privately under Inbox/Briefs for offline review. Clear them on review or
+history reset. Keep editable drafts in memory. Disable duplicate actions
+while a request is outstanding. Follow the confirmed change rules above.
+Refresh after a result, allowing an older poll to finish first. Remove
+handled rows on the next complete read and show the recorded outcome in
+any open sheet.
 
 Clear updates dismisses all visible updates across the selected projects. Toolbar
 and context actions mark events read or dismiss selected updates. Delete and Forward
@@ -3761,7 +3808,7 @@ Opening a packet by ID selects Work. Switching projects or views and returning r
 
 Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted packets offer Run next to mark a packet urgent. The snapshot omits Run next when the first such packet in queue order is ready, regardless of the hand-off lane count. If it is waiting on a parent, Run next stays available on the approvals behind it so you can interrupt the chain. Urgent approvals show an Urgent marker and always offer Clear urgent. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending PR job hides the button. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the page without decision buttons.
 
-Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app posts the full packet ID and `seen_through` to the service decision endpoint or runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` once over SSH with `--seen-through`. Both use the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. Rebase PR over SSH has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
+Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app posts the full packet ID and `seen_through` to the service decision endpoint or runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` once over SSH with `--seen-through`. Both use the packet’s original displayed snapshot sequence. A change to that packet requires a fresh look. Rebase uses the existing PR and head checks. Rebase PR over SSH has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
 
 From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted.
 
