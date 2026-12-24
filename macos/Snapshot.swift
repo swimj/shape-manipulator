@@ -137,7 +137,9 @@ struct CheckFix: Codable {
 }
 
 struct Packet: Codable, Identifiable {
-    let id, title, state, execution, body_md: String
+    let id, title, execution, body_md: String
+    var state: String
+    let shelved_at, shelve_reason: String?
     let handle, size: String?
     let go_on_clear: Int
     let urgent: Int?
@@ -232,6 +234,7 @@ struct Packet: Codable, Identifiable {
     }
 
     var group: String {
+        if state == "shelved" { return "Shelved" }
         if answered { return "Queued" }
         if feedback_stage != nil || check_fix?.stage != nil { return "In progress" }
         if check_fix?.attention != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
@@ -254,7 +257,14 @@ struct Packet: Codable, Identifiable {
     var dependencyNote: String? {
         if let route_wait { return route_wait }
         guard let waiting_on else { return nil }
+        if parent_state == "shelved" { return "Waiting on shelved parent " + waiting_on }
         return "Waiting on " + waiting_on + (dependency_issue.map { " · parent " + $0 } ?? "")
+    }
+
+    var shelvedLabel: String? {
+        guard let shelved_at else { return nil }
+        let date = snapshotDate(shelved_at)?.formatted(date: .abbreviated, time: .shortened)
+        return "Shelved " + (date ?? shelved_at)
     }
 
     var attentionReason: String {
@@ -463,6 +473,10 @@ struct Snapshot: Codable {
         // Older minis omit the owner. Their recent events are newest first.
         for i in snapshot.packets.indices {
             let packet = snapshot.packets[i]
+            // v1 keeps shelved packets in Deferred for clients without a Shelved group.
+            if packet.state == "deferred", packet.shelved_at != nil {
+                snapshot.packets[i].state = "shelved"
+            }
             guard packet.state == "discuss", packet.discussion_owner == nil else { continue }
             let event = snapshot.events.first {
                 $0.subject == packet.id && ($0.kind == "packet_discuss" || $0.kind == "packet_flagged")

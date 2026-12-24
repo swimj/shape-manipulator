@@ -53,6 +53,15 @@ let list: [[String: Any]] = (0..<200).map { index in
      "execution": "handoff", "body_md": "Brief", "go_on_clear": 0]
 }
 var child = list[120]
+var shelf = list[0]
+shelf["state"] = "deferred"
+shelf["shelved_at"] = "2026-12-23T10:30:00.000000Z"
+shelf["shelve_reason"] = "Finish the release first"
+shelf["app_actions"] = []
+let parked = try workSnapshot([shelf], seq: 1)
+precondition(parked.workUnits.first?.group == "Shelved" && !parked.hasActiveRun)
+precondition(parked.packets[0].shelvedLabel != nil && parked.packets[0].shelve_reason == "Finish the release first")
+precondition(!parked.packets[0].canDiscuss && parked.packets[0].actions.isEmpty)
 child["builds_on"] = "p5"
 child["app_actions"] = ["defer", "future-action"]
 var packets = list

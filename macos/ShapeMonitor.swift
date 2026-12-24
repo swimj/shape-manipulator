@@ -1564,7 +1564,7 @@ private struct PacketDetail: View {
                 else { Text(links) }
                 if let state {
                     // A failed harvest can leave the earlier PR observation in the snapshot.
-                    Text(packet.state == "failed" ? "Last recorded as " + state.lowercased() : state.capitalized)
+                    Text(["failed", "shelved"].contains(packet.state) ? "Last recorded as " + state.lowercased() : state.capitalized)
                         .foregroundStyle(.secondary)
                 }
                 if packet.pr_conflicting == 1, ["pr_open", "merge_blocked"].contains(packet.state) {
@@ -1636,6 +1636,7 @@ private struct PacketDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 status
+                if let label = packet.shelvedLabel, let reason = packet.shelve_reason { note(label, reason) }
                 if let decision = packet.decision_note { note("Decision note", decision) }
                 guidance
                 if let issue = packet.reply_issue { note("Needs you", issue) }
@@ -1796,8 +1797,11 @@ struct WorkView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     PacketTitle(packet: packet).lineLimit(1)
                     let feedback = packet.feedback_stage == nil ? packet.feedbackLabel : "PR feedback in progress"
-                    let summary = [packet.reply_issue, packet.check_fix?.label, packet.statusLabel, feedback,
-                                   packet.routeSummary, packet.dependencyNote]
+                    let details = packet.shelved_at == nil
+                        ? [packet.reply_issue, packet.check_fix?.label, packet.statusLabel, feedback,
+                           packet.routeSummary, packet.dependencyNote]
+                        : [packet.shelvedLabel, packet.shelve_reason]
+                    let summary = details
                         .compactMap { $0 }.joined(separator: " · ")
                     Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -1897,6 +1901,7 @@ struct WorkView: View {
             }
             packetSection("In progress", units: units)
             packetSection("Queued", units: units)
+            packetSection("Shelved", units: units, initiallyExpanded: false)
             packetSection("Deferred", units: units, initiallyExpanded: false)
             packetSection("Recently merged", units: units)
             if snapshot.packets.isEmpty && snapshot.tensions.isEmpty {

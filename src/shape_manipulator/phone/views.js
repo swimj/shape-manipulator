@@ -201,7 +201,10 @@ function packetPage(packet, item) {
       discuss("Packet " + packet.handle + " (" + packet.id + ")")));
   const problem = item && (item.type !== "packet" || item.problem);
   if (problem) page.append(el("h2", "", item.line));
+  if (packet.shelved_at) page.append(el("p", "plain", "Shelved ", new Date(packet.shelved_at).toLocaleString(),
+    " · ", packet.shelve_reason));
   if (packet.waiting_on) page.append(el("p", "", "Waiting on packet ", packet.waiting_on,
+    packet.parent_state === "shelved" && " · parent shelved",
     packet.dependency_issue && " · " + stateName(packet.dependency_issue)));
   if (packet.state === "blocked" && !packet.question && packet.stop_reason) {
     page.append(el("p", "", packet.stop_reason.replaceAll("_", " ")));
