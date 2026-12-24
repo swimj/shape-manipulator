@@ -131,6 +131,7 @@ struct NoticeArchive: Codable {
 // Serialize local edits with page commits, off the UI thread. One atomic file
 // per connection makes a cursor without its corresponding rows impossible.
 actor NoticeStore {
+    nonisolated let briefs: ReadStore
     private let directory: URL
     private let write: @Sendable (Data, URL) throws -> Void
     private var archives: [Connection: NoticeArchive] = [:]
@@ -139,6 +140,7 @@ actor NoticeStore {
         .appending(path: "Shape Manipulator/Inbox", directoryHint: .isDirectory),
          write: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
         self.directory = directory
+        briefs = ReadStore(directory: directory.appending(path: "Briefs", directoryHint: .isDirectory))
         self.write = write
     }
 
@@ -261,6 +263,7 @@ final class InboxModel: ObservableObject {
     @Published private var fetching: [Connection: Task<Void, Never>] = [:]
     private var pending: Set<Connection> = []
     private var retries: [Connection: Task<Void, Never>] = [:]
+    private var results: AnyCancellable?
     private var reviews: [InboxItem.ID: HandinReview] = [:]
     private var sessions: [Connection: BannerSession] = [:]
     var deliver: ([Banner]) -> Void = { _ in }
@@ -275,6 +278,14 @@ final class InboxModel: ObservableObject {
         self.store = store
         self.defaults = defaults
         self.read = read
+        results = ReadTransport.shared.resolved.sink { [weak self] change, reply in
+            guard let self, case .handin(let id) = change.target, let host = ReadTransport.shared.host else { return }
+            let connection = Connection(host: host, instance: change.project)
+            for review in self.reviews.values where review.connection == connection && review.id == id {
+                review.received(reply)
+            }
+            self.changed(connection)
+        }
     }
 
     static func connections(selected: Connection, projects: [String], currentOnly: Bool) -> [Connection] {
@@ -293,17 +304,17 @@ final class InboxModel: ObservableObject {
 
     func review(for item: InboxItem,
                 read: @escaping (Connection, String) async throws -> HandinDetail = { try await $0.handin($1) },
-                write: @escaping (Connection, String, HandinAction, String) async throws -> HandinResult = {
-                    try await $0.reviewHandin($1, action: $2, value: $3)
+                write: @escaping (Connection, HandinDetail, HandinAction, String) async throws -> HandinResult? = {
+                    try await $0.reviewHandin($1.id, action: $2, value: $3, history: $1.history_id, summary: $1.summary)
                 }) -> HandinReview? {
         guard item.notice.kind == "handin_received", item.notice.can_review == true,
               let id = item.notice.reference else { return nil }
         if let review = reviews[item.id], review.id == id { return review }
         let connection = item.connection
-        let review = HandinReview(connection: connection, id: id, read: {
+        let review = HandinReview(connection: connection, id: id, cache: store.briefs, read: {
             try await read(connection, id)
         }, write: {
-            try await write(connection, id, $0, $1)
+            try await write(connection, $0, $1, $2)
         })
         reviews[item.id] = review
         return review
@@ -363,9 +374,20 @@ final class InboxModel: ObservableObject {
         pending.remove(connection)
         complete.remove(connection)
         sessions[connection] = nil
+        for review in reviews.values where review.connection == connection { review.invalidate() }
         reviews = reviews.filter { $0.key.connection != connection }
+        if archives[connection] == nil { archives[connection] = try? await store.load(connection) }
+        clearBriefs(for: connection, keeping: [])
         try await store.reset(connection)
         archives[connection] = NoticeArchive()
+    }
+
+    private func clearBriefs(for connection: Connection, keeping ids: Set<String>) {
+        for row in archives[connection]?.current ?? [] where row.can_review == true {
+            if let id = row.reference, !ids.contains(id) {
+                store.briefs.remove(.handin, for: HandinReview.key(connection, id))
+            }
+        }
     }
 
     // A change that arrives during a page read may have committed after that
@@ -455,6 +477,9 @@ final class InboxModel: ObservableObject {
                     let recovered = try await recover(page, archive: archive, for: connection)
                     archive = try await store.append(page, for: connection, readStart: cached.through, recovered: recovered)
                     try Task.checkCancellation()
+                    if !page.has_more {
+                        clearBriefs(for: connection, keeping: Set(archive.current.compactMap(\.reference)))
+                    }
                     archives[connection] = archive
                     if page.has_more {
                         complete.remove(connection)
@@ -464,6 +489,7 @@ final class InboxModel: ObservableObject {
                     complete.insert(connection)
                     for (key, review) in reviews where key.connection == connection && !review.sending {
                         let pending = canReview(connection, id: review.id)
+                        if ReadTransport.shared.unfinished(connection.instance, .handin(review.id)) != nil { continue }
                         if !pending { reviews[key] = nil }
                         if review.uncertain || (!pending && review.presented) {
                             Task { await review.load() }
@@ -498,7 +524,7 @@ final class InboxModel: ObservableObject {
     }
 }
 
-// Keep a brief and its drafts in memory across openings. The list archive contains only notices.
+// Persist only a brief the user opened. Editable drafts stay in memory.
 @MainActor
 final class HandinReview: ObservableObject, Identifiable {
     let connection: Connection
@@ -516,19 +542,53 @@ final class HandinReview: ObservableObject, Identifiable {
     @Published var wording = ""
     @Published var reason = ""
     private let read: () async throws -> HandinDetail
-    private let write: (HandinAction, String) async throws -> HandinResult
+    private let write: (HandinDetail, HandinAction, String) async throws -> HandinResult?
+    private let cache: ReadStore
+    private var invalidated = false
 
-    init(connection: Connection, id: String,
+    static func key(_ connection: Connection, _ id: String) -> Connection {
+        Connection(host: connection.host, instance: connection.instance + "/" + id)
+    }
+
+    init(connection: Connection, id: String, cache: ReadStore,
          read: @escaping () async throws -> HandinDetail,
-         write: @escaping (HandinAction, String) async throws -> HandinResult) {
+         write: @escaping (HandinDetail, HandinAction, String) async throws -> HandinResult?) {
         self.connection = connection
         self.id = id
+        self.cache = cache
         self.read = read
         self.write = write
+        let saved: SavedRead<HandinDetail>? = cache.load(.handin, for: Self.key(connection, id),
+                                                         valid: { $0.id == id && $0.state == .pending })
+        detail = saved?.value
+        wording = saved?.value.summary ?? ""
     }
 
     var canSubmit: Bool {
-        detail != nil && outcome == nil && !loading && !sending && !uncertain && !readFailed
+        detail?.state == .pending && outcome == nil && !sending && !uncertain && !invalidated
+            && ReadTransport.shared.unfinished(connection.instance, .handin(id)) == nil
+    }
+
+    func invalidate() {
+        invalidated = true
+        changeError = "This project’s history was replaced. Reopen the current hand-in to review it."
+    }
+
+    func received(_ reply: ChangeReply) {
+        switch reply {
+        case .success(_, let result?):
+            outcome = result
+            cache.remove(.handin, for: Self.key(connection, id))
+        case .refused(let message, let current):
+            if let current, current.state != .pending {
+                outcome = current
+                cache.remove(.handin, for: Self.key(connection, id))
+            } else {
+                changeError = message
+                Task { await load() }
+            }
+        default: break
+        }
     }
 
     func load() async {
@@ -542,9 +602,19 @@ final class HandinReview: ObservableObject, Identifiable {
         defer { loading = false }
         do {
             let brief = try await read()
+            guard !invalidated, outcome == nil, !Task.isCancelled else { return }
+            if let previous = detail?.history_id, let next = brief.history_id, previous != next {
+                invalidate()
+                return
+            }
             if detail == nil { wording = brief.summary }
             detail = brief
-            if brief.state != .pending { outcome = HandinResult(state: brief.state, applied: false) }
+            if brief.state != .pending {
+                outcome = HandinResult(state: brief.state, applied: false)
+                cache.remove(.handin, for: Self.key(connection, id))
+            } else {
+                cache.save(SavedRead(brief), as: .handin, for: Self.key(connection, id))
+            }
             if uncertain { stillPending = brief.state == .pending }
             uncertain = false
             readFailed = false
@@ -558,29 +628,20 @@ final class HandinReview: ObservableObject, Identifiable {
     }
 
     func submit(_ action: HandinAction, in inbox: InboxModel) async {
-        guard canSubmit, inbox.canReview(connection, id: id),
+        guard canSubmit, let detail,
               ReadTransport.shared.blocked(connection.instance, .handin(id)) == nil else { return }
         sending = true
         stillPending = false
         changeError = nil
         let service = ReadTransport.shared.enabled
         do {
-            let value = action == .accept ? (wording == detail?.summary ? "" : wording) : reason
-            outcome = try await write(action, value)
+            let value = action == .accept ? (wording == detail.summary ? "" : wording) : reason
+            if let result = try await write(detail, action, value) { outcome = result }
         } catch {
-            if service {
-                // Unfinished service requests have a live receipt status in
-                // the sheet. Don't freeze an unknown result after recovery.
-                if ReadTransport.shared.unfinished(connection.instance, .handin(id)) == nil {
-                    changeError = error.localizedDescription
-                }
-                readFailed = true
-            } else {
-                uncertain = true
-            }
+            if service { changeError = error.localizedDescription }
+            else { uncertain = true }
         }
         sending = false
-        await inbox.refreshAfterReview(connection)
-        if service && readFailed { await load() }
+        if !service { await inbox.refreshAfterReview(connection) }
     }
 }

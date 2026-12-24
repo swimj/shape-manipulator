@@ -400,8 +400,8 @@ let review = reviewModel.review(for: pendingRow, read: { connection, id in
         "attachments": [["name": "a", "type": "text/plain", "size": 1], ["name": "b", "type": "image/png", "size": 2]]
     ]
     return try JSONDecoder().decode(HandinDetail.self, from: JSONSerialization.data(withJSONObject: data))
-}, write: { connection, id, action, value in
-    precondition(connection == a && id == "hin_a" && action == .accept && value == privateNote)
+}, write: { connection, brief, action, value in
+    precondition(connection == a && brief.id == "hin_a" && action == .accept && value == privateNote)
     reviewWrites += 1
     await Task.yield()
     reviewed = true

@@ -55,7 +55,7 @@ struct LiveSnapshotCache {
 
     subscript(connection: Connection) -> SavedRead<Snapshot>? { entries[connection] }
 
-    // Loading a file never counts as a refresh attempt or authorizes a decision.
+    // Freshness drives refresh scheduling only. Decisions use the displayed copy.
     mutating func restore(_ connection: Connection) {
         guard entries[connection] == nil, !connection.instance.isEmpty else { return }
         entries[connection] = store.load(.snapshot, for: connection, valid: { $0.complete })
@@ -73,7 +73,7 @@ struct LiveSnapshotCache {
         live != connection && discovered?.contains(connection.instance) == true
     }
 
-    func canDecide(_ connection: Connection, through sequence: Int) -> Bool {
+    func isLive(_ connection: Connection, through sequence: Int) -> Bool {
         live == connection && entries[connection]?.value.through_seq == sequence
     }
 

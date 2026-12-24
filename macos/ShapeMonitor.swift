@@ -427,18 +427,6 @@ private struct Overview: View {
                    failed: discoveryError != nil || transport.problem != nil)
     }
 
-    private var snapshotRead: ActionRead {
-        if !ready || discovered == nil { return discoveryRead }
-        return ActionRead(current: snapshotLive,
-                          running: refreshes.loading || pendingRefresh || (service && monitor.connecting),
-                          failed: hasReadError || unreachable)
-    }
-
-    private var snapshotLive: Bool {
-        guard ready, !pendingRefresh, let snapshot, discovered?.contains(instance) == true, !hasReadError, !unreachable else { return false }
-        return snapshots.canDecide(connection, through: snapshot.through_seq)
-    }
-
     private var view: Destination { workspace[connection].destination }
     private var readError: ReadFailure? {
         let failures = [error, discoveryError, heartbeatError].compactMap { $0 }
@@ -452,6 +440,23 @@ private struct Overview: View {
                     Text(problem.localizedDescription).fixedSize(horizontal: false, vertical: true)
                     Button("Preferences…") { settings = true }
                 }.padding(8)
+            }
+            // Keep the controls reachable when a pending item leaves the list,
+            // the window reopens in another view or the active project changes.
+            let elsewhere = transport.pending.filter { change in
+                guard change.delivery != nil else { return false }
+                if case .packet(let id) = change.target, change.project == instance, view == .work,
+                   workspace[connection].packetID == id, let snapshot, workspace[connection].selectedPacket(in: snapshot) != nil {
+                    return false
+                }
+                return true
+            }
+            if !elsewhere.isEmpty {
+                ScrollView {
+                    ForEach(elsewhere) { change in
+                        DeliveryControls(change: change, showTitle: true)
+                    }
+                }.frame(height: min(100, CGFloat(elsewhere.count * 36)))
             }
             if let notice = transport.notices.last {
                 HStack {
@@ -537,9 +542,8 @@ private struct Overview: View {
             #endif
         }
         .sheet(item: $confirmation) { decision in
-            DecisionConfirmation(decision: decision, read: snapshotRead, retry: { refresh() }, canSubmit: {
-                decision.connection == connection && snapshotLive
-                    && snapshots.canDecide(connection, through: decision.through)
+            DecisionConfirmation(decision: decision, canSubmit: {
+                decision.connection == connection && decision.reset == transport.histories[connection]
             }) {
                 if decision.connection == connection {
                     snapshots.invalidate()
@@ -586,6 +590,15 @@ private struct Overview: View {
             projectKeyMonitor = nil
         }
         .onReceive(monitor.batches) { apply($0) }
+        .onReceive(transport.resolved) { change, _ in
+            guard case .packet = change.target else { return }
+            if change.project == instance {
+                snapshots.invalidate()
+                refresh(discoverProjects: false, afterDecision: true)
+            } else {
+                serviceBackground.enqueue(Connection(host: host, instance: change.project))
+            }
+        }
         .onReceive(transport.$notices) { notices in
             // A late receipt may finish after a tab or project switch. Keep
             // any edits Justin has made since the original confirmation.
@@ -694,7 +707,7 @@ private struct Overview: View {
             guard !Task.isCancelled, selected == connection else { return }
             heartbeatError = nil
             snapshots.heartbeat(seq, for: selected)
-            if !refreshes.loading, !snapshotLive { refresh() }
+            if !refreshes.loading, hasReadError || unreachable || !snapshots.isLive(selected, through: seq) { refresh() }
         } catch {
             guard !Task.isCancelled, selected == connection else { return }
             if heartbeatError == nil { connectionChange += 1 }
@@ -816,9 +829,10 @@ private struct Overview: View {
         } else if let snapshot {
             switch view {
             case .work:
-                WorkView(snapshot: snapshot, read: snapshotRead, retry: { refresh() }, state: $workspace[connection]) { [connection] packet, action in
+                WorkView(snapshot: snapshot, state: $workspace[connection]) { [connection] packet, action in
                     confirmation = PacketDecision(connection: connection, packet: packet, action: action,
-                                                  through: snapshot.through_seq)
+                                                  through: snapshot.through_seq, history: snapshot.history_id,
+                                                  reset: transport.histories[connection])
                 } discuss: { [connection] packet in
                     chiefs.chat(for: connection).discuss(packet)
                 }
@@ -978,8 +992,9 @@ private struct Overview: View {
     }
 
     @MainActor
-    private func refresh(discoverProjects: Bool = true, views: Bool = true) {
-        if service && !ready {
+    private func refresh(discoverProjects: Bool = true, views: Bool = true, afterDecision: Bool = false) {
+        // A write result calls for a new look even while the stream reconnects.
+        if service && !ready && !afterDecision {
             if discoverProjects && transport.active { monitor.reconnect() }
             return
         }
@@ -1072,18 +1087,82 @@ struct ActionReadStatus: View {
     }
 }
 
+private struct DeliveryLabel: View {
+    let project: String
+    let target: ChangeTarget
+    @ObservedObject private var transport = ReadTransport.shared
+
+    var body: some View {
+        if let change = transport.waiting(project, target), change.delivery != nil {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Text(transport.expired(change) ? "Needs confirmation" : "Sending…").font(.caption)
+            }
+        }
+    }
+}
+
+private struct DeliveryControls: View {
+    let change: PendingChange
+    var showTitle = false
+    @ObservedObject private var transport = ReadTransport.shared
+
+    var body: some View {
+        if let delivery = change.delivery {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                HStack {
+                    if showTitle {
+                        Text(verbatim: "\(change.project) · \(delivery.title)").lineLimit(1)
+                            .help(change.label + "\n" + delivery.title)
+                    }
+                    if let notice = transport.notices.first(where: { $0.id == change.id && $0.needsReview }) {
+                        Text("Outcome unknown. Check the mini.").help(notice.text)
+                        Button("I’ve checked") { transport.dismiss(notice) }
+                    } else if transport.expired(change) {
+                        if delivery.phase == .waiting {
+                            if !showTitle { Text(verbatim: delivery.title).lineLimit(1) }
+                            Text("Five minutes passed. Send it?").font(.callout)
+                            Button("Send now") { transport.confirmAgain(change.id) }
+                                .disabled(!transport.enabled || transport.deliveryProblem != nil)
+                            Button("Discard", role: .destructive) { transport.cancel(change.id) }
+                        } else {
+                            if transport.sending.contains(change.id) {
+                                Text("Waiting for the mini to confirm…")
+                            } else {
+                                Text("Five minutes passed. The mini may have received this.")
+                                Button("Check receipt") { transport.checkReceipt(change.id) }
+                                    .disabled(!transport.enabled || transport.writeProblem != nil)
+                            }
+                        }
+                    } else {
+                        Text("Sending…").font(.callout)
+                        if delivery.phase == .waiting {
+                            Button("Cancel") { transport.cancel(change.id) }
+                        }
+                    }
+                    Spacer()
+                }
+            }
+            if !transport.enabled {
+                Text("Switch back to the client service in Preferences to resume delivery.").font(.caption)
+            } else if let problem = transport.deliveryProblem {
+                Text(verbatim: problem).font(.caption).textSelection(.enabled)
+            }
+        }
+    }
+}
+
 private struct PacketDecision: Identifiable {
     let id = UUID()
     let connection: Connection
     let packet: Packet
     let action: PacketAction
     let through: Int
+    let history: String?
+    let reset: Int?
 }
 
 private struct DecisionConfirmation: View {
     let decision: PacketDecision
-    let read: ActionRead
-    let retry: () -> Void
     let canSubmit: () -> Bool
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1111,15 +1190,11 @@ private struct DecisionConfirmation: View {
             }
             HStack {
                 if submitting {
-                    ProgressView().controlSize(.small)
+                    ProgressView(transport.enabled ? "Saving…" : "Sending…").controlSize(.small)
                     Button("Refresh", action: refresh).keyboardShortcut("r")
                 }
                 if !submitting, error == nil, blocked == nil, !canSubmit() {
-                    if read == .ready {
-                        Text("Refresh and review the packet before confirming.").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ActionReadStatus(read: read, retry: retry)
-                    }
+                    Text("The project changed. Reopen the packet to review it.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button(error == nil ? "Cancel" : "Close") { dismiss() }
@@ -1144,7 +1219,9 @@ private struct DecisionConfirmation: View {
         submitting = true
         Task { @MainActor [decision, note] in
             do {
-                try await decision.connection.decide(decision.action, packetID: decision.packet.id, note: note, through: decision.through)
+                try await decision.connection.decide(decision.action, packetID: decision.packet.id, note: note,
+                                                     through: decision.through, history: decision.history,
+                                                     title: decision.packet.title)
                 dismiss()
             } catch {
                 self.error = error is TransportFailure
@@ -1152,7 +1229,7 @@ private struct DecisionConfirmation: View {
                     : error.localizedDescription
             }
             submitting = false
-            refresh()
+            if !transport.enabled { refresh() }
         }
     }
 }
@@ -1507,8 +1584,6 @@ private struct RunActivityRow: View {
 private struct PacketDetail: View {
     let packet: Packet
     let snapshot: Snapshot
-    let read: ActionRead
-    let retry: () -> Void
     let confirm: (Packet, PacketAction) -> Void
     @ViewState private var activityExpanded = false
     @ObservedObject private var transport = ReadTransport.shared
@@ -1645,17 +1720,16 @@ private struct PacketDetail: View {
                 }
                 if let failure = packet.failure { note("Failure", failure) }
                 pullRequest
-                if !packet.actions.isEmpty {
+                if let change = transport.waiting(snapshot.project, .packet(packet.id)), change.delivery != nil {
+                    DeliveryControls(change: change)
+                } else if !packet.actions.isEmpty {
                     HStack(spacing: 8) {
                         ForEach(packet.actions, id: \.self) { action in
                             Button(action.label) { confirm(packet, action) }
                         }
-                        .disabled(read != .ready || blocked != nil)
-                        if blocked == nil || transport.awaitingAccess {
-                            ActionReadStatus(read: read, retry: retry)
-                        }
+                        .disabled(blocked != nil)
                     }
-                    if let blocked, !transport.awaitingAccess {
+                    if let blocked {
                         Text(verbatim: blocked).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
@@ -1773,8 +1847,6 @@ private struct WorkSection<Content: View>: View {
 
 struct WorkView: View {
     let snapshot: Snapshot
-    let read: ActionRead
-    let retry: () -> Void
     @Binding var state: ProjectViewState
     let confirm: (Packet, PacketAction) -> Void
     let discuss: (Packet) -> Void
@@ -1806,6 +1878,7 @@ struct WorkView: View {
                     Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                DeliveryLabel(project: snapshot.project, target: .packet(packet.id))
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }
             .padding(.vertical, 6).contentShape(Rectangle())
@@ -1857,7 +1930,7 @@ struct WorkView: View {
                     .padding(.horizontal, 20).padding(.vertical, 10)
                     Divider()
                     if let packet {
-                        PacketDetail(packet: packet, snapshot: snapshot, read: read, retry: retry, confirm: confirm).id(id)
+                        PacketDetail(packet: packet, snapshot: snapshot, confirm: confirm).id(id)
                     } else {
                         Text("This packet is no longer available.").foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2320,6 +2393,11 @@ private struct InboxView: View {
             HStack {
                 Text(verbatim: item.connection.instance).foregroundStyle(.secondary)
                 Text(verbatim: item.line).fontWeight(item.read || item.rank == .olderQuestion ? .regular : .semibold)
+                if notice.can_review == true, let id = notice.reference {
+                    DeliveryLabel(project: item.connection.instance, target: .handin(id))
+                } else if let id = notice.packet_id {
+                    DeliveryLabel(project: item.connection.instance, target: .packet(id))
+                }
                 Spacer()
                 Text(date?.formatted(.dateTime.month().day().hour().minute()) ?? notice.ts)
                     .font(.caption).foregroundStyle(.secondary)
@@ -2379,8 +2457,7 @@ private struct HandinSheet: View {
     private var reviewRead: ActionRead {
         if discoveryRead != .ready { return discoveryRead }
         let project = review.connection
-        let pending = inbox.canReview(project, id: review.id)
-        return ActionRead(current: online && pending && review.canSubmit,
+        return ActionRead(current: review.detail != nil,
                           running: review.loading || inbox.refreshing(project),
                           failed: review.readFailed || inbox.errors[project] != nil || contact.unreachable.contains(project))
     }
@@ -2403,7 +2480,7 @@ private struct HandinSheet: View {
     }
 
     private var enabled: Bool {
-        blocked == nil && online && review.canSubmit && inbox.canReview(review.connection, id: review.id)
+        blocked == nil && review.canSubmit
     }
 
     var body: some View {
@@ -2422,10 +2499,12 @@ private struct HandinSheet: View {
             if let error = review.changeError {
                 Text(verbatim: error).foregroundStyle(.orange).textSelection(.enabled)
             }
-            if let result = review.outcome {
+            if let change = transport.waiting(review.connection.instance, .handin(review.id)), change.delivery != nil {
+                DeliveryControls(change: change)
+            } else if let result = review.outcome {
                 Label(message(result), systemImage: "checkmark.circle")
             } else {
-                if let blocked, !review.sending, !transport.awaitingAccess {
+                if let blocked, !review.sending {
                     Text(verbatim: blocked).font(.callout).textSelection(.enabled)
                 }
                 if review.uncertain {
@@ -2435,8 +2514,8 @@ private struct HandinSheet: View {
                     Text("No confirmation received. The last read shows this hand-in is still pending.")
                 }
                 if review.sending {
-                    ProgressView("Saving decision…").controlSize(.small)
-                } else if blocked == nil || transport.awaitingAccess || (review.detail == nil && transport.active) {
+                    ProgressView(transport.enabled ? "Saving…" : "Sending…").controlSize(.small)
+                } else if review.detail == nil {
                     ActionReadStatus(read: reviewRead, retry: retryReview)
                 }
                 if review.detail != nil {
@@ -2458,7 +2537,7 @@ private struct HandinSheet: View {
                 .help("Add the hand-in ID to a Chief draft without sending it")
                 Spacer()
                 Button("Close") { close() }.keyboardShortcut(.cancelAction)
-                if review.outcome == nil {
+                if review.outcome == nil && transport.unfinished(review.connection.instance, .handin(review.id)) == nil {
                     if dismissing {
                         Button("Cancel dismissal") { dismissing = false }
                         Button("Dismiss hand-in", role: .destructive) {

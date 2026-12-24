@@ -147,7 +147,8 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
     return None
 
 
-def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False) -> Response:
+def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False,
+             histories: ClientStore | None = None) -> Response:
     # Never resolve prefixes, use the process-wide instance selector or accept a path.
     if name not in config.instances(include_unreadable=True):
         return _error(404, "unknown_project")
@@ -155,13 +156,19 @@ def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False
     try:
         cfg = config.load(home / "config.toml")
         if phone or view.split("/", 1)[0] != "settings":
-            _database(cfg)
+            info = _database(cfg)
         if phone:
             data = client_phone.read(cfg, view)
             return JSONResponse(data, headers=NO_STORE) if data else _error(404, "not_found")
+        bound = histories is not None and (view == "snapshot" or view.startswith("handins/"))
+        history = histories.history(name, info) if bound else None
         data = _read(cfg, home, view, query)
         if data is None:
             return _error(404, "not_found")
+        if bound:
+            if not history or not os.path.samestat(info, _database(cfg)):
+                return _error(503, "project_unavailable")
+            data["history_id"] = history
         return JSONResponse(inspection.client_public(data, cfg), headers=NO_STORE)
     except BadQuery:
         return _error(400, "invalid_parameters")
@@ -435,7 +442,7 @@ def application(bind: Settings) -> Router:
                 projects = await asyncio.to_thread(store.projects)
                 projects.update(session)
                 if not phone:
-                    projects.update(mini_id=store.mini_id, receipt_only=True, mac_chat=True)
+                    projects.update(mini_id=store.mini_id, receipt_only=True, mac_chat=True, mac_delivery=True)
                 return JSONResponse(projects, headers=NO_STORE)
             cursors = request.headers.getlist("last-event-id")
             if len(cursors) > 1:
@@ -447,7 +454,8 @@ def application(bind: Settings) -> Router:
         if match := re.fullmatch(r"/v1/projects/([^/]+)/(.+)", path):
             name, view = match.groups()
             async with (catalogs if view.startswith("settings/") else reads):
-                result = await run_in_threadpool(_project, name, view, dict(query), phone=phone)
+                result = await run_in_threadpool(_project, name, view, dict(query), phone=phone,
+                                                 histories=store if request.headers.get("x-sm-history") == "1" else None)
             if not await asyncio.to_thread(store.authorize, digest, touch=False):
                 return _error(401, "unauthorized")
             return result

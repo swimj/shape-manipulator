@@ -689,11 +689,18 @@ that this Mac can ask Chief to run commands in every project. Revoking chat
 closes the stream and preserves the draft. Keep writes independent.
 
 Use `macos/ClientChanges.swift` for the recovery journal and typed outcomes.
-Require receipt-only support and include the verified mini ID. Commit the
-private body and target to disk before sending. After a lost reply use
-only `X-Sm-Replay: 1`, including on relaunch. Keep unresolved requests
-private and scoped to the pairing. Report missing and unknown outcomes
-separately. Never repeat an uncertain restart.
+Require receipt-only support and include the verified mini ID. For Mac
+decisions and reviews require `mac_delivery` and request `X-Sm-History: 1`
+on snapshots and hand-in reads. Save the last verified write grant for
+offline acceptance. Bind each action to its pairing, project history and
+absolute five-minute deadline. Save before showing Sending… and allow one
+unresolved action per target. Check live access and history before delivery.
+Offer Cancel until durably marking a possible send. After a lost reply or
+interrupted send use only `X-Sm-Replay: 1`. On a confirmed miss atomically
+replace the journal file with a waiting attempt under a fresh ID, keeping
+the deadline. Check the time immediately before each POST. Count sleep and
+time closed. At expiry ask to send or discard. If uncertain, offer only a
+receipt check first. Never queue settings or repeat an uncertain restart.
 
 `macos/ClientUpdates.swift` follows one stream for every project, even
 with the window closed. Replay through a current baseline on wake or
@@ -754,9 +761,10 @@ Combine a blocked stop and its tension. Answer shaper questions in Chief.
 Keep each hand-in separate. Only rows with `can_review` open a review sheet.
 Read the hand-in endpoint or `sm handin <id> show` on demand. Keep text inert, list file metadata only
 and open the source packet in Work with a read-only fallback for finished packets.
-Discuss with Chief prepares a draft. Send `accept` or `dismiss` once via the
-review endpoint or over SSH with a JSON string on stdin. Reconcile lost
-replies with receipts or reads. Preserve loaded text offline.
+Discuss with Chief prepares a draft. Save opened pending briefs privately for
+offline review. Clear them on review or reset. Deliver `accept` or `dismiss`
+via the service journal or once over SSH with a JSON string on stdin.
+Reconcile lost SSH replies with reads.
 Both paths check pending state under the write lock. Report `human:app` reviews in
 chief status and catch-up without asking for a second decision.
 Require successful discovery and complete reads
@@ -786,10 +794,11 @@ on failure or when idle. Preserve specific write blocks. On both transports
 refresh a discovered selection without a live snapshot when idle, respecting
 failure backoff. Include project switches from hand-in discussions.
 Discard unreadable files. Keep the last good read and time on failure or sequence regression.
-Only a successful selected snapshot enables decisions. Check the connection and sequence
-again at confirmation and pass `seen_through` or `--seen-through`. Both Settings
-save buttons require a live read matching the draft revision. Only retry reads
-and receipt lookups.
+Use the displayed copy for packet decisions and hand-in reviews. Preserve
+confirmations across unrelated events and refreshes. Pass the original
+sequence as `seen_through` or `--seen-through`. Refresh after the mini confirms
+a result and explain any conflicts. Never queue or retry SSH actions.
+Both Settings save buttons require a live read matching the draft revision.
 For SSH reads while the window is open, refresh the other discovered projects on the current
 host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
@@ -1096,7 +1105,9 @@ the event. Wake workers only after commit. Record the rebase request before
 Git work. Journal the staged file before replacement and the saved outcome
 before any restart. Recovery must never repeat a save or restart. Reserve
 missed receipt-only requests under the same writer or config lock so a
-delayed original can't execute.
+delayed original can't execute. Check Mac `device_id`, `history_id` and
+`deliver_by` on new time-limited actions. Verify the database and deadline
+under the writer after receipt resolution.
 
 Follow [Chief chat over HTTPS](docs/spec.md#chief-chat-over-https).
 Use the existing GUI host for both transports. Keep SSH protocol 3.

@@ -1058,7 +1058,8 @@ Use a fresh random UUID as `request_id` for each confirmation. After a lost
 reply, look up the receipt from the same device with the identical request
 and `X-Sm-Replay: 1`. Check for `receipt_only: true` in the native project
 list first. If the original never arrived, the lookup reserves the ID against
-late delivery. Review again before confirming a new request. Results are
+late delivery. Only time-limited Mac decisions and reviews can then use
+a new ID automatically within the original five minutes. Results are
 available for 30 days. An expired ID returns `410 request_expired` and can
 never trigger the change again. Check `saved` and `restart` separately.
 If a restart failed or the outcome is uncertain, check the project on the
@@ -1180,15 +1181,29 @@ Short SSH commands across projects share one connection to that host. The app ma
 
 Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
 
-Packet decisions, hand-in reviews and Settings saves wait for a current read. “Syncing…” beside an action means the app is getting fresh data automatically. Reduce Motion hides the spinner. If the read fails or takes more than eight seconds, choose Retry to read again. This won’t send a decision or save anything. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
+You can decide on a packet or review an opened hand-in from the copy on
+screen, even during a refresh. The mini checks whether that packet changed
+or the hand-in was already reviewed. If so, check the latest version.
 
-Before sending a confirmed change through the service, the Mac saves a private
-recovery copy in `PendingChanges` beside the read cache. If the reply goes
-missing, even across a relaunch, the app checks only for a receipt. It never
-queues changes offline or switches to SSH on failure. If the mini never
-received the change, review the latest view and confirm again. If the result
-is unknown, check the mini before acting. The service reports the settings
-save and server restart separately. The app never repeats an uncertain restart.
+With the **client service**, a verified Mac with write access can take
+these actions offline. Update sm on the mini and refresh once to give saved
+copies a project history. **Sending…** means the Mac has saved your choice
+and is waiting for the mini. You can **Cancel** until the request might
+have reached the mini. If a reply goes missing, the app checks the receipt
+before trying again. Closing the app preserves the choice.
+
+After **five minutes**, including sleep and time with the app closed, the
+app pauses. Choose **Send now** for another five minutes or **Discard**.
+If delivery is uncertain, choose **Check receipt** first. Check unknown
+outcomes on the mini. Requests stay with the original sign-in and project
+history. The app never switches connections on its own. With **SSH**, the
+app tries once and reports an uncertain result without resending.
+
+**Project Settings** still needs a current read. If “Syncing…” lasts more
+than eight seconds or a read fails, choose **Retry** to read again. The
+app reports a settings save and server restart separately and never repeats
+an uncertain restart. Private copies live under `~/Library/Application Support/Shape Manipulator`
+in `ReadCache`, `Inbox/Briefs` and `PendingChanges`.
 
 Use the toolbar or View menu for Chief (**⌘1**), Work (**⌘2**) and Inbox (**⌘3**). Each fills the window.
 The **More views** menu (•••) opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity and
@@ -1221,7 +1236,7 @@ Open one hand-in to read the full brief, follow its source packet and see the fi
 list. Edit the intake wording if needed and choose **Accept into intake**, or
 choose **Dismiss…** to close it with an optional reason. **Discuss with Chief**
 adds the hand-in ID to a draft for that project. Ask Chief to inspect the files.
-If the connection drops, the app checks the result without resending your decision.
+A lost reply triggers a receipt check on the client service or a read of the hand-in over SSH.
 
 **Updates** groups research results and the latest PR feedback by project.
 **Clear updates** clears the projects shown. Use the toolbar or context menu
@@ -1325,7 +1340,7 @@ An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-bloc
 
 For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button when the first approval in the queue is ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
 
-The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next catch-up or status check and flags any conflict with your conversation.
+Over SSH the app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next catch-up or status check and flags any conflict with your conversation.
 
 To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency.
 

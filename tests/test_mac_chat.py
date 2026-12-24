@@ -223,7 +223,11 @@ raise SystemExit(cli.main())
             wait_for((tmp_path / "committed").exists)
             app.kill()
             app.wait()
-            record, = [p for p in (tmp_path / "journal").rglob("*") if p.is_file()]
+            journal = tmp_path / "journal"
+            record, = [p for p in (journal / "Chief").rglob("*") if p.is_file()]
+            grant = journal / record.parent.name / ".writer"
+            assert {p for p in journal.rglob("*") if p.is_file()} == {record, grant}
+            assert grant.read_bytes() == b"false" and grant.stat().st_mode & 0o777 == 0o600
             assert record.stat().st_mode & 0o777 == 0o600
             assert record.parent.stat().st_mode & 0o777 == 0o700
             receipt = json.loads(base64.b64decode(json.loads(record.read_text())["receipt"]))
