@@ -1678,11 +1678,19 @@ app first, then upgrade the server.
 Cut a release once Justin gives the go.
 
 1. Bump `version` in `pyproject.toml` in a PR and squash-merge it into `main`.
-2. Tag the squash commit the version-bump PR created on `main`. Run `git fetch origin main`
+2. Before tagging **every** release, including wheel-only releases, check out the
+   version-bump squash commit on a Mac with the Xcode Command Line Tools and uv.
+   Run `uv run --frozen ops/check-mac-recovery.py`
+   and complete the [hardware checks](#mac-recovery-on-hardware). Stop on any
+   failure, skip or missing result. The command downloads the newest stable tag
+   selected by `sm upgrade` from GitHub. It runs the tagged
+   service and Swift client, then the candidate, with temporary projects, a test
+   credential store, loopback HTTP and simulated launchd jobs.
+3. Tag the squash commit the version-bump PR created on `main`. Run `git fetch origin main`
    and get the commit SHA with `gh pr view <PR-number> --json mergeCommit --jq '.mergeCommit.oid'`.
    Create the tag with `git tag -a vX.Y.Z -m vX.Y.Z <SHA>` and push only the tag with
    `git push origin vX.Y.Z`.
-3. Build and publish from the `smrelease` account with its Sparkle signing key and `gh` login.
+4. Build and publish from the `smrelease` account with its Sparkle signing key and `gh` login.
    Run `ssh smrelease@localhost 'cd ~/shape-manipulator && git fetch --tags &&
    git checkout vX.Y.Z && macos/release-on-mini.sh vX.Y.Z'`. The script prints its app decision.
    For a change outside the watched paths that needs a new app, run
@@ -1690,7 +1698,7 @@ Cut a release once Justin gives the go.
    Use the release account for every release. The feed publisher checks the GitHub ZIP byte for
    byte against its cached build, and builds aren't reproducible. Re-running the script is safe.
    If the `gh` token expires, ask Justin to renew it.
-4. Justin upgrades live installs and the laptop app himself.
+5. Justin upgrades live installs and the laptop app himself.
 
 `sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
 dispatcher finishes its active runs and leaves new packets, replies and PR turns for the
@@ -1703,6 +1711,22 @@ must wait. The host retries when idle. Never force-restart the host or wait for 
 and marks older than 24 hours.
 
 One-time setup of the release account and the feed is in [macos/UPDATES.md](macos/UPDATES.md).
+
+### Mac recovery on hardware
+
+Use a test Mac account and a disposable HTTPS service and project on a separate
+test host. Start with the released app paired for write and chat. Keep live
+instances out of these checks. The automated run cannot reproduce the login
+Keychain approval, radio and VPN routing or actual system suspension.
+
+1. Replace the released app with the candidate build and allow Keychain access
+   if prompted. Expect the same project, write access and Chief without a new code.
+2. With Chief open, switch from Wi-Fi to a hotspot. Once the private route returns,
+   send a test message and create a test notice. Expect a reply in the same
+   conversation and the notice in Inbox without Refresh.
+3. Sleep the Mac with a Chief draft, create a notice on the test host and wake
+   the Mac. Expect the draft to remain and the missed notice to appear once
+   without relaunching.
 
 ## Live vs dev: don't step on running instances
 
