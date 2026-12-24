@@ -28,12 +28,13 @@ enum HandinState: String, Codable {
     case pending, accepted, dismissed, reference
 }
 
-struct HandinDetail: Decodable {
-    struct Attachment: Decodable {
+struct HandinDetail: Codable {
+    struct Attachment: Codable {
         let name, type: String
         let size: Int
     }
     let id, summary, source, body: String
+    let history_id: String?
     let state: HandinState
     let source_packet: Packet?
     let refs, labels: [String]
@@ -432,6 +433,7 @@ struct RouteSettings: Codable {
 }
 
 struct Snapshot: Codable {
+    let history_id: String?
     let implementer_routes: [String: RouteSettings]?
     let version, through_seq: Int
     let project: String
@@ -730,7 +732,7 @@ struct SettingEdit: Identifiable {
         return value
     }
 
-    struct Payload: Encodable {
+    struct Payload: Codable {
         var value, effort, until: String?
         var clear: Bool?
     }
@@ -1121,12 +1123,13 @@ struct Connection: Hashable, Codable {
     }
 
     @MainActor
-    func reviewHandin(_ id: String, action: HandinAction, value: String) async throws -> HandinResult {
-        let body = ChangeBody(action: action.rawValue, summary: action == .accept ? value : nil,
+    func reviewHandin(_ id: String, action: HandinAction, value: String, history: String? = nil,
+                      summary: String = "") async throws -> HandinResult? {
+        let body = ChangeBody(history_id: history, action: action.rawValue, summary: action == .accept ? value : nil,
                               reason: action == .dismiss ? value : nil)
-        if let reply = try await ReadTransport.shared.change(self, target: .handin(id), body: body) {
-            guard case .success(_, let review?) = reply else { throw ConnectionError.message("Missing review outcome.") }
-            return review
+        let title = (action == .accept ? "Accept" : "Dismiss") + " · " + summary
+        if try await ReadTransport.shared.change(self, target: .handin(id), body: body, title: title) {
+            return nil // The service result arrives independently of the sheet.
         }
         return try await command("handin", arguments: [id, action.rawValue], sshConfig: nil,
                           write: true, input: JSONEncoder().encode(value)) {
@@ -1137,9 +1140,12 @@ struct Connection: Hashable, Codable {
     }
 
     @MainActor
-    func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) async throws {
-        let body = ChangeBody(action: action.rawValue, note: action.takesNote && !note.isEmpty ? note : nil, seen_through: seq)
-        if try await ReadTransport.shared.change(self, target: .packet(packetID), body: body) != nil { return }
+    func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, history: String? = nil,
+                title: String = "", sshConfig: URL? = nil) async throws {
+        let body = ChangeBody(history_id: history, action: action.rawValue,
+                              note: action.takesNote && !note.isEmpty ? note : nil, seen_through: seq)
+        if try await ReadTransport.shared.change(self, target: .packet(packetID), body: body,
+                                                 title: action.label + " · " + title) { return }
         var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
         // Rebasing can wait for harvest, fetch and push before returning the result.
@@ -1168,7 +1174,7 @@ struct Connection: Hashable, Codable {
     @MainActor
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
         let body = ChangeBody(revision: draft.base.revision, edits: draft.changes, restart: restart && !draft.restartKeys.isEmpty)
-        if try await ReadTransport.shared.change(self, target: .settings, body: body) != nil { return }
+        if try await ReadTransport.shared.change(self, target: .settings, body: body) { return }
         try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
                           timeout: restart ? nil : 30, write: true) { _ in () }
     }

@@ -22,10 +22,12 @@ enum ChangeTarget: Codable, Equatable {
     }
 }
 
-struct ChangeBody: Encodable {
-    let request_id = UUID()
-    let confirmed = true
+struct ChangeBody: Codable {
+    var request_id = UUID()
+    var confirmed = true
     var mini_id: String?
+    var device_id, history_id: String?
+    var deliver_by: Int64?
     var action, note: String?
     var seen_through: Int?
     var summary, reason: String?
@@ -34,14 +36,39 @@ struct ChangeBody: Encodable {
     var restart: Bool?
 }
 
-struct PendingChange: Codable, Identifiable {
+struct PendingChange: Codable, Identifiable, Equatable {
+    // The filename identifies the confirmation, not a network attempt.
+    // Older files and Settings have no delivery window and are lookup-only.
+    struct Delivery: Codable, Equatable {
+        static let limit: TimeInterval = 5 * 60
+
+        enum Phase: String, Codable { case waiting, checking }
+        let title: String
+        var deadline: Date
+        var phase = Phase.waiting
+    }
+
     let id: UUID
     let project: String
     let target: ChangeTarget
-    let body: Data
+    var body: Data
     let waitsForWork: Bool
+    var delivery: Delivery?
     var path: [String] { ["projects", project] + target.path }
     var label: String { "\(project) · \(target.label)" }
+
+    // A missed receipt consumes the old ID. Replace the whole record in one
+    // rename so a crash leaves either that lookup or the new unsent request.
+    func nextAttempt(deadline: Date) throws -> Self {
+        var next = self
+        var request = try JSONDecoder().decode(ChangeBody.self, from: body)
+        request.request_id = UUID()
+        request.deliver_by = Int64(deadline.timeIntervalSince1970 * 1000)
+        next.body = try JSONEncoder().encode(request)
+        next.delivery?.deadline = deadline
+        next.delivery?.phase = .waiting
+        return next
+    }
 }
 
 // Separate from disposable read caches. A new device or a different endpoint
@@ -55,6 +82,18 @@ struct ChangeJournal {
         let key = [host, account.address, account.miniID ?? "", account.deviceID ?? ""].joined(separator: "\n")
         let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         directory = root.appending(path: name, directoryHint: .isDirectory)
+    }
+
+    // Only permits local queuing on a cold start. The service must still
+    // confirm the live grant before a request can be sent.
+    private var grantFile: URL { directory.appending(path: ".writer") }
+
+    func lastGrant() -> Bool? {
+        try? JSONDecoder().decode(Bool.self, from: Data(contentsOf: grantFile))
+    }
+
+    func rememberGrant(_ granted: Bool) throws {
+        try writePrivate(JSONEncoder().encode(granted), to: grantFile, durable: true)
     }
 
     func save(_ change: PendingChange) throws {
@@ -89,9 +128,9 @@ struct ChangeNotice: Identifiable {
 // Never display server diagnostics, unrecognized fields or the request body.
 enum ChangeReply {
     case success(String, HandinResult? = nil)
-    case refused(String)
+    case refused(String, HandinResult? = nil)
     case unknown(String)
-    case forbidden, revoked, redirect, lost
+    case forbidden, revoked, redirect, lost, missed, expired
 
     static func decode(_ data: Data, status: Int, target: ChangeTarget) -> Self {
         struct Result: Decodable {
@@ -102,12 +141,15 @@ enum ChangeReply {
         let unknown = "The outcome is unknown. Check the current version on the mini before making another change."
         if status != 200 {
             switch (status, result.error) {
-            case (409, "request_not_received"):
-                return .refused("The mini didn’t receive this change. Review the current version and confirm again.")
+            case (409, "request_not_received"): return .missed
+            case (409, "delivery_expired"): return .expired
+            case (409, "history_changed"):
+                return .refused("This project’s history was replaced. Review the new version and confirm again.")
             case (409, "stale_packet"):
                 return .refused("The packet changed. Review the latest version before deciding again.")
             case (409, "handin_reviewed"):
-                return .refused("This hand-in was already reviewed. Check the current outcome.")
+                let outcome = try? JSONDecoder().decode(HandinResult.self, from: data)
+                return .refused("This hand-in was already reviewed. Check the current outcome.", outcome)
             case (409, "stale_revision"):
                 return .refused("Settings changed. Discard the draft and review the latest values before saving.")
             case (409, "save_interrupted"):
