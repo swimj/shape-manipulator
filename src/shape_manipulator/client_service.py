@@ -328,6 +328,12 @@ def application(bind: Settings) -> Router:
         mac = not phone and "x-sm-mini" in request.headers
         if mac and request.headers.getlist("x-sm-mini") != [store.mini_id]:
             return _error(409, "different_mini")
+        deadline = None
+        if values := request.headers.getlist("x-sm-deliver-by"):
+            if (not mac or action != "message" or replay or len(values) != 1
+                    or not re.fullmatch("[1-9][0-9]{0,18}", values[0])):
+                return _error(400, "invalid_request")
+            deadline = int(values[0])
         bridge = client_chat.Chat(store, digest, project, mac=mac)
         await bridge.authorize()
         if not action:
@@ -344,14 +350,14 @@ def application(bind: Settings) -> Router:
             async with slot:
                 data, payload = await client_chat.upload(request)
                 async with sends.setdefault(project, asyncio.Lock()):
-                    body = await bridge.command(action, data, payload, replay_only=replay)
+                    body = await bridge.command(action, data, payload, replay_only=replay, deliver_by=deadline)
         else:
             data = await _json(request, 1024 * 1024 if action == "message" else 1024)
             if action in ("history", "renew"):
                 body = await bridge.command(action, data, None)
             else:
                 async with sends.setdefault(project, asyncio.Lock()):
-                    body = await bridge.command(action, data, None, replay_only=replay)
+                    body = await bridge.command(action, data, None, replay_only=replay, deliver_by=deadline)
         await bridge.check()
         return JSONResponse(body, headers=NO_STORE)
 

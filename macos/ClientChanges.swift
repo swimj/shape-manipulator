@@ -86,14 +86,14 @@ struct ChangeJournal {
 
     // Only permits local queuing on a cold start. The service must still
     // confirm the live grant before a request can be sent.
-    private var grantFile: URL { directory.appending(path: ".writer") }
+    enum Grant: String { case writer = ".writer", chat = ".chat" }
 
-    func lastGrant() -> Bool? {
-        try? JSONDecoder().decode(Bool.self, from: Data(contentsOf: grantFile))
+    func lastGrant(_ grant: Grant = .writer) -> Bool? {
+        try? JSONDecoder().decode(Bool.self, from: Data(contentsOf: directory.appending(path: grant.rawValue)))
     }
 
-    func rememberGrant(_ granted: Bool) throws {
-        try writePrivate(JSONEncoder().encode(granted), to: grantFile, durable: true)
+    func rememberGrant(_ granted: Bool, for grant: Grant = .writer) throws {
+        try writePrivate(JSONEncoder().encode(granted), to: directory.appending(path: grant.rawValue), durable: true)
     }
 
     func save(_ change: PendingChange) throws {

@@ -548,6 +548,19 @@ def test_mac_receipts_block_late_requests_without_text_or_file_bytes(mini, tmp_p
                     assert client.post(url, headers=replay, json=mismatch).json() == {"error": "request_conflict"}
                 else:
                     assert client.post(url, headers=mac, json=request).json() == missing
+                if action == "message":
+                    # Even an upload which arrives after the deadline gets
+                    # a durable refusal. Replaying cannot extend its window.
+                    request["request_id"] = receipt["request_id"] = str(uuid4())
+                    late = {**mac, "X-Sm-Deliver-By": "1"}
+                    if "files" in fields:
+                        late["Content-Type"] = "application/octet-stream"
+                        response = client.post(url, headers=late, content=wire.encode(request) + content)
+                    else:
+                        response = client.post(url, headers=late, json=request)
+                        assert client.post(url, headers=mac, json=request).json() == {"error": "delivery_expired"}
+                    assert response.status_code == 409 and response.json() == {"error": "delivery_expired"}
+                    assert client.post(url, headers=replay, json=receipt).json() == response.json()
             assert not list(chief_reads.session_uploads(sid).iterdir())
             assert not binary.with_name("answer").exists()
             url = CHAT + "/stop"

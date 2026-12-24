@@ -26,8 +26,8 @@ final class ClientChat {
         var text_sha256, sha256: String?
     }
 
-    // Unlike a command this record cannot be submitted for execution. There
-    // is no lease, message text, file content or credential in the journal.
+    // The lookup itself contains no lease, message text, file bytes or
+    // credential. It cannot be submitted for execution.
     struct Pending: Codable {
         enum Action: String, Codable { case message, permission, interrupt, stop }
         let action: Action
@@ -45,8 +45,7 @@ final class ClientChat {
         self.service = service
         self.project = connection.instance
         self.mini = mini
-        let key = SHA256.hash(data: Data(project.utf8)).map { String(format: "%02x", $0) }.joined()
-        self.journal = directory.appending(path: key)
+        self.journal = ChiefOutbox.receipt(directory, project: project)
     }
 
     private func request(_ action: String, _ body: some Encodable) throws -> URLRequest {
@@ -117,39 +116,54 @@ final class ClientChat {
         }
     }
 
-    func prepare(_ action: Pending.Action, text: String? = nil, attachments: [ChiefAttachment] = [],
-                 id: String? = nil, allow: Bool? = nil) throws -> (Pending, URLRequest) {
-        guard var command = control else { throw ChatFailure.lease }
+    private nonisolated static func encode(_ command: Command) throws -> Data {
+        let data = try JSONEncoder().encode(command)
+        guard data.count < 1024 * 1024 - 4096 else { throw ChatFailure.large }
+        return data
+    }
+
+    // Stream, lease and request IDs have fixed width. Reject an oversized
+    // submission before clearing the composer, even with no current lease.
+    nonisolated static func checkSize(_ message: ChiefMessage) throws {
+        let id = UUID().uuidString
+        _ = try encode(Command(stream: id, lease: id, request_id: UUID(), text: message.text,
+                               files: message.files.isEmpty ? nil : message.files))
+    }
+
+    func prepare(_ action: Pending.Action, id: String? = nil, allow: Bool? = nil) throws -> (Pending, URLRequest) {
+        guard var command = control, action != .message else { throw ChatFailure.lease }
         command.request_id = UUID()
         command.id = id
         command.allow = allow
-        command.text = text
-        let upload = !attachments.isEmpty
-        if upload { command.files = attachments.map(\.header) }
-        var data = try JSONEncoder().encode(command)
-        guard data.count < 1024 * 1024 - 4096 else { throw ChatFailure.large }
-
+        let original = try request(action.rawValue, command)
         command.lease = nil
-        if let text {
-            command.text = nil
-            command.text_sha256 = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-        }
-        if upload {
-            var digest = SHA256()
-            data.append(10)
-            for file in attachments {
-                digest.update(data: file.data)
-                data.append(file.data)
-            }
-            command.sha256 = digest.finalize().map { String(format: "%02x", $0) }.joined()
-        }
-        let request = try service.chatRequest(project, mini: mini, action: action.rawValue, body: data, upload: upload)
         let pending = Pending(action: action, receipt: try JSONEncoder().encode(command))
         try writePrivate(JSONEncoder().encode(pending), to: journal, durable: true)
-        return (pending, request)
+        return (pending, original)
     }
 
-    func deliver(_ pending: Pending, original: URLRequest?) async throws {
+    // The caller commits the compact lookup with the queued message before
+    // using this request. Never persist the lease or reuse it on reattachment.
+    func prepare(_ message: ChiefMessage, bytes: Data?) throws -> (Pending, URLRequest) {
+        guard var command = control else { throw ChatFailure.lease }
+        command.request_id = UUID()
+        command.text = message.text
+        if bytes != nil { command.files = message.files }
+        var data = try Self.encode(command)
+        command.lease = nil
+        command.text = nil
+        command.text_sha256 = SHA256.hash(data: Data(message.text.utf8)).map { String(format: "%02x", $0) }.joined()
+        if let bytes {
+            data.append(10)
+            data.append(bytes)
+            command.sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        }
+        var original = try service.chatRequest(project, mini: mini, action: "message", body: data, upload: bytes != nil)
+        original.setValue(String(Int64(message.deadline.timeIntervalSince1970 * 1000)), forHTTPHeaderField: "X-Sm-Deliver-By")
+        return (Pending(action: .message, receipt: try JSONEncoder().encode(command)), original)
+    }
+
+    func deliver(_ pending: Pending, original: URLRequest?, canReplay: () -> Bool = { true }) async throws {
         struct Reply: Decodable { let delivered: Bool }
 
         func check(_ request: URLRequest) async throws {
@@ -159,14 +173,15 @@ final class ClientChat {
         }
         if let original {
             do { return try await check(original) }
-            catch let failure as ChatFailure where failure != .unknown { throw failure }
+            catch let failure as ChatFailure where failure != .unknown && failure != .uploading { throw failure }
             catch let failure as ClientError where failure != .incompatible { throw failure }
             catch { try Task.checkCancellation() }
         }
+        guard canReplay() else { throw CancellationError() }
         let lookup = try service.chatRequest(project, mini: mini, action: pending.action.rawValue,
                                              body: pending.receipt, replay: true)
         do { try await check(lookup) }
-        catch ChatFailure.invalid, ChatFailure.large, ClientError.incompatible {
+        catch ChatFailure.invalid, ChatFailure.large, ChatFailure.uploading, ChatFailure.upload, ClientError.incompatible {
             // A refusal to parse a lookup tells us nothing about the original.
             throw ChatFailure.unknown
         }

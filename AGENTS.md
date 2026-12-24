@@ -855,7 +855,7 @@ turn deadline. `macos/ChiefChat.swift` keeps one chat per SSH host and instance
 across transport changes. Use `macos/ClientChat.swift` for HTTPS.
 Save the redacted blocks, live tail, session and stream UUIDs, sequence, retained
 prefix length and history cursor together with `ReadStore`. Show the saved screen
-immediately. Keep drafts, files and the visible block in memory. Clear the file on
+immediately. Keep unsubmitted drafts, their files and the visible block in memory. Clear the file on
 a new conversation or a change to the per-connection UUID in user defaults.
 IDs stay hidden. Work and ⌘1 share one Chief view and stream. Detach when
 the pane disappears, the project changes, the window closes or the Mac sleeps.
@@ -887,6 +887,21 @@ Save a compact private receipt before a message, upload, answer, interrupt or
 stop. After a lost reply only use `X-Sm-Replay: 1`. Keep text and file bytes
 out of the receipt. A user echo alone cannot confirm service delivery.
 
+Follow [Chief message delivery](docs/spec.md#delivering-chief-messages).
+Use `macos/ChiefOutbox.swift` for the private queue shared by both Chief
+panes. Accept with the verified pairing’s last chat grant. Save file bytes
+and the ordered journal before clearing the composer. Keep contents out
+of logs and ReadCache. Bind to the conversation, including during startup.
+Wait for live permission, replay, control and an idle turn. Never open a chat
+for the queue. Hold a changed conversation for **Send here** or **Discard**.
+Withdraw Cancel when committing the lookup. Only a reserved miss or confirmed
+temporary refusal permits another attempt with a fresh ID and current lease.
+Count sleep and time closed toward five minutes, excluding time waiting for
+a connected turn. Check before POST and send `X-Sm-Deliver-By` in Unix
+milliseconds for the mini to enforce under the send lock. At expiry require
+renewed consent or discard, checking an uncertain receipt first. Remove local
+copies on delivery or discard. Keep answers, Interrupt and Stop live only.
+
 For SSH use `chief-host --status` and require `--if-detached` for automatic
 reattachment and automatic `--attach --resume <session> --stream <stream>`. Warn if a send lost its echo. For explicit opens try
 `--reattach` first. If absent, use the saved conversation UUID or the last hosted
@@ -911,12 +926,13 @@ The Chief composer sends nonblank text or attachments with Return unless an inpu
 is composing text. Shift-Return and Option-Return insert newlines. Preserve
 pasted line breaks through `chat.submit()`. The field grows up to 15 lines or
 40% of the chat height, then scrolls. Reserve space for approvals by limiting
-the composer to 20% or hiding it in a short pane until Justin answers.
+the composer to 20%. Only SSH hides it in a short pane until Justin answers.
 Sending resets it to one line.
 Use the paperclip, drop files on the field or paste files or images.
 `macos/ChiefAttachments.swift` prepares removable chips and keeps the selected
 bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
-20 MiB total before sending. Keep the draft until the SSH echo or positive service receipt.
+20 MiB total before sending. Over SSH keep upload drafts until the echo.
+Never queue SSH messages.
 
 Use the service's slim snapshot with `selected_packet` or set `SM_SNAPSHOT_SLIM=1` over SSH. Pass the open
 packet ID as `SM_SNAPSHOT_PACKET` so a no-go leaves a read-only
