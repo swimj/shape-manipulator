@@ -244,7 +244,8 @@ class Chat:
                         await writer.drain()
                 return wire.decode(await reader.readline())
 
-    async def command(self, kind: str, data: dict, payload: bytearray | None, *, replay_only: bool = False) -> dict:
+    async def command(self, kind: str, data: dict, payload: bytearray | None, *, replay_only: bool = False,
+                      deliver_by: int | None = None) -> dict:
         # Mac receipts have no lease, message text or file bytes. Even a service
         # that ignores the replay header cannot execute one as a command.
         receipt = self.mac and replay_only and "lease" not in data and payload is None
@@ -278,10 +279,10 @@ class Chat:
         req = WriteRequest.create(self.device, self.project, "chat." + kind, fingerprint)
         prior = await asyncio.to_thread(self.store.request, self.digest, req, admit=True, chat_grant=self.grant)
         outcome = prior["outcome"] if prior else None
-        if not prior and replay_only:
-            # The original may still be in flight. Reserve its ID under the
-            # same send lock so a late arrival cannot initiate work either.
-            outcome = "request_not_received"
+        # Check after upload and lock waits. A deadline only limits a new
+        # admission. A duplicate must still recover the original outcome.
+        if not prior and (replay_only or deliver_by is not None and time.time_ns() // 1_000_000 >= deliver_by):
+            outcome = "request_not_received" if replay_only else "delivery_expired"
             await asyncio.to_thread(self.store.record_chat, req, outcome)
         if not outcome:
             frame["key"] = req.key.hex()
@@ -296,7 +297,7 @@ class Chat:
                     await asyncio.to_thread(self.store.record_chat, req, outcome)
             except Exception:
                 outcome = UNKNOWN
-        if outcome == "request_not_received":
+        if outcome in ("request_not_received", "delivery_expired"):
             raise WriteRefused(409, outcome)
         if outcome != "delivered":
             raise WriteRefused(409, outcome if outcome in REPLIES else UNKNOWN)
