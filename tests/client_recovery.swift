@@ -21,6 +21,47 @@ transport.select(project.host, account: ServiceAccount(address: address, miniID:
 transport.account.save(project.host, defaults: defaults)
 let chat = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalError("Unexpected SSH") }
 let inbox = InboxModel(store: NoticeStore(directory: root.appending(path: "inbox")), defaults: defaults)
+if mode == "sleep" || mode == "network" {
+    let monitor = NotificationDelegate(host: project.host, inbox: inbox, store: cache)
+    let center = NotificationCenter()
+    monitor.observeSleep(center)
+    // Supply the same foreground Chief callbacks as the workspace, without a window.
+    let sleep = center.publisher(for: NSWorkspace.willSleepNotification).sink { _ in chat.sleep() }
+    let wake = center.publisher(for: NSWorkspace.didWakeNotification).sink { _ in chat.wake() }
+    let path = monitor.$networkChange.dropFirst().sink { _ in chat.retryNow() }
+    defer { sleep.cancel(); wake.cancel(); path.cancel() }
+    let log = transport.connectionLog
+    monitor.reconnect()
+    chat.activate()
+    try await until { monitor.connected && chat.ready }
+    signal("connected")
+    if mode == "sleep" {
+        _ = readLine()
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        precondition(!monitor.connected && !chat.ready)
+        precondition(log.text.contains("updates closed sleep") && log.text.contains("chief closed sleep"))
+        signal("asleep")
+        _ = readLine()
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await until { monitor.connected && chat.ready }
+    } else {
+        try await until { log.text.contains("updates failed rateLimited") && log.text.contains("chief failed gateway") }
+        precondition(!monitor.connected && !chat.ready)
+        monitor.pathChanged(.unsatisfied)
+        precondition(monitor.networkChange == 0)
+        // Both retries are now scheduled two seconds out. Only the path
+        // change should interrupt them, without activation or a click.
+        let start = ContinuousClock.now
+        monitor.pathChanged(.satisfied)
+        try await until { monitor.connected && chat.ready }
+        precondition(start.duration(to: .now) < .milliseconds(1500))
+    }
+    precondition(chat.session == sessionID && transport.active)
+    chat.detach()
+    monitor.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    signal(mode == "sleep" ? "awake" : "path recovered")
+    exit(0)
+}
 let updates = ClientUpdates(host: project.host, inbox: inbox, store: cache, transport: transport)
 var connected = false
 var drops = 0

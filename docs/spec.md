@@ -3340,6 +3340,13 @@ can interrupt a retry delay. Coalesce simultaneous hints. Leave a healthy
 stream or an attempt in progress alone. Keep Chief's foreground, ownership
 and deliberate Stop checks on every automatic attempt.
 
+Before tagging each release, run the [release checks](../AGENTS.md#releasing).
+The Mac must recover both streams after silence, a usable path change, sleep
+and wake, a client service restart and a Chief handover, including a handover
+missed during downtime. The candidate must reopen the latest release’s paired
+device, grants and saved cursor, catch up and receive new live notices. A
+skipped scenario blocks release.
+
 **Preferences → Copy Connection Log** copies the last 200 connection events
 for both service streams on this Mac. Keep them across launches in
 `Application Support/Shape Manipulator/Connections/history.json` (0600,

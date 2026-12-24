@@ -1,6 +1,7 @@
 """Drive the Mac's real URLSession reader and stream against a disposable mini."""
 
 import json
+import os
 import select
 import socket
 import subprocess
@@ -107,10 +108,10 @@ uvicorn.run(app, host=bind.host, port=bind.port, access_log=False, log_level="er
 
 
 @contextmanager
-def running(path, script=SERVER):
+def running(path, script=SERVER, *, python=sys.executable):
     bind = client_service.settings()
     with (path / "server.log").open("ab") as log:
-        server = subprocess.Popen([sys.executable, "-c", script], cwd=path, stdout=log, stderr=log)
+        server = subprocess.Popen([python, "-c", script], cwd=path, stdout=log, stderr=log)
         try:
             for _ in range(200):
                 if client_service.healthy(bind):
@@ -121,8 +122,17 @@ def running(path, script=SERVER):
                 pytest.fail("client service did not start")
             yield server
         finally:
-            server.terminate()
-            server.wait(timeout=6)
+            stop_process(server, timeout=6)
+
+
+def stop_process(proc, timeout):
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise
 
 
 def add_notice(cfg, subject):
@@ -131,16 +141,20 @@ def add_notice(cfg, subject):
 
 
 @contextmanager
-def swift_client(tmp_path, test, *, extra=()):
+def swift_client(tmp_path, test, *, extra=(), source=ROOT):
     script = tmp_path / "client.swift"
     files = "Snapshot ClientService ConnectionLog ClientChanges ReadStore Workspace Inbox ClientUpdates Merges Banners SnapshotRefresh".split()
+    # Releases before the connection log kept the same client in fewer files.
+    if source != ROOT and not (source / "macos/ConnectionLog.swift").exists():
+        files.remove("ConnectionLog")
     files.extend(extra)
-    script.write_text("".join((ROOT / "macos" / f"{name}.swift").read_text() for name in files)
+    script.write_text("".join((source / "macos" / f"{name}.swift").read_text() for name in files)
                       + Path(__file__).with_name("client_fixture.swift").read_text()
                       + Path(__file__).with_name(test).read_text())
     with (tmp_path / "swift.log").open("a") as log:
         app = subprocess.Popen(["xcrun", "swift", "-D", "SM_CLIENT_TESTS", "-module-cache-path",
-                                str(ROOT / "dist/swift-module-cache"), script],
+                                os.getenv("SM_TEST_MODULE_CACHE", str(ROOT / "dist/swift-module-cache")), script],
+                               env=dict(os.environ, CFFIXED_USER_HOME=str(tmp_path)),
                                cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
 
         def send(value="ok"):
