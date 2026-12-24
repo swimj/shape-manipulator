@@ -29,6 +29,7 @@ enum ChatFailure: String, Error {
     case forbidden = "chat_forbidden", changed = "stream_changed", occupied
     case cursor = "invalid_cursor", lease = "lease_lost", host = "host_unavailable"
     case missed = "request_not_received", unknown = "delivery_unknown", expired = "request_expired"
+    case deadline = "delivery_expired"
     case conflict = "request_conflict", busy, gone = "permission_gone", starting = "not_ready"
     case files = "invalid_attachments", upload = "invalid_upload", uploading = "upload_busy"
     case invalid = "invalid_request", large = "request_too_large"
@@ -280,11 +281,22 @@ final class ClientService: Sendable {
         if (400...599).contains(http.statusCode), http.statusCode != 401,
            let code = try? JSONDecoder().decode(Failure.self, from: data).error {
             if code == "different_mini" { throw ClientError.differentMini }
-            if let failure = ChatFailure(rawValue: code) { throw failure }
+            if let failure = ChatFailure(rawValue: code) {
+                // Only the service's precise refusal can release a message
+                // for another attempt. A gateway error still needs a lookup.
+                switch failure {
+                case .missed, .lease, .busy, .starting, .deadline:
+                    if http.statusCode == 409 { throw failure }
+                case .uploading:
+                    if http.statusCode == 429 { throw failure }
+                default: throw failure
+                }
+            }
         }
         try check(response, for: .read, body: data)
     }
 
+    @MainActor
     func chatData(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
@@ -499,7 +511,7 @@ final class ReadTransport: ObservableObject {
     private var client: ClientService?
     private var supportsChat = false
     private var supportsDelivery = false
-    private let now: () -> Date
+    let now: () -> Date
     let resolved = PassthroughSubject<(PendingChange, ChangeReply), Never>()
     let chatChanged = PassthroughSubject<Void, Never>()
     private var revision = 0
@@ -520,31 +532,56 @@ final class ReadTransport: ObservableObject {
 
     var enabled: Bool { account.enabled }
     var active: Bool { enabled && problem == nil }
+    private var lastChatGrant: Bool?
+    private func rememberChatGrant(_ granted: Bool) {
+        guard let journal, lastChatGrant != granted else { return }
+        do {
+            try journal.rememberGrant(granted, for: .chat)
+            lastChatGrant = granted
+        } catch {
+            lastChatGrant = nil
+        }
+    }
+
+    // A saved grant allows accepting a message locally, never opening a
+    // stream or posting a command before the live access check.
+    var canQueueChat: Bool {
+        guard active, verificationIssue == nil, let host, account.verified(host) else { return false }
+        if let access { return supportsChat && access.can_chat }
+        return lastChatGrant == true
+    }
+
     var chatProblem: String? {
         guard enabled else { return nil }
         if let reason = problem ?? verificationIssue { return reason.localizedDescription }
-        guard let host, account.verified(host), let access else { return "Waiting for the mini to confirm chat access." }
-        guard supportsChat else { return "Update sm on the mini and restart the client service to use Chief chat." }
-        guard access.can_chat else {
-            return "Chat lets this Mac ask Chief to run commands in every project. To allow chat, run this on the mini.\nsm client grant-chat \(access.device_id)"
+        if access != nil && !supportsChat { return "Update sm on the mini and restart the client service to use Chief chat." }
+        if (access?.can_chat ?? lastChatGrant) == false, let device = account.deviceID {
+            return "Chat lets this Mac ask Chief to run commands in every project. To allow chat, run this on the mini.\nsm client grant-chat \(device)"
         }
+        guard let host, account.verified(host), access != nil else { return "Waiting for the mini to confirm chat access." }
         return nil
     }
 
-    func chatService(on selected: String) -> (ClientService, String, URL)? {
-        guard enabled, host == selected, chatProblem == nil, let client, let mini = account.miniID else { return nil }
+    func chatDirectory(on selected: String) -> URL? {
+        guard enabled, host == selected, account.verified(selected), account.deviceID != nil else { return nil }
         let root = changeDirectory.appending(path: "Chief", directoryHint: .isDirectory)
-        return (client, mini, ChangeJournal(root: root, host: selected, account: account).directory)
+        return ChangeJournal(root: root, host: selected, account: account).directory
+    }
+
+    func chatService(on selected: String) -> (ClientService, String, URL)? {
+        guard chatProblem == nil, let directory = chatDirectory(on: selected),
+              let client, let mini = account.miniID else { return nil }
+        return (client, mini, directory)
     }
 
     func chatDenied(_ service: ClientService) {
         guard client === service else { return }
         access?.can_chat = false
+        rememberChatGrant(false)
         chatChanged.send()
     }
 
-    // Settings and chat always require a live grant. Only local acceptance of
-    // time-limited actions can use a previously verified writer pairing.
+    // Settings and command delivery always require a live grant.
     var awaitingAccess: Bool { active && verificationIssue == nil && access == nil }
 
     var writeProblem: String? {
@@ -646,6 +683,7 @@ final class ReadTransport: ObservableObject {
         retry = nil
         journal = nil
         lastGrant = nil
+        lastChatGrant = nil
         journalError = nil
         pending = []
         notices = []
@@ -746,9 +784,10 @@ final class ReadTransport: ObservableObject {
         else { throw ClientError.incompatible }
         guard current.device_id == account.deviceID else { throw ClientError.revoked }
         access = current
-        chatChanged.send()
-        guard let host, account.verified(host) else { return }
+        guard let host, account.verified(host) else { chatChanged.send(); return }
         if journal == nil { openJournal(host) }
+        rememberChatGrant(supportsChat && current.can_chat)
+        chatChanged.send()
         if supportsDelivery { rememberGrant(current.can_write) }
         if !current.can_write {
             for change in pending where change.delivery == nil && !notices.contains(where: { $0.id == change.id }) {
@@ -766,6 +805,7 @@ final class ReadTransport: ObservableObject {
             pending = try store.load()
             journal = store
             lastGrant = store.lastGrant()
+            lastChatGrant = store.lastGrant(.chat)
             journalError = nil
         } catch {
             journalError = "Can’t read unfinished changes on this Mac. Check Application Support and reconnect."
