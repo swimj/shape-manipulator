@@ -410,7 +410,9 @@ Clients fetch the actual facts from the read API.
   pending refreshes. Resume from that ID on disconnect, wake or restart.
   Replay starts strictly after it. Clients have independent positions.
   Streams read up to 16 batches at a time, close the transaction before
-  sending and send keepalive comments during idle periods. A stalled send
+  sending and send keepalive comments every three seconds. Both this stream
+  and the Chief stream advertise `X-Sm-Ping-Seconds: 3` on the SSE response.
+  Comments carry no cursor and require no client reply. A stalled send
   cannot hold a project lock or accumulate a queue on the server.
 * An unknown or expired ID, including a client overtaken by retention,
   receives `event: reload` with an empty ID and the stream ends. Take a
@@ -3307,12 +3309,38 @@ configuration, mention a possible proxy issue and suggest a `*.ts.net`
 exception. Never fetch or run a configuration script for this hint. Leave
 system proxy routing and certificate verification intact.
 
+**Service recovery.** Follow the ping interval on each SSE response. The
+update and Chief streams can reconnect on different sides of an upgrade.
+With the three-second interval, check for incoming bytes each second and
+reconnect immediately after nine seconds without progress. Partial frames
+and comments count as progress. Apply only complete events. Allow 30 seconds
+of silence with an older mini that omits the header. Keep ordinary read,
+upload and connection timeouts independent.
+
+Retry dropped streams, temporary HTTP errors (including 408, 429 and 5xx)
+and bad discovery responses with delays of one to 15 seconds. Preserve the
+pairing, verified identity and last good views. Refuse redirects, stop on
+revocation or a different mini, and respect explicit version and grant
+refusals. Never infer a command outcome from a gateway response.
+Resume on wake. A usable network path, activation, click or keystroke
+can interrupt a retry delay. Coalesce simultaneous hints. Leave a healthy
+stream or an attempt in progress alone. Keep Chief's foreground, ownership
+and deliberate Stop checks on every automatic attempt.
+
+**Preferences → Copy Connection Log** copies the last 200 connection events
+for both service streams on this Mac. Keep them across launches in
+`Application Support/Shape Manipulator/Connections/history.json` (0600,
+directory 0700). Record time, stream, connect, drop, failed attempt or
+intentional close, a fixed reason and elapsed seconds up or down when
+known. Exclude addresses, identifiers, credentials, request and response
+contents and raw errors from both file and clipboard. Keep the log local.
+
 In service mode use the [read API](#read-api) for every project and one
 [update stream](#one-resumable-update-stream) even with the window closed.
 Take a project list baseline on connect. Resume with the last saved stream ID
 and collect resets through that baseline before starting reads. On `reload`
-take a new baseline. Reconnect on wake, network changes and stream failure,
-backing off up to 15 seconds. Each atomic checkpoint in ReadCache contains
+take a new baseline. Wait for a successful SSE response before announcing
+the connection. Each atomic checkpoint in ReadCache contains
 the opaque cursor, history IDs and the full list of projects to refresh on
 every reconnect. Refresh from each view's own saved state. On a reset,
 invalidate in-flight reads and clear only that project's snapshot, wiki,
@@ -4447,7 +4475,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 
 ### Processes (launchd, in `ops/launchd/`)
 
-- `sm client install` registers a single optional `sm client serve` job for `SM_ROOT` with `RunAtLoad` and `KeepAlive`. Its private launcher uses the installed Python and tool path. `--render-only DIR` previews the job. `sm client restart` kickstarts it and `sm client status` checks loopback health and observer freshness. `sm upgrade --finish` refreshes and restarts it once when installed, independently of instance jobs.
+- `sm client install` registers a single optional `sm client serve` job for `SM_ROOT` with `RunAtLoad` and `KeepAlive`. Its private launcher uses the installed Python and tool path. `--render-only DIR` previews the job. `sm client restart` kickstarts it and `sm client status` checks loopback health and observer freshness. `sm upgrade --finish` refreshes and restarts it once when installed, before polling the instance jobs. This interrupts both client streams. Direct project reads can resume before the instance's MCP server restarts. A later Chief reload interrupts only its own stream.
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. `KeepAlive` and `RunAtLoad`.
 - The optional `service` LaunchAgent uses `KeepAlive.PathState` for `service/current`. Its launcher reads the selected release's saved runbook and execs the app in that directory. Installation and upgrade refresh the launcher independently of `sm serve` and its role locks. After the declaration is removed, the next refresh retires the installed job and keeps the service directory.
 - The per-instance `chief-host --serve` LaunchAgent runs in `gui/<uid>`. A relay or the instance's `sm serve` can kickstart it without killing it. This gives Claude Code the desktop login's Keychain and keeps a running conversation independent of SSH and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
