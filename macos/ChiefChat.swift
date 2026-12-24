@@ -215,6 +215,11 @@ final class ChiefChat: ObservableObject {
 
     @Published private(set) var transcript = ChiefTranscript()
     @Published private(set) var pending: [Event] = []
+    private var pausedApproval: Event?
+    var displayedApproval: Event? {
+        if ready { return pending.first }
+        return usingService && running && !stopping && briefDrop ? pausedApproval : nil
+    }
     @Published private(set) var running = false
     @Published private(set) var ready = false
     @Published private(set) var busy = false
@@ -254,6 +259,8 @@ final class ChiefChat: ObservableObject {
     private let makeProcess: (Connection, [String]) throws -> Process
     let connection: Connection
     @Published private(set) var connectionFailure: ReadFailure?
+    @Published private(set) var briefDrop = false
+    private var dropTimer: Task<Void, Never>?
     private let defaults: UserDefaults
     private let store: ReadStore?
     private var process: Process?
@@ -279,12 +286,22 @@ final class ChiefChat: ObservableObject {
     private var renewal: Task<Void, Never>?
     private var delivery: Task<Void, Never>?
     private var receiptFile: URL?
-    private var sentDraft: (receipt: Data, text: String, files: [UUID])?
+    private var outbox: ChiefOutbox?
+    @Published private(set) var messages: [ChiefMessage] = []
+    @Published private(set) var queueProblem: String?
+    private var destination = ChiefMessage.Target.opening(UUID())
+    private var startingFresh = false
+    private var awaitingEcho = false
+    private(set) var echoedMessage: UUID?
+    private var messageDelivery: Task<Void, Never>?
+    private var messageRetry: Task<Void, Never>?
+    @Published private(set) var checkingMessage = false
     @Published private(set) var outstanding: ClientChat.Pending?
     @Published private(set) var deliveryProblem: String?
     @Published private(set) var reviewReceipt = false
     private var endedWhileStopping: Event?
-    var canControl: Bool { ready && serviceProblem == nil && outstanding == nil }
+    var commandPending: Bool { outstanding != nil || messages.first?.attempt != nil }
+    var canControl: Bool { ready && serviceProblem == nil && !commandPending }
 
     init(_ connection: Connection, defaults: UserDefaults, store: ReadStore? = nil,
          makeProcess: @escaping (Connection, [String]) throws -> Process) {
@@ -317,8 +334,8 @@ final class ChiefChat: ObservableObject {
         loadingHistory = false
     }
 
-    // Persist only redacted display data. Drafts, file bytes and permission
-    // controls stay in memory. Coalesce text deltas during a long response.
+    // Keep the transcript cache limited to redacted display data. Submitted
+    // messages belong to the outbox. Coalesce deltas during a long response.
     private func saveTranscript(streaming: Bool = false) {
         guard replacement == nil, let session, UUID(uuidString: session) != nil else { return }
         if defaults.string(forKey: connection.chiefSessionKey) != session {
@@ -356,7 +373,7 @@ final class ChiefChat: ObservableObject {
     }
 
     func startNewConversation() {
-        guard !takenOver, serviceProblem == nil, outstanding == nil else { return }
+        guard !takenOver, serviceProblem == nil, !commandPending else { return }
         if running {
             guard ready else { return }
             startAfterStop = true
@@ -678,6 +695,24 @@ final class ChiefChat: ObservableObject {
     }
 
     private func closeStream() {
+        if usingService {
+            if ready {
+                pausedApproval = pending.first
+                briefDrop = true
+                dropTimer?.cancel()
+                dropTimer = Task {
+                    do { try await Task.sleep(for: ActionRead.timeout) } catch { return }
+                    briefDrop = false
+                }
+            }
+            updateWaitingTimes(connectedTurn: false)
+            awaitingEcho = false
+            if startingFresh {
+                // A lost start handshake cannot identify the new session.
+                destination = .opening(UUID())
+                startingFresh = false
+            }
+        }
         if let readySince, readySince.duration(to: .now) >= .seconds(30) { resetAttempts() }
         readySince = nil
         resuming = false
@@ -730,6 +765,7 @@ final class ChiefChat: ObservableObject {
         sleeping = false
         closeStream()
         visible = false
+        pausedApproval = nil
         opening = false
         running = false
         stopping = false
@@ -752,6 +788,7 @@ final class ChiefChat: ObservableObject {
         guard canControl, !stopping else { return }
         if usingService && !sendService(.stop) { return }
         stopping = true
+        updateWaitingTimes(connectedTurn: false)
         blocked = true
         ready = false
         if !usingService { send(Request(type: "stop")) }
@@ -761,6 +798,7 @@ final class ChiefChat: ObservableObject {
     // A failed handshake, partial reset or lost history page rolls back the cursor.
     private func replace(with next: Cursor, prefix: ArraySlice<ChiefBlock> = []) {
         if priorCursor == nil { priorCursor = cursor }
+        echoedMessage = nil
         cursor = next
         replacement = ChiefTranscript(prefix: prefix)
         if let reading = transcript.readingBlock, prefix.contains(where: { $0.id == reading }) {
@@ -809,6 +847,8 @@ final class ChiefChat: ObservableObject {
             }
             cursor.sequence = seq
         }
+        let wasWorking = ready && busy
+        let wasReady = ready
         if !busy, [.user, .text, .tool, .permission].contains(event.type) { busy = true }
         switch event.type {
         case .attached:
@@ -845,6 +885,10 @@ final class ChiefChat: ObservableObject {
                 cursor.session = id
             }
             attached = true
+            if usingService {
+                startingFresh = false
+                identifyConversation(stream: next)
+            }
         case .reset:
             guard !caughtUp, !resetting else {
                 incompatible()
@@ -964,6 +1008,8 @@ final class ChiefChat: ObservableObject {
             else { display.prepend(page) }
         case .initialized: break
         case .user:
+            if awaitingEcho, messages.first?.attempt != nil { echoedMessage = messages.first?.id }
+            awaitingEcho = false
             if let uploadDraft {
                 // Discuss can append a new question while the editor is locked.
                 if draft == uploadDraft { draft = "" }
@@ -1001,6 +1047,7 @@ final class ChiefChat: ObservableObject {
             }
             line(event.text ?? "Chief host error.")
         case .end:
+            awaitingEcho = false
             display.endTurn()
             pending = []
             busy = false
@@ -1033,6 +1080,9 @@ final class ChiefChat: ObservableObject {
             priorCursor = nil
         }
         if subscribed && !stopping && !ready {
+            dropTimer?.cancel()
+            briefDrop = false
+            pausedApproval = nil
             ready = true
             readySince = .now
             waitingForDetach = false
@@ -1040,6 +1090,10 @@ final class ChiefChat: ObservableObject {
             delay = 1
         }
         saveTranscript(streaming: event.type == .text || event.type == .tool)
+        if usingService && (wasReady != ready || wasWorking != (ready && busy)) {
+            if ready, let stream = cursor.stream { identifyConversation(stream: stream) }
+            advanceMessages()
+        }
         return true
     }
 
@@ -1107,16 +1161,18 @@ final class ChiefChat: ObservableObject {
         attachmentError = nil
     }
 
+    var canQueueMessage: Bool { outbox != nil && queueProblem == nil && transport.canQueueChat }
+
     var canSubmit: Bool {
-        canControl && !busy && !preparing && !uploading &&
+        (usingService ? canQueueMessage : canControl && !busy) &&
+            !preparing && !uploading &&
             (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     func submit() {
         guard canSubmit else { return }
         if usingService {
-            attachmentError = nil
-            sendService(.message)
+            enqueueMessage()
             return
         }
         let hasFiles = !attachments.isEmpty
@@ -1175,7 +1231,7 @@ final class ChiefChat: ObservableObject {
         }
         if !ready { return resuming || (retry != nil && resumeAttempts > 0) ? "Resuming…" : "Connecting…" }
         if deliveryProblem != nil && outstanding != nil { return "Check delivery" }
-        if uploading || (outstanding?.action == .message && !attachments.isEmpty) { return "Uploading…" }
+        if uploading { return "Uploading…" }
         if outstanding?.action == .message { return "Sending…" }
         return busy ? "Working…" : "Ready"
     }
@@ -1188,14 +1244,38 @@ extension ChiefChat {
         let wrongHost = transport.host != nil && transport.host != connection.host
         let selected = transport.enabled || wrongHost
         let issue = wrongHost ? "Select this mini in Preferences." : transport.chatProblem
-        guard usingService != selected || serviceProblem != issue else { return }
+        let box = transport.chatDirectory(on: connection.host).map { ChiefOutbox($0, project: connection.instance) }
+        guard usingService != selected || serviceProblem != issue || outbox != box else { return }
         let requested = usingService && opening && serviceProblem != nil
         let wasVisible = visible
+        let wasSleeping = sleeping
         if stopping || running || channel != nil { detach() }
         visible = wasVisible
+        sleeping = wasSleeping
         opening = false
         delivery?.cancel()
         delivery = nil
+        messageDelivery?.cancel()
+        messageDelivery = nil
+        messageRetry?.cancel()
+        messageRetry = nil
+        checkingMessage = false
+        if box != outbox {
+            echoedMessage = nil
+            outbox = box
+            messages = []
+            queueProblem = nil
+            if let box {
+                do { messages = try box.load() }
+                catch {
+                    outbox = nil
+                    queueProblem = "Can’t read waiting messages on this Mac. Check Application Support and reconnect."
+                }
+            }
+            if let id = session ?? defaults.string(forKey: connection.chiefSessionKey), UUID(uuidString: id) != nil {
+                destination = .session(id)
+            } else { destination = .opening(UUID()) }
+        }
         if outstanding != nil {
             deliveryProblem = Self.uncertain
             outstanding = nil
@@ -1221,9 +1301,14 @@ extension ChiefChat {
         closeStream()
         let link = ClientChat(connection, service: client, mini: mini, directory: directory)
         channel = link
+        if intent == .start {
+            startingFresh = true
+            destination = .opening(UUID())
+        }
         recoverDelivery(link)
         noConversation = false
         running = true
+        advanceMessages()
         lookup = Task {
             guard !Task.isCancelled, channel === link else { return }
             var status: Status?
@@ -1234,6 +1319,17 @@ extension ChiefChat {
                     status = found
                     connectionFailure = nil
                     MiniContact.shared.record(connection, reached: true)
+                    // Pin a first discovery even if Stop or a phone writer
+                    // prevents attachment. No conversation grants no target.
+                    if case .opening = destination {
+                        if let id = found.session, UUID(uuidString: id) != nil {
+                            bindOpening(to: .session(id))
+                        } else if found.running, let stream = found.stream {
+                            bindOpening(to: .stream(stream))
+                        } else {
+                            destination = .unassigned
+                        }
+                    }
                     if !found.running {
                         if intent == .automatic && !shouldResume(found) { return }
                         guard found.session != nil else {
@@ -1327,15 +1423,10 @@ extension ChiefChat {
     private func sendService(_ action: ClientChat.Pending.Action, id: String? = nil, allow: Bool? = nil) -> Bool {
         guard canControl, let link = channel else { return false }
         do {
-            let message = action == .message
-            let (pending, original) = try link.prepare(action, text: message ? draft : nil,
-                                                       attachments: message ? attachments : [], id: id, allow: allow)
-            if message { sentDraft = (pending.receipt, draft, attachments.map(\.id)) }
+            let (pending, original) = try link.prepare(action, id: id, allow: allow)
             deliveryProblem = nil
             deliver(pending, on: link, original: original)
             return true
-        } catch ChatFailure.large {
-            deliveryProblem = "Message exceeds the 1 MiB limit."
         } catch {
             deliveryProblem = "Couldn’t save a receipt on this Mac. Nothing sent."
         }
@@ -1391,22 +1482,11 @@ extension ChiefChat {
             guard !Task.isCancelled else { return }
             delivery = nil
             deliveryProblem = refused
-            if let sent = sentDraft, sent.receipt == pending.receipt {
-                sentDraft = nil
-                // An SSE echo precedes SDK acceptance. Only a positive receipt
-                // clears this submission. Preserve edits and later attachments.
-                if refused == nil {
-                    if draft == sent.text { draft = "" }
-                    else if !sent.text.isEmpty, draft.hasPrefix(sent.text + "\n\n") {
-                        draft.removeFirst((sent.text + "\n\n").count)
-                    }
-                    attachments.removeAll { sent.files.contains($0.id) }
-                }
-            }
             clearReceipt()
             if refused != nil && pending.action == .stop { cancelStop() }
             else if let ended = endedWhileStopping, pending.action == .stop { _ = receive(ended) }
             if reconnect && channel === link { retryLater() }
+            advanceMessages()
         }
     }
 
@@ -1434,8 +1514,252 @@ extension ChiefChat {
     func dismissDelivery() {
         deliveryProblem = nil
         if reviewReceipt {
-            sentDraft = nil
             clearReceipt()
+            advanceMessages()
+        }
+    }
+}
+
+// Chief and the proposal pane share one ordered queue and one live writer.
+// Only the front message can have a request on the mini. All mutations up
+// to the network await run on the main actor, including withdrawing Cancel.
+extension ChiefChat {
+    private func commit(_ next: [ChiefMessage]) -> Bool {
+        guard let outbox else { return false }
+        do {
+            try outbox.save(next)
+            messages = next
+            return true
+        } catch {
+            queueProblem = "Couldn’t update waiting messages on this Mac. Check Application Support and retry."
+            return false
+        }
+    }
+
+    func retryQueue() {
+        guard let outbox else { changeRoute(); return }
+        do {
+            messages = try outbox.load()
+            queueProblem = nil
+            if ready, let stream = cursor.stream { identifyConversation(stream: stream) }
+            advanceMessages()
+        } catch {
+            queueProblem = "Can’t read waiting messages on this Mac. Check Application Support and retry."
+        }
+    }
+
+    private func identifyConversation(stream: String) {
+        bindOpening(to: session.map(ChiefMessage.Target.session) ?? .stream(stream), stream: stream)
+    }
+
+    private func bindOpening(to target: ChiefMessage.Target, stream: String? = nil) {
+        let previous = destination
+        destination = target
+        var next = messages
+        var changed = false
+        for i in next.indices where next[i].target != destination {
+            let matches = switch next[i].target {
+            case .opening: next[i].target == previous
+            case .stream(let id): id == stream
+            default: false
+            }
+            if matches {
+                next[i].target = destination
+                changed = true
+            }
+        }
+        if changed { _ = commit(next) }
+    }
+
+    func differentConversation(_ message: ChiefMessage) -> Bool {
+        ready && message.target != destination
+    }
+
+    func expired(_ message: ChiefMessage) -> Bool { message.expired(at: transport.now()) }
+
+    private func updateWaitingTimes(connectedTurn: Bool) {
+        guard !messages.isEmpty else { return }
+        let now = transport.now()
+        var next = messages
+        var changed = false
+        var save = false
+        for i in next.indices {
+            if connectedTurn, next[i].attempt == nil, next[i].problem == nil,
+               next[i].target == destination, !next[i].expired(at: now) {
+                if next[i].pausedAt == nil {
+                    next[i].pausedAt = now
+                    changed = true
+                }
+            } else if next[i].pausedAt != nil {
+                next[i].resumeClock(at: now)
+                save = true
+            }
+        }
+        if save { _ = commit(next) }
+        else if changed { messages = next }
+    }
+
+    private func enqueueMessage() {
+        guard let outbox, queueProblem == nil else { return }
+        let message = ChiefMessage(id: UUID(), text: draft, files: attachments.map(\.header),
+                                   target: destination, deadline: transport.now().addingTimeInterval(PendingChange.Delivery.limit))
+        do {
+            try outbox.append(message, attachments: attachments, to: messages)
+        } catch ChatFailure.large {
+            attachmentError = "Message exceeds the 1 MiB limit."
+            return
+        } catch {
+            attachmentError = "Couldn’t save this message on this Mac. Nothing sent. Check Application Support."
+            return
+        }
+        messages.append(message)
+        attachmentError = nil
+        draft = ""
+        attachments.removeAll()
+        advanceMessages()
+    }
+
+    private func removeMessage(_ message: ChiefMessage) {
+        guard let outbox, commit(messages.filter { $0.id != message.id }) else { return }
+        do { try outbox.removeFiles(message) }
+        catch { queueProblem = "Couldn’t remove local attachment copies. Check Application Support and retry." }
+        advanceMessages()
+    }
+
+    func cancelMessage(_ id: UUID) {
+        guard let message = messages.first(where: { $0.id == id }), message.attempt == nil else { return }
+        removeMessage(message)
+    }
+
+    // This removes local evidence only, after explicit review. A possible
+    // delivery can never be converted to a new executable request by the UI.
+    func discardAfterReview(_ id: UUID) {
+        guard let message = messages.first, message.id == id, message.problem == .unknown,
+              messageDelivery == nil else { return }
+        removeMessage(message)
+    }
+
+    func confirmMessage(_ id: UUID, in conversation: String?) {
+        guard transport.canQueueChat, let i = messages.firstIndex(where: { $0.id == id }),
+              messages[i].attempt == nil, messages[i].problem == nil else { return }
+        var next = messages
+        if let conversation {
+            guard ready, session == conversation else { return }
+            next[i].target = .session(conversation)
+        } else {
+            guard expired(next[i]), !differentConversation(next[i]) else { return }
+        }
+        next[i].deadline = transport.now().addingTimeInterval(PendingChange.Delivery.limit)
+        if commit(next) { advanceMessages() }
+    }
+
+    func checkMessage(_ id: UUID) {
+        guard let head = messages.first, head.id == id, head.attempt != nil,
+              expired(head) || head.problem == .unknown else { return }
+        advanceMessages(manualLookup: true)
+    }
+
+    private func advanceMessages(manualLookup: Bool = false) {
+        updateWaitingTimes(connectedTurn: ready && busy && !stopping)
+        guard visible, !sleeping, !stopping, usingService, serviceProblem == nil,
+              queueProblem == nil, outstanding == nil, messageDelivery == nil,
+              let outbox, var head = messages.first,
+              manualLookup || (head.problem == nil && !expired(head) && messageRetry == nil),
+              let (service, mini, directory) = transport.chatService(on: connection.host) else { return }
+
+        let link: ClientChat
+        var original: URLRequest?
+        if head.attempt == nil {
+            guard !manualLookup, let live = channel, ready, !busy, let session,
+                  head.target == .session(session) else { return }
+            link = live
+            do {
+                let (pending, request) = try link.prepare(head, bytes: outbox.bytes(head))
+                head.attempt = pending
+                original = request
+                var next = messages
+                next[0] = head
+                guard commit(next) else { return }
+            } catch {
+                queueProblem = "Can’t prepare this saved message. Check the local attachment copies and retry."
+                return
+            }
+        } else {
+            // Lookups need only the original pairing, even after Stop or
+            // takeover. They must never claim control or start a conversation.
+            link = channel ?? ClientChat(connection, service: service, mini: mini, directory: directory)
+        }
+        guard let pending = head.attempt else { return }
+        checkingMessage = true
+        messageDelivery = Task {
+            guard !Task.isCancelled else { return }
+            // The lease, turn and wall clock can change between journaling
+            // and URLSession. No request has left this Mac at this point.
+            if original != nil && (channel !== link || !ready || busy || expired(head)) {
+                var next = messages
+                next[0].attempt = nil
+                checkingMessage = false
+                messageDelivery = nil
+                if commit(next) { advanceMessages() }
+                return
+            }
+            if original != nil { awaitingEcho = true }
+            var failure: Error?
+            do {
+                try await link.deliver(pending, original: original) {
+                    manualLookup || (self.visible && !self.sleeping && !self.expired(head))
+                }
+            } catch { failure = error }
+            guard !Task.isCancelled, messages.first?.id == head.id else { return }
+            checkingMessage = false
+            messageDelivery = nil
+            if let failure {
+                if !lostAccess(failure, link) { resolveFailure(failure, on: link) }
+            } else {
+                // The host emits user before acknowledging the SDK, but the
+                // HTTP reply can beat SSE. Wait for end on this attachment.
+                if awaitingEcho && ready { busy = true }
+                removeMessage(head)
+            }
+        }
+    }
+
+    private func resolveFailure(_ error: Error, on link: ClientChat) {
+        var next = messages
+        var reconnect = false
+        next[0].problem = nil
+        switch error {
+        case ChatFailure.missed:
+            break // The lookup reserved this ID against any late original.
+        case ChatFailure.lease, ChatFailure.busy, ChatFailure.starting:
+            reconnect = channel === link
+        case ChatFailure.deadline:
+            next[0].deadline = transport.now()
+        case ChatFailure.files, ChatFailure.upload, ChatFailure.invalid, ChatFailure.large:
+            next[0].problem = .refused
+        case is ChatFailure:
+            next[0].problem = .unknown
+            _ = commit(next) // Retain the original lookup until explicit review.
+            return
+        default:
+            // A lost lookup leaves the durable attempt intact.
+            retryMessages()
+            return
+        }
+        awaitingEcho = false
+        next[0].attempt = nil
+        guard commit(next) else { return }
+        if reconnect { retryLater() }
+        else { retryMessages() }
+    }
+
+    private func retryMessages() {
+        guard let head = messages.first, !expired(head), head.problem == nil, visible, !sleeping else { return }
+        messageRetry?.cancel()
+        messageRetry = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            messageRetry = nil
+            advanceMessages()
         }
     }
 }
@@ -1502,6 +1826,9 @@ private struct ChiefTranscriptView: View {
                 ForEach(transcript.blocks) { block in
                     ChiefBlockView(block: block)
                 }
+                ForEach(chat.messages) { message in
+                    ChiefMessageView(chat: chat, message: message)
+                }
             }
             .scrollTargetLayout()
             .background(ChiefScrollObserver(following: $following, interact: chat.interact))
@@ -1519,6 +1846,70 @@ private struct ChiefTranscriptView: View {
         .onChange(of: visibleBlock) { transcript.readingBlock = following ? nil : visibleBlock }
         .onChange(of: following) { transcript.readingBlock = following ? nil : visibleBlock }
         .onDisappear { transcript.readingBlock = following ? nil : visibleBlock }
+    }
+}
+
+private struct ChiefMessageView: View {
+    @ObservedObject var chat: ChiefChat
+    let message: ChiefMessage
+    @ViewState private var confirmRemoval = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            // A live echo can replace the preview, never the receipt.
+            if chat.echoedMessage != message.id {
+                Text("You").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                if !message.text.isEmpty { Text(verbatim: message.text).textSelection(.enabled) }
+                ForEach(message.files.indices, id: \.self) { index in
+                    Label { Text(verbatim: message.files[index].name) } icon: { Image(systemName: "paperclip") }
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            TimelineView(.explicit([message.deadline])) { _ in
+                actions.font(.callout).buttonStyle(.link)
+            }
+        }
+        .alert("Remove the saved copy?", isPresented: $confirmRemoval) {
+            Button("I’ve checked. Remove copy", role: .destructive) { chat.discardAfterReview(message.id) }
+            Button("Keep copy", role: .cancel) {}
+        } message: {
+            Text("Delivery is uncertain. Check the conversation on the mini first. Removing this Mac’s copy can’t cancel a message that reached Chief.")
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if message.attempt != nil {
+            if message.problem == .unknown || chat.expired(message) {
+                Text("Delivery is uncertain. Check the receipt before sending again.")
+                HStack {
+                    Button("Check receipt") { chat.checkMessage(message.id) }
+                        .disabled(chat.checkingMessage || chat.serviceProblem != nil)
+                    if message.problem == .unknown {
+                        Button("Remove copy…") { confirmRemoval = true }.disabled(chat.checkingMessage)
+                    }
+                }
+            } else {
+                Text("Sending…").foregroundStyle(.secondary)
+            }
+        } else if message.problem == .refused {
+            Text("Chief refused this message. Check the text and files.")
+            Button("Discard") { chat.cancelMessage(message.id) }
+        } else if chat.differentConversation(message) || chat.expired(message) {
+            let changed = chat.differentConversation(message)
+            let target = changed ? chat.session : nil
+            Text(changed ? "This message isn’t linked to this conversation. Send it here?"
+                         : "This message has waited five minutes. Send it now?")
+            HStack {
+                Button(changed ? "Send here" : "Send now") { chat.confirmMessage(message.id, in: target) }
+                    .disabled(!chat.canQueueMessage)
+                Button("Discard") { chat.cancelMessage(message.id) }
+            }
+        } else {
+            HStack {
+                Text("Sending…").foregroundStyle(.secondary)
+                Button("Cancel") { chat.cancelMessage(message.id) }
+            }
+        }
     }
 }
 
@@ -1676,8 +2067,8 @@ private struct ChiefComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !chat.ready {
-                Text(verbatim: chat.composerHint).font(.caption).foregroundStyle(.secondary)
+            if !chat.ready && (!chat.usingService || !chat.running) {
+                Text(verbatim: chat.composerHint).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if !chat.attachments.isEmpty {
                 ChiefAttachmentStrip(chat: chat)
@@ -1764,7 +2155,8 @@ struct ChiefView: View {
 
     var body: some View {
         let contact = chat.usingService ? serviceContact : sshContact
-        let approving = chat.ready && !chat.pending.isEmpty
+        let approving = chat.displayedApproval != nil
+        let reconnecting = chat.usingService && chat.running && !chat.ready && chat.briefDrop
         VStack(spacing: 10) {
             HStack {
                 if close != nil { Text("Chief").font(.headline) }
@@ -1773,31 +2165,31 @@ struct ChiefView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: chat.stateLabel).foregroundStyle(.secondary)
-                    if !chat.ready, let updated = chat.lastUpdated {
+                    if !chat.ready, !reconnecting, let updated = chat.lastUpdated {
                         ReadStatus(updated: updated, unreachable: close == nil && contact.unreachable.contains(chat.connection),
                                    failure: chat.connectionFailure)
                     }
-                    if let failure = chat.connectionFailure {
+                    if let failure = chat.connectionFailure, !reconnecting {
                         ReadProblem(failure: failure, saved: chat.lastUpdated != nil)
                         if chat.running { Button("Retry") { chat.wake() } }
                     }
                 }
                 Spacer()
-                if let problem = chat.serviceProblem {
-                    Text(verbatim: problem).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                } else if chat.running {
-                    Button("Interrupt") { chat.interrupt() }.disabled(!chat.canControl || !chat.busy)
-                    Button("Stop") { chat.requestStop() }.disabled(!chat.canControl)
-                } else if chat.noConversation {
-                    Button("Start a new conversation") { chat.startNewConversation() }
-                        .disabled(chat.outstanding != nil)
-                } else {
-                    Button(chat.takenOver ? "Take over" : "Resume") { chat.reattach() }
+                if chat.serviceProblem == nil {
+                    if chat.running {
+                        Button("Interrupt") { chat.interrupt() }.disabled(!chat.canControl || !chat.busy)
+                        Button("Stop") { chat.requestStop() }.disabled(!chat.canControl)
+                    } else if chat.noConversation {
+                        Button("Start a new conversation") { chat.startNewConversation() }
+                            .disabled(chat.commandPending)
+                    } else {
+                        Button(chat.takenOver ? "Take over" : "Resume") { chat.reattach() }
+                    }
                 }
                 if chat.serviceProblem == nil && !chat.takenOver && !chat.noConversation {
                     Menu {
                         Button("Start a new conversation…") { chat.confirmNew = true }
-                            .disabled(chat.outstanding != nil || (chat.running && !chat.ready))
+                            .disabled(chat.commandPending || (chat.running && !chat.ready))
                     } label: {
                         Label("More", systemImage: "ellipsis.circle")
                     }
@@ -1825,6 +2217,12 @@ struct ChiefView: View {
             Divider()
             ChiefTranscriptView(chat: chat, transcript: chat.transcript)
                 .id(ObjectIdentifier(chat.transcript))
+            if let problem = chat.queueProblem {
+                HStack {
+                    Text(verbatim: problem).font(.callout)
+                    Button("Retry") { chat.retryQueue() }.buttonStyle(.link)
+                }
+            }
             if let problem = chat.deliveryProblem {
                 HStack {
                     Text(verbatim: problem).font(.callout).textSelection(.enabled)
@@ -1833,7 +2231,7 @@ struct ChiefView: View {
                     }
                 }
             }
-            if chat.ready, let request = chat.pending.first {
+            if let request = chat.displayedApproval {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: request.tool ?? "Permission").bold()
                     ScrollView {
@@ -1848,9 +2246,9 @@ struct ChiefView: View {
                     }.disabled(!chat.canControl)
                 }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            // In a short stacked pane, leave room to inspect the command.
-            // The draft and any attachments stay in the shared model.
-            if !approving || height >= 360 {
+            // Service messages can still be queued during an approval.
+            // SSH needs an idle chat and can yield a short pane to the command.
+            if chat.usingService || !approving || height >= 360 {
                 ChiefComposer(chat: chat, heightLimit: height * (approving ? 0.2 : 0.4))
             }
         }.padding(.horizontal).padding(.vertical, 10)
