@@ -10,7 +10,7 @@ import pytest
 from shape_manipulator import chief_attach as wire, client_store, launchd, server_restart, upgrade
 from test_chief_host import binary, detached, instance, wait_for
 from test_client_chat import mini, serve
-from test_mac_client import running, swift_client
+from test_mac_client import running, stop_process, swift_client
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Mac app and URLSession")
 
@@ -79,7 +79,7 @@ def connected(mini, detached, tmp_path, mode):
     with ExitStack() as stack:
         service = stack.enter_context(running(tmp_path, SERVER))
         app, send, wait = stack.enter_context(swift_client(
-            tmp_path, "client_recovery.swift", extra=["Markdown", "ChiefAttachments", "ClientChat", "ChiefOutbox", "ChiefChat"]))
+            tmp_path, "client_recovery.swift", extra=["Markdown", "ChiefAttachments", "ClientChat", "ChiefOutbox", "ChiefChat", "ShapeMonitor"]))
         for value in (mode, f"http://127.0.0.1:{http_port}", issued["device_id"], issued["token"], registry.mini_id, session):
             send(value)
         wait("connected")
@@ -92,6 +92,31 @@ def test_mac_stream_silence(mini, detached, tmp_path):
         assert app.wait(timeout=10) == 0
     requests = (tmp_path / "requests").read_text().splitlines()
     assert requests.count("attach") == 2 and requests.count("updates") == 2
+
+
+def test_mac_sleep_wake(mini, detached, tmp_path):
+    with connected(mini, detached, tmp_path, "sleep") as (_, _, _, app, send, wait):
+        send()
+        wait("asleep")
+        wait_for(lambda: not wire.query(mini[1], "status")["attached"])
+        send()
+        wait("awake")
+        assert app.wait(timeout=10) == 0
+    requests = (tmp_path / "requests").read_text().splitlines()
+    assert requests.count("attach") == 2 and requests.count("updates") == 2
+
+
+def test_mac_network_change(mini, detached, tmp_path):
+    with connected(mini, detached, tmp_path, "network") as (_, _, service, app, _, wait):
+        service.kill()
+        service.wait(timeout=5)
+        (tmp_path / "fail-updates").write_text("429")
+        (tmp_path / "fail-attach").write_text("502")
+        with running(tmp_path, SERVER):
+            wait("path recovered")
+            assert app.wait(timeout=10) == 0
+    requests = (tmp_path / "requests").read_text().splitlines()
+    assert requests.count("attach") == 3 and requests.count("updates") == 3
 
 
 def test_mac_legacy_idle_user_retry_and_log(mini, detached, tmp_path):
@@ -131,8 +156,7 @@ def test_mac_upgrade(mini, detached, launchctl, tmp_path, monkeypatch, mode):
         def project_server():
             proc = subprocess.Popen([sys.executable, "-m", "shape_manipulator.cli", "serve", "--port", str(port())],
                                     stdout=output, stderr=output)
-            stack.callback(proc.wait, timeout=10)
-            stack.callback(proc.terminate)
+            stack.callback(stop_process, proc, timeout=10)
             return proc
 
         project = project_server()

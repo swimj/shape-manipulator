@@ -61,7 +61,24 @@ private enum RefreshInterval: Int, CaseIterable {
 
 @MainActor
 private final class NotificationDelegate: NSObject, NSApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
-    let inbox = InboxModel()
+    let inbox: InboxModel
+    private let store: ReadStore
+
+    override init() {
+        inbox = InboxModel()
+        store = .shared
+        super.init()
+    }
+
+    #if SM_CLIENT_TESTS
+    init(host: String, inbox: InboxModel, store: ReadStore) {
+        self.host = host
+        self.inbox = inbox
+        self.store = store
+        super.init()
+    }
+    #endif
+
     @Published var pending: BannerTarget?
     var openOverview: (() -> Void)?
     var windowOpen = false
@@ -99,27 +116,32 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         }
         UNUserNotificationCenter.current().delegate = self
         inbox.deliver = { [weak self] banners in self?.enqueue(banners) }
-        let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(self, selector: #selector(sleep), name: NSWorkspace.willSleepNotification, object: nil)
-        center.addObserver(self, selector: #selector(reconnect), name: NSWorkspace.didWakeNotification, object: nil)
+        observeSleep(NSWorkspace.shared.notificationCenter)
         network.pathUpdateHandler = { [weak self] next in
             Task { @MainActor in
                 guard let self else { return }
-                if let path = self.path, path != next {
-                    if self.transport.enabled {
-                        if next.status == .satisfied {
-                            self.updates?.retryNow()
-                            self.networkChange += 1
-                        }
-                    } else {
-                        for project in self.projects { self.inbox.refresh(project) }
-                        if !self.host.isEmpty { self.networkChange += 1 }
-                    }
-                }
+                if let path = self.path, path != next { self.pathChanged(next.status) }
                 self.path = next
             }
         }
         network.start(queue: DispatchQueue(label: "sm.network-path"))
+    }
+
+    func observeSleep(_ center: NotificationCenter) {
+        center.addObserver(self, selector: #selector(sleep), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(reconnect), name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    func pathChanged(_ status: NWPath.Status) {
+        if transport.enabled {
+            if status == .satisfied {
+                updates?.retryNow()
+                networkChange += 1
+            }
+        } else {
+            for project in projects { inbox.refresh(project) }
+            if !host.isEmpty { networkChange += 1 }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -199,7 +221,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         polling?.cancel()
         guard !host.isEmpty else { return }
         if transport.enabled {
-            let stream = ClientUpdates(host: host, inbox: inbox, store: .shared, transport: transport)
+            let stream = ClientUpdates(host: host, inbox: inbox, store: store, transport: transport)
             updates = stream
             stream.connecting = { [weak self] in self?.connecting = true }
             stream.updated = { [weak self] batch in
@@ -305,6 +327,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     }
 }
 
+#if !SM_CLIENT_TESTS
 private struct ProjectSelection: FocusedValueKey {
     typealias Value = ProjectSelection
     let projects: [String]
@@ -2832,3 +2855,4 @@ private struct PrimaryPicker: NSViewRepresentable {
         control.isEnabled = enabled
     }
 }
+#endif
