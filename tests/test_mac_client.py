@@ -119,7 +119,7 @@ def running(path, script=SERVER):
                 time.sleep(.05)
             else:
                 pytest.fail("client service did not start")
-            yield
+            yield server
         finally:
             server.terminate()
             server.wait(timeout=6)
@@ -133,7 +133,7 @@ def add_notice(cfg, subject):
 @contextmanager
 def swift_client(tmp_path, test, *, extra=()):
     script = tmp_path / "client.swift"
-    files = "Snapshot ClientService ClientChanges ReadStore Workspace Inbox ClientUpdates Merges Banners SnapshotRefresh".split()
+    files = "Snapshot ClientService ConnectionLog ClientChanges ReadStore Workspace Inbox ClientUpdates Merges Banners SnapshotRefresh".split()
     files.extend(extra)
     script.write_text("".join((ROOT / "macos" / f"{name}.swift").read_text() for name in files)
                       + Path(__file__).with_name("client_fixture.swift").read_text()

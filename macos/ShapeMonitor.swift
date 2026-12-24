@@ -69,6 +69,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     private var interval = RefreshInterval.fiveMinutes
     private var projects: Set<Connection> = []
     private var polling: Task<Void, Never>?
+    private var updates: ClientUpdates?
     let batches = PassthroughSubject<UpdateCheckpoint.Batch, Never>()
     let disconnections = PassthroughSubject<ReadFailure, Never>()
     @Published private(set) var connected = false
@@ -87,6 +88,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         reset()
         SharedSSH.app.select("")
         ReadStore.shared.flush()
+        transport.connectionLog.flush()
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -98,18 +100,21 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         UNUserNotificationCenter.current().delegate = self
         inbox.deliver = { [weak self] banners in self?.enqueue(banners) }
         let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(self, selector: #selector(reset), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(sleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(reconnect), name: NSWorkspace.didWakeNotification, object: nil)
         network.pathUpdateHandler = { [weak self] next in
             Task { @MainActor in
                 guard let self else { return }
                 if let path = self.path, path != next {
                     if self.transport.enabled {
-                        self.reconnect()
+                        if next.status == .satisfied {
+                            self.updates?.retryNow()
+                            self.networkChange += 1
+                        }
                     } else {
                         for project in self.projects { self.inbox.refresh(project) }
+                        if !self.host.isEmpty { self.networkChange += 1 }
                     }
-                    if !self.host.isEmpty { self.networkChange += 1 }
                 }
                 self.path = next
             }
@@ -117,8 +122,18 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         network.start(queue: DispatchQueue(label: "sm.network-path"))
     }
 
-    @objc private func reset() {
+    func applicationDidBecomeActive(_ notification: Notification) {
+        updates?.retryNow()
+    }
+
+    @objc private func sleep() {
+        updates?.sleep()
+        reset()
+    }
+
+    private func reset() {
         polling?.cancel()
+        updates = nil
         connected = false
         connecting = false
         inbox.stop()
@@ -129,6 +144,10 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     }
 
     @objc func reconnect() {
+        if let updates {
+            updates.retryNow()
+            return
+        }
         reset()
         poll()
     }
@@ -152,6 +171,17 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
             self.host = host
         }
         self.interval = interval
+        if let updates {
+            // The stream outlives the workspace. Bring a reopened window up
+            // to date without disconnecting the Inbox.
+            if connected {
+                Task { @MainActor [weak self] in
+                    guard self?.updates === updates, self?.connected == true else { return }
+                    updates.refreshViews()
+                }
+            } else { updates.retryNow() }
+            return
+        }
         poll()
     }
 
@@ -170,6 +200,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         guard !host.isEmpty else { return }
         if transport.enabled {
             let stream = ClientUpdates(host: host, inbox: inbox, store: .shared, transport: transport)
+            updates = stream
             stream.connecting = { [weak self] in self?.connecting = true }
             stream.updated = { [weak self] batch in
                 guard let self else { return }
@@ -644,8 +675,11 @@ private struct Overview: View {
             }
         }
         .onChange(of: monitor.networkChange) {
+            if service {
+                chiefs.existing(connection)?.retryNow()
+                return
+            }
             chiefs.existing(connection)?.wake()
-            guard !service else { return }
             if !instance.isEmpty {
                 refreshes.checkHeartbeat { [connection] in await heartbeat(connection) }
             } else if !host.isEmpty, !refreshes.loading {
@@ -910,7 +944,12 @@ private struct Overview: View {
     private func monitorProjectShortcuts() {
         // Leave field editing and sheet cancellation to AppKit.
         guard projectKeyMonitor == nil else { return }
-        projectKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        projectKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
+            if service && !sleeping {
+                if !ready { monitor.reconnect() }
+                chiefs.existing(connection)?.retryNow()
+            }
+            guard event.type == .keyDown else { return event }
             guard let window = event.window, window.isMainWindow, window.isKeyWindow,
                   window.attachedSheet == nil else { return event }
             let modifiers = event.modifierFlags.intersection([.control, .shift, .option, .command, .function])
@@ -1241,6 +1280,7 @@ private struct PreferencesForm: View {
     @ViewState private var denied = false
     @ObservedObject private var transport = ReadTransport.shared
     @ViewState private var account = ServiceAccount()
+    @ViewState private var copiedLog = false
     @ViewState private var address = ""
     @ViewState private var code = ""
     @ViewState private var busy = false
@@ -1327,6 +1367,18 @@ private struct PreferencesForm: View {
                 }
             }
             HStack {
+                Button(copiedLog ? "Log Copied" : "Copy Connection Log") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    copiedLog = pasteboard.setString(transport.connectionLog.text, forType: .string)
+                }
+                .help("Copy recent update and Chief connections from this Mac.")
+                .disabled(transport.connectionLog.isEmpty)
+                .task(id: copiedLog) {
+                    guard copiedLog else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    copiedLog = false
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if busy { ProgressView().controlSize(.small) }

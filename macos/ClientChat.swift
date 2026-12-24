@@ -54,7 +54,11 @@ final class ClientChat {
 
     func status() async throws -> ChiefChat.Status {
         let data = try await service.chatData(service.chatRequest(project, mini: mini))
-        return try JSONDecoder().decode(ChiefChat.Status.self, from: data)
+        guard let status = try? JSONDecoder().decode(ChiefChat.Status.self, from: data) else {
+            // A partial discovery response says nothing about ownership or Stop.
+            throw ClientError.unavailable
+        }
+        return status
     }
 
     func attach(_ intent: Intent, status: ChiefChat.Status?, after: Int,

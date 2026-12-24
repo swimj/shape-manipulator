@@ -1158,6 +1158,11 @@ served by Tailscale Serve. An HTTP 502, 503 or 504 means a server answered
 but the client service behind it may be stopped. Run `sm client status` on
 the mini. A problem loading one project is reported separately.
 
+Choose **Preferences → Copy Connection Log** to see when the update and
+Chief streams connected or dropped, how long each lasted and the reason.
+The last 200 events stay on this Mac across launches. The log omits
+addresses, credentials, messages and raw errors.
+
 If a proxy may apply to the Service URL, the app suggests trying a
 [`*.ts.net` proxy exception](#private-https-from-another-device). The hint
 alone doesn't establish the cause. The app leaves those settings alone.
@@ -1281,7 +1286,10 @@ Pass the returned `through_seq` as the next `--after` while `has_more` is true.
 Use `--limit` to request 1–500 notices per page (default 200).
 
 With the client service selected, the app follows one update stream. It
-catches up on launch, wake, a network change or a service restart. A change
+catches up on launch, wake or a service restart. With a current mini,
+the app detects a silent stream in about ten seconds. Returning to the
+app, clicking, typing or regaining network access brings a waiting retry
+forward. A healthy stream stays open through network changes. A change
 refreshes the affected projects, including their background snapshots while
 the window is open. Work refreshes active runs every 15 seconds and Project
 Settings refreshes every minute while visible.

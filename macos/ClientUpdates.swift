@@ -1,5 +1,17 @@
 import Foundation
 
+// A burst of clicks, path callbacks and activation can straddle a fast
+// connection refusal. Collapse those hints without delaying the first one.
+struct RetryThrottle {
+    private var last: ContinuousClock.Instant?
+
+    mutating func allow() -> Bool {
+        if let last, last.duration(to: .now) < .seconds(1) { return false }
+        last = .now
+        return true
+    }
+}
+
 // A checkpoint is a durable work list. Every stream open (including after a
 // crash) refreshes *all* listed projects from their own archives. A stream ID
 // can therefore be saved before a slow view or notice page finishes.
@@ -53,6 +65,9 @@ final class ClientUpdates {
     private let transport: ReadTransport
     private var checkpoint: UpdateCheckpoint
     private var backoff = 1
+    private var retry: Task<Void, Never>?
+    private var throttle = RetryThrottle()
+    private let trace: StreamTrace
     var connecting: () -> Void = {}
     var updated: (UpdateCheckpoint.Batch) -> Void = { _ in }
     var disconnected: (ReadFailure) -> Void = { _ in }
@@ -62,6 +77,7 @@ final class ClientUpdates {
         self.store = store
         self.inbox = inbox
         self.transport = transport
+        trace = StreamTrace(.updates, log: transport.connectionLog)
         let saved: SavedRead<UpdateCheckpoint>? = store.load(.updates, for: root, valid: { $0.list.valid })
         checkpoint = saved?.value ?? UpdateCheckpoint(list: ProjectList(cursor: "", projects: []))
     }
@@ -109,8 +125,18 @@ final class ClientUpdates {
         try transport.baseline(data, from: service)
         let start = reload ? baseline.cursor : checkpoint.list.cursor
         var replay = start != baseline.cursor
-        if !replay { try await apply(baseline, baseline: true) }
-        try await service.updates(after: start) { event in
+        var opened: ContinuousClock.Instant?
+        defer {
+            // A quiet, healthy stream may never receive a changes event.
+            if let opened, opened.duration(to: .now) >= .seconds(10) { backoff = 1 }
+        }
+        try await service.updates(after: start, opened: {
+            // A successful project list alone doesn't establish the stream.
+            try Task.checkCancellation()
+            opened = .now
+            self.trace.connected()
+            if !replay { try await self.apply(baseline, baseline: true) }
+        }) { event in
             if event.name == "reload" { throw Reload() }
             if event.name == "access" {
                 try self.transport.permissions(event.data, from: service)
@@ -133,7 +159,22 @@ final class ClientUpdates {
         }
     }
 
+    // Cancel only a delay. Never tear down a healthy stream or interrupt a
+    // baseline, reset, or reconnect already in progress.
+    func retryNow() {
+        guard let retry, throttle.allow() else { return }
+        retry.cancel()
+    }
+
+    func sleep() { trace.close(.sleep) }
+
+    func refreshViews() {
+        let names = checkpoint.list.names
+        updated(.init(names: names, changed: Set(names), resets: [], baseline: true))
+    }
+
     func follow() async {
+        defer { trace.close(.cancelled) }
         var reload = checkpoint.list.cursor.isEmpty
         while !Task.isCancelled, transport.active {
             connecting()
@@ -142,9 +183,10 @@ final class ClientUpdates {
                 do {
                     try await connect(service, reload: reload)
                 } catch is Reload {
+                    trace.failed(.reload)
                     reload = true
                     continue
-                } catch let reason as ClientError where reason != .unavailable {
+                } catch let reason as ClientError where reason.stopsService {
                     guard !Task.isCancelled else { return }
                     transport.stop(reason, for: service)
                     throw reason
@@ -154,6 +196,8 @@ final class ClientUpdates {
                 reload = checkpoint.list.cursor.isEmpty
                 inbox.stop()
                 contact(false)
+                let reason = ConnectionReason(transport.problem ?? error)
+                trace.failed(reason)
                 if let problem = transport.problem {
                     disconnected(ReadFailure(problem))
                 } else {
@@ -162,8 +206,18 @@ final class ClientUpdates {
                     disconnected(ReadFailure(failure))
                 }
                 guard transport.active else { return }
-                do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
-                backoff = min(backoff * 2, 15)
+                if reason == .silent {
+                    // Already waited for three missed pings.
+                    backoff = 1
+                    continue
+                }
+                let wait = Task { [backoff] in
+                    do { try await Task.sleep(for: .seconds(backoff)) } catch {}
+                }
+                retry = wait
+                await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+                retry = nil
+                backoff = wait.isCancelled ? 1 : min(backoff * 2, 15)
             }
         }
     }

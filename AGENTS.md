@@ -713,6 +713,15 @@ and settings every minute. Refresh both on activation. Skip the heartbeat
 and interval polling in service mode. Test with the disposable mini in
 `tests/test_mac_client.py`. Only its test build accepts HTTP loopback.
 
+On both service streams advertise `X-Sm-Ping-Seconds: 3` and watch byte
+progress. Reconnect after nine seconds of silence. Keep the 30-second
+allowance without that header. Retry temporary HTTP failures. Preserve
+revocation, mini identity, ownership and Stop checks. Wake restores the
+streams. A usable path, activation or user input can interrupt backoff.
+Keep healthy streams and ongoing attempts intact. Use `macos/ConnectionLog.swift`
+for the 200 local events copied in Preferences. Store only times and fixed
+values. Exercise upgrade restarts with `tests/test_mac_recovery.py`.
+
 The workspace shows one full-width view at a time. Chief (⌘1), Work (⌘2) and Inbox (⌘3)
 share the toolbar picker. More views opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity
 and Project Settings. Esc returns to the primary view. Keep editing keys and
