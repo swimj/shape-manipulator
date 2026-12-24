@@ -297,10 +297,13 @@ def test_phone(phone, tmp_path):
         shows("No-go")
         page.context.set_offline(True)
         shows("Can’t reach the mini")
-        expect(page.get_by_role("button", name="Go", exact=True)).to_be_disabled()
+        expect(page.get_by_role("button", name="Go", exact=True)).to_be_enabled()
+        click("Go")
+        shows("Confirm Go")
         notes.append("packet_revised", actor="shaper", subject="pkt_ab", payload={"body_md": "After reconnect."})
         page.context.set_offline(False)
         shows("After reconnect.")
+        expect(page.get_by_role("dialog")).not_to_be_visible()
         click("Go")
         # Discard a committed response, then reload before the recovery timer.
         sent = []
@@ -323,3 +326,258 @@ def test_phone(phone, tmp_path):
         assert registry.revoke(registry.devices()[-1]["id"])
         shows("Access ended")
         assert not page.get_by_text(QUESTION).count()
+
+
+@pytest.fixture
+def writer(phone):
+    page = phone
+    page.set_default_timeout(8000)
+    registry = client_store.ClientStore()
+    with closing(sample("field-notes")) as notes, closing(sample("atlas")) as atlas:
+        seed(notes, atlas)
+        page.get_by_label("Pairing code").fill(registry.pair("phone"))
+        tap(page, "Sign in")
+        expect(page.get_by_text(TITLE)).to_be_visible()
+        device, = registry.devices()
+        assert registry.set_write(device["id"], True)
+        page.get_by_text(TITLE).click()
+        expect(page.get_by_role("button", name="Go", exact=True)).to_be_enabled()
+        yield page, notes, atlas, registry, device["id"]
+
+
+def tap(page, name):
+    page.get_by_role("button", name=name, exact=True).click()
+
+
+def pause_page(page):
+    page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))")
+
+
+def resume_page(page):
+    page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))")
+    expect(page.get_by_text("Live", exact=True)).to_be_visible()
+
+
+def test_review_stays_on_displayed_copy_through_refresh_and_outage(writer):
+    page, notes, _, _, _ = writer
+    seen = notes.max_seq()
+    held = []
+    page.route("**/packets/pkt_ab", held.append, times=1)
+    with page.expect_request("**/packets/pkt_ab"):
+        notes.append("sync_due", actor="clock", subject="")
+    tap(page, "Defer")
+    page.get_by_label("Note").fill("After the field trip")
+    with page.expect_response("**/packets/pkt_ab"):
+        held.pop().continue_()
+    page.context.set_offline(True)
+    expect(page.locator("#status")).to_contain_text("Can’t reach the mini")
+    expect(page.get_by_label("Note")).to_have_value("After the field trip")
+    tap(page, "Confirm Defer")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    expect(page.locator(".state")).to_have_text("Proposed")
+    capture(page, "waiting")
+    assert not notes.events(kinds=["packet_deferred"])
+    with page.expect_request("**/decision") as send:
+        page.context.set_offline(False)
+    expect(page.locator(".state")).to_have_text("Deferred")
+    data = send.value.post_data_json
+    assert data["note"] == "After the field trip" and data["seen_through"] == seen
+    assert 0 < data["deliver_by"] - time.time() * 1000 <= 300_000
+    assert len(notes.events(kinds=["packet_deferred"])) == 1
+    assert page.evaluate("Object.keys(localStorage)") == []
+
+
+def test_cancel_then_reopen_with_a_waiting_review(writer):
+    page, notes, atlas, _, _ = writer
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith(("/decision", "/review")) else None)
+    pause_page(page)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    tap(page, "Cancel")
+    expect(page.get_by_text("Nothing sent.")).to_be_visible()
+    resume_page(page)
+    tap(page, "Needs you")
+    page.get_by_text(SUMMARY).click()
+    tap(page, "Accept")
+    page.get_by_label("Intake summary").fill("Save the captions")
+    pause_page(page)
+    tap(page, "Confirm Accept")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    assert not posts
+    page.reload()
+    expect(page.locator("#status")).to_contain_text("Saved · Accepted")
+    assert len(posts) == 1 and posts[0].url.endswith("/review")
+    assert atlas.query_one("SELECT text FROM items")[0] == "Save the captions"
+    assert not notes.events(kinds=["packet_go"])
+    assert page.evaluate("Object.keys(localStorage)") == []
+
+
+def test_reopen_go_after_missed_original_and_interrupted_retry(writer):
+    page, notes, _, _, _ = writer
+    posts = []
+
+    def intercept(route):
+        req = route.request
+        lookup = req.headers.get("x-sm-replay")
+        posts.append((req.post_data_json, lookup))
+        if len(posts) == 1:
+            route.abort()
+        elif len(posts) == 3:
+            # Hold the replacement before admission. Reload has to look it
+            # up by the *new* ID and can only replace it after another miss.
+            return
+        else:
+            route.continue_()
+
+    page.route("**/decision", intercept)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Reply missing", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel")).to_have_count(0)
+    with page.expect_request(lambda req: req.url.endswith("/decision") and "x-sm-replay" not in req.headers):
+        page.reload()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel")).to_have_count(0)
+    assert len(posts) == 3 and not notes.events(kinds=["packet_go"])
+    page.reload()
+    expect(page.locator("#status")).to_contain_text("Saved · Approved")
+    assert [lookup for _, lookup in posts] == [None, "1", None, "1", None]
+    assert posts[0][0] == posts[1][0] and posts[2][0] == posts[3][0]
+    assert len({data["request_id"] for data, _ in posts}) == 3
+    assert len({data["deliver_by"] for data, _ in posts}) == 1
+    assert len(notes.events(kinds=["packet_go"])) == 1
+
+
+def test_expiry_on_resume_and_reload_requires_send_or_discard(writer):
+    page, notes, atlas, _, _ = writer
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith(("/decision", "/review")) else None)
+    now = datetime.now(UTC)
+    page.clock.set_fixed_time(now)
+    pause_page(page)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    page.clock.set_fixed_time(now + timedelta(minutes=5))
+    resume_page(page)
+    expect(page.get_by_text("Five minutes passed", exact=False)).to_be_visible()
+    capture(page, "expired")
+    tap(page, "Discard")
+    expect(page.get_by_text("Nothing sent.")).to_be_visible()
+    tap(page, "Needs you")
+    page.get_by_text(SUMMARY).click()
+    tap(page, "Dismiss")
+    page.get_by_label("Reason").fill("Another import fixed this")
+    pause_page(page)
+    tap(page, "Confirm Dismiss")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    page.clock.set_fixed_time(now + timedelta(hours=3))
+    page.reload()
+    expect(page.get_by_text("Five minutes passed", exact=False)).to_be_visible()
+    assert not posts
+    tap(page, "Send now")
+    expect(page.locator("#status")).to_contain_text("Saved · Dismissed")
+    assert len(posts) == 1 and posts[0].post_data_json["reason"] == "Another import fixed this"
+    assert not notes.events(kinds=["packet_go"])
+    assert len(atlas.events(kinds=["handin_dismissed"])) == 1
+
+
+def test_stale_go_and_revoked_writer_never_start_work(writer):
+    page, notes, _, registry, device = writer
+    pause_page(page)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    notes.append("packet_revised", actor="shaper", subject="pkt_ab", payload={"body_md": "Revised requirements."})
+    resume_page(page)
+    expect(page.locator("#status")).to_contain_text("Packet changed")
+    expect(page.locator("article").first).to_have_text("Revised requirements.")
+    pause_page(page)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    assert registry.set_write(device, False)
+    resume_page(page)
+    expect(page.get_by_text("Read-only", exact=False)).to_be_visible()
+    expect(page.locator("#status")).to_contain_text("Write access required")
+    assert not notes.events(kinds=["packet_go"])
+    assert registry.revoke(device)
+    expect(page.get_by_text("Access ended", exact=False)).to_be_visible()
+    assert page.evaluate("Object.keys(localStorage)") == []
+
+
+def test_deadline_passes_during_receipt_lookup(writer):
+    page, notes, _, _, _ = writer
+    now = datetime.now(UTC)
+    page.clock.set_fixed_time(now)
+    posts = []
+    page.on("request", lambda r: posts.append(r.headers.get("x-sm-replay")) if r.url.endswith("/decision") else None)
+    page.route("**/decision", lambda route: route.abort(), times=1)
+    page.evaluate("""() => {
+        const original = Response.prototype.json;
+        Response.prototype.json = async function() {
+          const body = await original.call(this);
+          if (body.error === "request_not_received") await new Promise(resolve => window.releaseReceipt = resolve);
+          return body;
+        };
+    }""")
+    tap(page, "Go")
+    with page.expect_response(lambda resp: resp.request.headers.get("x-sm-replay") == "1") as replay:
+        tap(page, "Confirm Go")
+    expect(page.get_by_role("button", name="Cancel")).to_have_count(0)
+    assert replay.value.status == 409
+    page.wait_for_function("!!window.releaseReceipt")
+    page.clock.set_fixed_time(now + timedelta(minutes=6))
+    page.evaluate("window.releaseReceipt()")
+    expect(page.get_by_text("Five minutes passed", exact=False)).to_be_visible()
+    tap(page, "Discard")
+    expect(page.get_by_text("Nothing sent.")).to_be_visible()
+    assert posts == [None, "1"] and not notes.events(kinds=["packet_go"])
+
+
+def test_unsent_go_reopens_and_storage_failure_blocks_admission(writer):
+    page, notes, _, _, _ = writer
+    page.evaluate("""() => {
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+          Storage.prototype.setItem = save;
+          throw new DOMException('Storage full', 'QuotaExceededError');
+        };
+    }""")
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.locator("#status")).to_contain_text("Nothing sent")
+    assert not notes.events(kinds=["packet_go"])
+    page.context.set_offline(True)
+    expect(page.locator("#status")).to_contain_text("Can’t reach the mini")
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    url = page.url
+    page.goto("about:blank")
+    page.context.set_offline(False)
+    page.goto(url)
+    expect(page.locator("#status")).to_contain_text("Saved · Approved")
+    assert len(notes.events(kinds=["packet_go"])) == 1
+    assert page.evaluate("Object.keys(localStorage)") == []
+
+
+def test_sign_out_clears_unsent_choice_and_new_device_has_no_access_to_it(writer):
+    page, notes, _, registry, device = writer
+    pause_page(page)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    key, = page.evaluate("Object.keys(localStorage)")
+    assert device in key
+    tap(page, "Device and sign out")
+    tap(page, "Sign out")
+    expect(page.get_by_text("Signed out.")).to_be_visible()
+    assert page.evaluate("Object.keys(localStorage)") == []
+    page.get_by_label("Pairing code").fill(registry.pair("replacement"))
+    tap(page, "Sign in")
+    page.get_by_text(TITLE).click()
+    expect(page.get_by_text("Read-only", exact=False)).to_be_visible()
+    assert not notes.events(kinds=["packet_go"])

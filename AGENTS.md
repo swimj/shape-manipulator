@@ -1132,7 +1132,7 @@ the event. Wake workers only after commit. Record the rebase request before
 Git work. Journal the staged file before replacement and the saved outcome
 before any restart. Recovery must never repeat a save or restart. Reserve
 missed receipt-only requests under the same writer or config lock so a
-delayed original can't execute. Check Mac `device_id`, `history_id` and
+delayed original can't execute. Check Mac and phone `device_id`, `history_id` and
 `deliver_by` on new time-limited actions. Verify the database and deadline
 under the writer after receipt resolution.
 
@@ -1173,9 +1173,18 @@ under `/v1/phone/`, plus the exact HTTPS Origin on every POST. Use only the
 Secure, HttpOnly, SameSite=Strict host cookie there. Never return it in JSON.
 Keep the native bearer exchange separate. Share the Mac Inbox selection,
 device grants and confirmed write receipts. Render redacted Markdown as inert
-nodes. Save unfinished requests. Retry with the same body, ID,
-device and path and the replay-only header. Refresh from a baseline on wake
-and disable changes until current.
+nodes. Refresh from a baseline on wake. Keep confirmations usable during
+refresh and disconnect with the last verified write grant. Send the displayed
+sequence and history. Reopen changed proposals for review.
+
+Save confirmed decisions, reviews and Chief texts by device. Show **Sending…**
+until confirmed. Allow cancellation only while known unsent. Before a send
+save the exact receipt lookup. On uncertainty use the same body, ID, device
+and path and the replay-only header. After a reserved miss atomically save a
+new ID with the original deadline. Check five minutes of wall time on wake,
+immediately before sending and on the mini. Ask to send or discard on expiry.
+Count suspension and time closed. Exclude only connected waits for Chief to
+finish a turn. Require the live grant at delivery.
 
 Use the same hosted conversation as the Mac app. Check `can_chat`
 independently of `can_write`. Open from a project or append a packet,
@@ -1183,8 +1192,11 @@ hand-in or shaper question reference with **Discuss with Chief**. Leave
 the draft unsent and the decision open. Use `follow` on an explicit open,
 `reconnect` after a drop, reload or wake and a deliberate tap for start, resume or
 takeover. Keep the prefix and history cursor only after a matching clean reload
-end and `continued_from`. Stop retries on displacement. Keep the lease with real interaction
-only. Track complete frames in order, refresh permissions by ID and wait
+end and `continued_from`. Stop retries on displacement. Reconnect a waiting
+text without taking over, launching or switching conversations. Use the
+current lease after catch-up, readiness and the end of any busy turn.
+Keep uploads, permission answers, Interrupt and Stop live-only. Keep the lease
+with real interaction only. Track complete frames in order, refresh permissions by ID and wait
 for catch-up and readiness before answering. Keep the transcript in memory.
 Save draft text per project and device. Never persist file bytes. On reload
 show missing files and flag unfinished uploads for review. Clear drafts

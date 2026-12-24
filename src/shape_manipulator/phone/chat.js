@@ -1,7 +1,18 @@
 const chatPrefix = "sm.chat.";
 const drafts = new Map();
+const chiefs = new Map();
 const MiB = 1024 * 1024;
 let chat;
+
+function draftFor(project) {
+  if (!drafts.has(project)) drafts.set(project, new ChatDraft(project));
+  return drafts.get(project);
+}
+
+function chiefFor(project) {
+  if (!chiefs.has(project)) chiefs.set(project, new ChiefChat(project));
+  return chiefs.get(project);
+}
 
 function chatAccess() {
   return el("div", "grant", el("p", "", "To allow Chief chat across all projects, run this on the mini."),
@@ -17,7 +28,7 @@ function discuss(reference) {
 }
 
 function leaveChat() {
-  chat?.pause();
+  if (chat && (signedOut || !chat.delivery?.value.waiting || chat.delivery.overdue)) chat.close();
   chat = null;
   main.onpointerdown = footer.onpointerdown = null;
   document.body.classList.remove("talking");
@@ -97,6 +108,10 @@ class ChatDraft {
       return chat.render();
     }
     this.error = "";
+    if (action === "message" && !upload) {
+      return queueDelivery({ screen: "chief", project: this.project, path: messagePath(this.project),
+        body, stream: chat.log.stream, session: chat.session, deadline: Date.now() + deliveryWindow });
+    }
     this.pending = { action, body, upload };
     if (!this.save()) {
       this.pending = null;
@@ -173,23 +188,30 @@ class ChatDraft {
   }
 }
 
-// A view owns a single attachment. Only explicit navigation uses follow.
-// Losing a connection rotates the lease, never the stream cursor or control.
+// A waiting message can reconnect while the app shows another page. Share
+// that attachment with the view. Only explicit navigation can use follow.
 class ChiefChat {
-  constructor(project, back) {
+  constructor(project) {
     this.project = project;
     this.path = projectPath(project) + "chat";
     this.headers = { "X-Sm-Device": device.device_id };
-    if (!drafts.has(project)) drafts.set(project, new ChatDraft(project));
-    this.draft = drafts.get(project);
+    this.draft = draftFor(project);
     this.permissions = new Map();
     this.log = new Transcript(() => this.history());
-    this.phase = "opening";
+    this.phase = "paused";
     this.problem = "";
+  }
+
+  get delivery() {
+    return deliveries.get(messagePath(this.project));
+  }
+
+  show(back) {
+    if (!this.delivery && !this.connection) this.phase = "opening";
     const more = button("more", () => this.menu(), icon("more"));
     more.setAttribute("aria-label", "Chat options");
     back.replaceChildren(icon("back"), "Back");
-    header.replaceChildren(back, el("div", "chat-title", el("h1", "", "Chief"), el("span", "meta", project)), more);
+    header.replaceChildren(back, el("div", "chat-title", el("h1", "", "Chief"), el("span", "meta", this.project)), more);
     this.card = el("section", "chat-card");
     this.tray = el("div", "tray");
     this.tray.setAttribute("aria-live", "polite");
@@ -198,7 +220,13 @@ class ChiefChat {
     footer.replaceChildren(this.tray, this.composer);
     document.body.classList.add("talking");
     main.onpointerdown = footer.onpointerdown = () => this.activity();
+    this.log.paint();
     this.syncDraft();
+  }
+
+  close() {
+    this.pause();
+    chiefs.delete(this.project);
   }
 
   get ready() {
@@ -213,7 +241,7 @@ class ChiefChat {
     } else if (connected && !this.connection && !this.retry && !["elsewhere", "failed"].includes(this.phase)) {
       this.open(this.phase === "opening" ? "follow" : "reconnect");
     }
-    this.draft.deliver(true);
+    if (this === chat) this.draft.deliver(true);
     this.render();
     chatViewport();
   }
@@ -231,13 +259,13 @@ class ChiefChat {
 
   forbidden() {
     device.can_chat = false;
-    sheet.close();
-    this.update();
+    if (this === chat) sheet.close();
+    for (const view of chiefs.values()) view.update();
   }
 
   lost(owner) {
     this.pause();
-    sheet.close();
+    if (this === chat) sheet.close();
     this.phase = "elsewhere";
     this.owner = owner;
     this.render();
@@ -249,15 +277,20 @@ class ChiefChat {
     this.retry = setTimeout(() => this.open("reconnect"), 5000);
   }
 
-  reconnectLater() {
-    this.pause();
+  reconnectLater({ drain = false } = {}) {
+    if (drain) {
+      // A failed command can race the stream's taken_over or ended frame.
+      // Disable commands but let that frame settle ownership and continuity.
+      this.lease = null;
+      clearTimeout(this.retry);
+    } else this.pause();
     this.phase = "reconnecting";
     this.retry = setTimeout(() => this.open("reconnect"), 1500);
     this.render();
   }
 
   async open(mode) {
-    if (chat !== this || !connected || !device.can_chat) return;
+    if (chiefs.get(this.project) !== this || !connected || !device.can_chat) return;
     this.pause();
     this.recent = mode !== "reconnect";
     this.phase = mode === "reconnect" ? "reconnecting" : "connecting";
@@ -380,6 +413,10 @@ class ChiefChat {
   }
 
   command(action, fields = {}) {
+    if (action === "message" && !this.draft.files.length) {
+      if (!this.send.disabled) this.draft.submit(action, fields);
+      return;
+    }
     if (!this.ready) return;
     this.draft.submit(action, { stream: this.log.stream, lease: this.lease, ...fields });
   }
@@ -394,9 +431,8 @@ class ChiefChat {
       if (lease !== this.lease) return;
       if (e.status === 401) return expired();
       if (e.message === "chat_forbidden") return this.forbidden();
-      if (e.message === "lease_lost") return this.lost();
-      if (action === "history") this.problem = "Couldn’t load earlier messages. Try again.";
-      else this.open("reconnect");
+      if (action === "history" && e.message !== "lease_lost") this.problem = "Couldn’t load earlier messages. Try again.";
+      else this.reconnectLater({ drain: true });
     }
   }
 
@@ -460,7 +496,7 @@ class ChiefChat {
     picker.type = "file";
     picker.multiple = picker.hidden = true;
     picker.onchange = () => {
-      if (chat !== this || draft.pending) return;
+      if (chat !== this || draft.pending || this.delivery) return;
       draft.attach([...picker.files]);
       picker.value = "";
       this.render();
@@ -468,7 +504,7 @@ class ChiefChat {
     this.attach = button("attach", () => picker.click(), icon("clip"));
     this.attach.setAttribute("aria-label", "Attach photos or files");
     this.send = button("send", () => {
-      if (!this.busy && !this.send.disabled) this.command("message", { text: input.value });
+      if (!this.send.disabled) this.command("message", { text: input.value });
     }, icon("send"));
     this.send.setAttribute("aria-label", "Send");
     return el("div", "composer", picker, this.attach, input, this.send);
@@ -476,6 +512,7 @@ class ChiefChat {
 
   addReference(reference) {
     const draft = this.draft;
+    if (draft.text === this.delivery?.data.text) draft.text = "";
     draft.text += (draft.text ? "\n\n" : "") + reference + "\n";
     draft.save();
     this.syncDraft();
@@ -495,14 +532,17 @@ class ChiefChat {
 
   enable() {
     const draft = this.draft;
-    this.attach.disabled = this.input.readOnly = draft.pending?.action === "message";
-    this.send.disabled = !this.ready || this.busy || draft.missing ||
+    this.attach.disabled = this.input.readOnly = !!this.delivery || draft.pending?.action === "message";
+    const canQueue = device.can_chat && !signedOut && !draft.pending && !draft.unknown &&
+      !["elsewhere", "failed", "stopped", "stopping", "unavailable"].includes(this.phase);
+    this.send.disabled = !!this.delivery || !canQueue || draft.missing ||
+      (draft.files.length && (!this.ready || this.busy)) ||
       (!this.input.value.trim() && !draft.files.length);
   }
 
   gate() {
     const action = (mode, text, style = "primary") => {
-      const node = button(style, () => this.open(mode), text);
+      const node = button(style, () => this.open(this.delivery && mode === "follow" ? "reconnect" : mode), text);
       node.disabled = !connected;
       return node;
     };
@@ -544,6 +584,11 @@ class ChiefChat {
   }
 
   render() {
+    this.delivery?.update();
+    if (chat !== this) {
+      if (!chat && this.delivery) drawStatus();
+      return;
+    }
     const draft = this.draft;
     this.enable();
     const gate = this.gate();
@@ -554,7 +599,13 @@ class ChiefChat {
     const landing = empty && !this.log.before;
     this.log.scroller.hidden = landing;
     this.card.hidden = !landing;
-    this.composer.hidden = this.tray.hidden = this.phase === "unavailable";
+    this.composer.hidden = this.phase === "unavailable";
+    this.tray.hidden = this.composer.hidden && !this.delivery;
+    if (this.composer.hidden) {
+      this.tray.replaceChildren(...(this.delivery ? [this.delivery.notice()] : []));
+      this.card.replaceChildren(logo(), ...gate.filter(Boolean));
+      return;
+    }
     if (landing) {
       this.card.replaceChildren(logo(), ...gate.filter(Boolean));
       if (live) this.card.append(el("h2", "", "Talk to Chief"), el("p", "meta", this.project));
@@ -569,6 +620,7 @@ class ChiefChat {
         interrupt));
     }
     if (live && this.permissions.size) tray.push(this.approval(this.permissions.values().next().value));
+    if (this.delivery) tray.push(this.delivery.notice());
     if (draft.unknown) {
       const what = draft.unknown === "upload" ? "Upload interrupted. " : "";
       tray.push(el("div", "hint", what + "Delivery unconfirmed. Nothing will be resent. Check the conversation before sending again.",

@@ -198,23 +198,43 @@ Never infer the origin or identity from proxy headers.
 * Under the same project, `GET packets/{id}` includes the full brief,
   rationale, state, questions, available actions, `updated_seq` and the
   snapshot's `through_seq`. `GET handins/{id}` includes the brief, source,
-  references, labels and attachment metadata. Redact before parsing Markdown.
+  references, labels and attachment metadata. Request `X-Sm-History: 1` on
+  both details to bind the copy to the project's `history_id`. Redact
+  before parsing Markdown.
   Build text nodes and allow only fixed formatting elements, inert checkboxes
   and deliberate HTTP(S) link opens with no referrer or opener. Never interpret
   supplied HTML or load embedded images.
 * Use the [confirmed changes](#confirmed-changes) JSON, grant checks and
   receipts for packet Go, No-go, Defer and Bring back (`undefer`), plus
   hand-in acceptance and dismissal. Show the target and effect before
-  confirming. Show the local grant command for readers. Disable actions on
-  disconnect and during refresh. Invalidate a confirmation when the packet
-  changes. After a stale response reload and require a new decision.
-* Keep project reads, navigation and decision drafts in memory. Persist an
-  unfinished confirmed request's path and serialized body under its device ID. After
-  a lost reply, including across reloads, repeat that POST with the same
-  ID and body and `X-Sm-Replay: 1`. Return the committed receipt. If it
-  never arrived, reserve the ID and record `409 request_not_received` under
-  the writer so even a delayed original cannot run it. Clear recovery data
-  on a known outcome or end of access. Never queue offline decisions.
+  confirming. Show the local grant command for readers. With the last
+  verified write grant, keep the displayed copy and confirmation usable
+  through refreshes and disconnects. A change to the packet, review state
+  or project history invalidates the open confirmation. Keep the displayed
+  packet's `through_seq` as `seen_through` even if unrelated work advances
+  the project. On a stale response fetch the latest copy for a new decision.
+* Keep project reads, navigation and decision drafts in memory. Save each
+  confirmed decision or review and each Chief text message in browser
+  storage under the paired device ID. Allow one unfinished change per
+  target and one text per project. If saving fails, explain and send nothing.
+  Show **Sending…** until the mini confirms. Leave the displayed project
+  state to the read API. Retry on connection recovery and reopening.
+  Require the live grant for delivery. Clear saved requests and drafts on
+  sign-out or device revocation.
+* Count five minutes from confirmation or Send, including time suspended
+  or closed. Pause only for a connected, busy Chief turn in the target
+  conversation. Check wall time on wake and immediately before each new
+  send. The mini also checks the deadline at admission. On expiry offer
+  **Send now** for another five minutes or **Discard**. Never start work
+  from an expired confirmation. Delivery runs only while the app is open
+  and visible.
+* Offer **Cancel** while known unsent. Serialize cancellation and delivery
+  across pages. Before sending, durably replace the waiting request with
+  its exact path and serialized body for receipt lookup. After a lost
+  reply or reload, only look up that ID with `X-Sm-Replay: 1`, even if
+  the deadline has passed. A reserved `request_not_received` means the
+  original can never run. Atomically save a fresh ID with the original
+  deadline before trying again. Never repeat a possibly delivered action.
 
 **Hosted Chief on the phone**
 
@@ -233,9 +253,9 @@ the chat and hides the conversation.
   offer takeover on `occupied` and require a tap for `takeover`, `start`
   or `resume`. Stop automatic retries on displacement. Renew on interaction
   only. Confirm Stop during a turn.
-* Close the attachment on leaving the view or backgrounding. Within the
-  view keep the transcript, history cursor, pending permissions and last
-  complete sequence in memory. On foreground or connection loss use
+* Close the attachment on backgrounding. On leaving the view keep it only
+  while needed for a waiting text. Keep the transcript, history cursor,
+  pending permissions and last complete sequence in memory. On foreground or connection loss use
   `reconnect` and resume exclusively. Check contiguous events against
   `caught_up.through`. Rebuild pending requests from replay and reminders,
   wait for catch-up and readiness before answering and drop resolved IDs.
@@ -247,14 +267,26 @@ the chat and hides the conversation.
   Prepend earlier pages without moving the visible text. Follow new text
   only at the bottom. Fit the composer to the visual viewport. Return
   inserts a line break. Send requires a tap.
-* Save draft text and at most one pending chat request per device and
-  project. Persist the exact serialized JSON before a send, answer,
-  interrupt or stop. Retry missing replies with `X-Sm-Replay: 1`. Reuse
-  the same bytes for an upload while the page has them. Keep file bytes
-  out of storage. A reload marks missing files for reattachment and an
-  unfinished upload as unconfirmed. Preserve draft text on failure and
-  require review of an uncertain outcome before sending again. Clear
-  saved drafts and recovery records on sign-out or revocation.
+* Accept text with the last verified chat grant during startup, catch-up,
+  a turn or a disconnect. On reopening with a waiting message, use only
+  `reconnect` to a running Chief, even from Inbox. Never launch or take
+  over automatically. Wait for control, catch-up, readiness and an idle
+  turn. Match the conversation by session or the opening stream when
+  known. On a different conversation ask for **Send here** or **Discard**.
+  Send with the current lease and stream. A confirmed `busy`, `not_ready`
+  or `lease_lost` refusal permits a fresh ID after checking the chat again.
+  When a busy wait ends or the stream closes, save its adjusted deadline
+  synchronously under the request ID. A page can close before asynchronous
+  work finishes. The deadline alone can never restore a cancelled message.
+  Only a positive receipt confirms delivery.
+* Save draft text per device and project. Keep uploads, permission
+  answers, Interrupt and Stop live-only with separate receipt recovery,
+  so a waiting message leaves turn controls available. Persist the exact
+  JSON before a command. Reuse the same bytes for an upload lookup while
+  the page has them. Keep file bytes out of storage. A reload marks
+  missing files for reattachment and an unfinished upload as unconfirmed.
+  Preserve draft text on failure and require review of an uncertain
+  outcome before sending again.
 
 #### iPhone Web Push
 
@@ -429,8 +461,8 @@ Each device starts read-only, including pairings from an older installation.
 Only Justin on the mini can grant or remove write access. A writer can make
 the following changes to **all current and future projects**. Go can start
 agents that run code on the mini. Show the effect and get Justin's confirmation
-against the version he reviewed. The phone requires a live view. On the Mac,
-settings saves require a current read and decisions can use saved data.
+against the version he reviewed. The phone and Mac can use a displayed
+copy during a disconnect. Mac settings saves require a current read.
 
 Send `POST` under `/v1/projects/{project}/` with the exact instance name,
 the device bearer and `Content-Type: application/json`. The UTF-8 body is one
@@ -457,8 +489,9 @@ under the project writer. Unrelated events don't invalidate the review.
 Check that a hand-in is still pending under that same writer.
 
 For Mac decisions and reviews require `mac_delivery` on the project list.
-Include `mini_id` and the following three fields together. Use the paired
-`device_id`, the displayed copy's `history_id` and the absolute five-minute
+The Mac supplies `mini_id`. For timed phone changes, the service adds its
+own ID after checking the browser origin, build and pairing. Both apps send
+the paired `device_id`, the displayed copy's `history_id` and the absolute five-minute
 deadline `deliver_by` in integer Unix milliseconds. Check the device against
 the bearer. Under the writer, after receipt handling and before applying new
 work, compare the database identity and sequence with the observed history
@@ -493,11 +526,11 @@ current packet, pending review or settings revision. If no request was
 admitted, reserve its ID under the project writer or config lock and
 record `409 request_not_received`. This prevents a delayed original from
 running. An ordinary POST without the header can execute on first receipt.
-A Mac decision, review or [queued Chief message](#delivering-chief-messages)
-with time left may use a fresh ID automatically after the mini reserves
-the missed ID. A stale result always requires another review. Phone actions and settings
-saves require a fresh confirmation after a miss. The server returns a JSON
-`error` for failures.
+A decision, review or queued Chief message on the [phone](#phone-web-app)
+or [Mac](#delivering-chief-messages) with time left may use a fresh ID
+automatically after the mini reserves the missed ID. A stale result always
+requires another review. Settings saves require a fresh confirmation after
+a miss. The server returns a JSON `error` for failures.
 
 | HTTP | Error and handling |
 | --- | --- |
@@ -707,7 +740,8 @@ so a compact lookup can never run as a command. Full-body receipt lookups
 also work on the native route.
 
 The Mac includes `X-Sm-Deliver-By` on each original message or upload,
-in Unix milliseconds. After receiving the full body and taking the project
+and the phone includes it on each original text message, in Unix
+milliseconds. After receiving the full body and taking the project
 send lock, check the deadline on a new admission before forwarding to the
 host. Record and replay `409 delivery_expired` for a late request. This
 header limits admission only. It stays out of the fingerprint and lookup.

@@ -158,19 +158,18 @@ def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False
         cfg = config.load(home / "config.toml")
         if phone or view.split("/", 1)[0] != "settings":
             info = _database(cfg)
-        if phone:
-            data = client_phone.read(cfg, view)
-            return JSONResponse(data, headers=NO_STORE) if data else _error(404, "not_found")
-        bound = histories is not None and (view == "snapshot" or view.startswith("handins/"))
+        bound = histories is not None and (view == "snapshot" or view.startswith("handins/")
+                                           or phone and view.startswith("packets/"))
         history = histories.history(name, info) if bound else None
-        data = _read(cfg, home, view, query)
+        data = client_phone.read(cfg, view) if phone else _read(cfg, home, view, query)
         if data is None:
             return _error(404, "not_found")
         if bound:
             if not history or not os.path.samestat(info, _database(cfg)):
                 return _error(503, "project_unavailable")
             data["history_id"] = history
-        return JSONResponse(inspection.client_public(data, cfg), headers=NO_STORE)
+        # Phone reads already redact the source before formatting Markdown.
+        return JSONResponse(data if phone else inspection.client_public(data, cfg), headers=NO_STORE)
     except BadQuery:
         return _error(400, "invalid_parameters")
     except (Exception, SystemExit):
@@ -338,7 +337,7 @@ def application(bind: Settings) -> Router:
             return _error(409, "different_mini")
         deadline = None
         if values := request.headers.getlist("x-sm-deliver-by"):
-            if (not mac or action != "message" or replay or len(values) != 1
+            if (not (mac or phone) or action != "message" or replay or len(values) != 1
                     or not re.fullmatch("[1-9][0-9]{0,18}", values[0])):
                 return _error(400, "invalid_request")
             deadline = int(values[0])
@@ -426,6 +425,10 @@ def application(bind: Settings) -> Router:
             if phone:
                 if "mini_id" in data or not (match[2] or match[3]):
                     return _error(400, "invalid_request")
+                if "deliver_by" in data:
+                    # The origin, build and paired device already identify this
+                    # service. Use the same timed admission as the native app.
+                    data["mini_id"] = store.mini_id
                 if match[2] and data.get("action") not in client_phone.PACKET_ACTIONS:
                     return _error(400, "invalid_request")
                 if match[3] and data.get("action") == "dismiss":

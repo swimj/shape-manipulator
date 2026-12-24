@@ -88,8 +88,15 @@ header:empty, footer:empty, #status:empty { display: none; }
   font-size: .94rem;
   margin: .4rem 0 1rem;
 }
-#status { position: sticky; top: env(safe-area-inset-top); z-index: 2; }
+#status { position: sticky; top: env(safe-area-inset-top); z-index: 2; max-height: 45dvh; overflow-y: auto; }
 #status p { margin: .12rem 0; }
+#status > p:has(.retry) { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.delivery { padding: .4rem 0; font-size: .94rem; }
+.delivery + .delivery { border-top: 1px solid var(--line); }
+.delivery .choices { justify-content: flex-end; gap: 1rem; }
+.delivery .primary { padding-inline: 1rem; }
+.delivery .retry { min-width: 4rem; }
+.delivery .preview { white-space: pre-wrap; max-height: 6rem; overflow-y: auto; }
 .retry, a, .readonly { color: var(--action); text-underline-offset: .15em; }
 .heading { justify-content: space-between; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
 .heading h1 { margin: 0; }

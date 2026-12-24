@@ -101,7 +101,7 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
                     req.record_event(db, 409, result)
                     return 409, result
 
-                # A saved Mac decision may have waited through a database swap
+                # A saved decision may have waited through a database swap
                 # or a long harvester lock. Only check new work, never a receipt.
                 if original is not None:
                     history = registry.history(project, original, store.max_seq())
