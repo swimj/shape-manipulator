@@ -22,7 +22,7 @@ _COVERING = f"""
         OR (i.split_completed_seq IS NULL AND l.retired_seq IS NULL)
         OR (i.split_completed_seq IS NOT NULL AND l.partial = 1 AND p.state = 'merged'))
 """
-_PACKET = f"p.id, p.handle, p.title, p.state, (p.{OPEN_PACKET}) AS open"
+_PACKET = f"p.id, p.handle, p.title, p.state, p.shelve_reason, (p.{OPEN_PACKET}) AS open"
 _ENDINGS = {"merged": "merged", "rejected": "no-go without merge",
             "dismissed": "dismissed without merge", "abandoned": "abandoned without merge"}
 
@@ -42,6 +42,8 @@ def review_candidates(store: Store, cursor: int, now: str) -> list[dict]:
 
 def _packet(row: sqlite3.Row) -> dict[str, Any]:
     result = {"kind": "packet", **dict(row), "open": bool(row["open"])}
+    if result["shelve_reason"] is None:
+        del result["shelve_reason"]
     if not result["open"]:
         result["outcome"] = _ENDINGS[row["state"]]
     return result

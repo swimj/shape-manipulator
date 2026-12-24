@@ -211,8 +211,8 @@ def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
                           OR (state='discuss' AND discussion_owner='human')
         UNION ALL
         SELECT blocked_seq FROM packets p
-        WHERE state='blocked' AND joined=0 AND NOT ({replies.queued_sql(db)})
-          AND ((execution='handoff' AND trim(question)<>'')
+        WHERE state='blocked' AND NOT ({replies.queued_sql(db)})
+          AND ((execution='handoff' AND joined=0 AND trim(question)<>'')
             OR (execution='attached' AND stop_reason='plan_ready'))
         UNION ALL
         SELECT (SELECT max(seq) FROM events WHERE subject=p.id AND kind='pr_feedback_finished')

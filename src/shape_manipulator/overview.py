@@ -286,6 +286,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             detail_fields += ",p.feedback_outcome,p.feedback_reply"
         if index_version >= 46:
             detail_fields += ",p.check_fix"
+        if index_version >= 51:
+            run_fields += ",shelved_at,shelve_reason,shelved_from"
         detail_fields += ",p.route_wait" if index_version >= 50 else ",NULL AS route_wait"
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
@@ -316,6 +318,12 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
+            if packet["state"] == "shelved":
+                # Released v1 clients route unknown states to Needs you. Carry
+                # this in their parked group without any decision actions.
+                packet["state"] = "deferred"
+                packet.pop("restack_job", None)
+                continue
             stage = feedback_stage(packet)
             if "restack_note" in packet:
                 packet["restack_note"] = conflicts.restack_note(db.execute, packet)

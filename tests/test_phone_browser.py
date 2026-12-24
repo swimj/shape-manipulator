@@ -177,6 +177,11 @@ def test_phone(phone, tmp_path):
     with closing(sample("field-notes")) as notes, closing(sample("atlas")) as atlas:
         seed(notes, atlas)
         seed_arc(notes)
+        notes.append("packet_proposed", subject="pkt_pa", actor="shaper",
+                     payload={"handle": "pa", "title": "Print an album", "execution": "attached"})
+        notes.append("run_started", subject="pkt_pa", actor="dispatcher")
+        notes.append("packet_shelved", subject="pkt_pa", actor="human:chief",
+                     payload={"reason": "Wait for the photo edits", "from_state": "running"})
         pair("invalid")
         shows("Invalid or expired")
         pair(registry.pair("iPhone"))
@@ -184,6 +189,7 @@ def test_phone(phone, tmp_path):
         shows(QUESTION)
         shows(SUMMARY)
         shows("Live")
+        expect(page.get_by_text("Print an album")).to_have_count(0)
         expect(page.get_by_text("Expire shared links")).to_have_count(0)
         assert page.evaluate("document.cookie") == ""
         cookie, = page.context.cookies()
@@ -199,6 +205,10 @@ def test_phone(phone, tmp_path):
         shows("field-notes")
         shows("atlas")
         page.get_by_text("field-notes", exact=True).click()
+        shows("Shelved")
+        page.get_by_text("Print an album").click()
+        shows("Wait for the photo edits")
+        click("Back")
         page.get_by_text(TITLE).click()
         shows("Read-only")
         assert not page.get_by_role("button", name="Go", exact=True).count()

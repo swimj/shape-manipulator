@@ -673,6 +673,26 @@ restore it and continue in the packet worktree. Running and blocked hand-offs, t
 have joined, and attached packets keep their place. An archive error goes to the log and
 harvest continues tracking the PR.
 
+### Shelve work and return to it
+
+Exit terminal sessions for the packet and close its thread in the Codex desktop app.
+Tell the Chief which packet to shelve and why, for example “Shelve k7 while I finish
+the import.” You can shelve an attached plan before joining, attached work in progress,
+or a hand-off you've joined, including one with an open PR.
+
+Find the reason and date in **Shelved** in Mac Work, `sm work` or `sm status`.
+Older Mac apps list this work under **Deferred**.
+The packet frees a hands-on place. Its questions, thread, branch, changes and PR stay
+together. sm pauses PR tracking. GitHub auto-merge can still merge the PR.
+
+Run `sm -i <project> attach <handle>` on the mini to return. The agent first recaps
+where you stopped and what changed. PR tracking resumes even if someone merged or
+closed the PR while you were away.
+
+To end the work, tell the Chief to drop the shelved packet, give a reason and say
+whether to return its ideas to intake or drop them too. Ideas another packet still
+covers stay with it. You keep the branch and decide what to do with any open PR.
+
 ### Packet worktree cleanup
 
 Every minute sm checks finished and failed packets and removes up to three eligible

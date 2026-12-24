@@ -12,7 +12,7 @@ STACKABLE = """parent.state = 'pr_open' AND parent.merge_policy IS NOT 'auto'
 STOPPED_PARENT = "parent.state IN ('failed', 'rejected', 'abandoned', 'dismissed')"
 BEFORE_START = "p.state IN ('approved', 'queued', 'proposed', 'discuss')"
 PACKETS_WITH_PARENT = f"""(
-    SELECT p.*,
+    SELECT p.*, parent.state AS parent_state,
         CASE WHEN {STACKABLE} THEN parent.branch END AS parent_pr_branch,
         CASE WHEN {BEFORE_START} AND parent.state != 'merged' AND NOT ({STACKABLE})
              THEN parent.handle END AS waiting_on,

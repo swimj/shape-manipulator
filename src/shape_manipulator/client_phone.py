@@ -109,15 +109,21 @@ def _markdown(source: str) -> list:
 
 
 def _packet(db: sqlite3.Connection, packet: str) -> dict | None:
+    shelf = ",shelved_at,shelve_reason" if db.execute("PRAGMA user_version").fetchone()[0] >= 51 else ""
     row = db.execute(f"""
         SELECT id,handle,title,state,size,execution,updated_seq,body_md,rationale,decision_note,review_note,
-               waiting_on,dependency_issue,stop_reason,
+               waiting_on,parent_state,dependency_issue,stop_reason{shelf},
                question,feedback_question,feedback_reply,failure,reply_deferred,restack_note,check_fix,
                {replies.stage_sql(db)} AS reply_stage
         FROM {PACKETS_WITH_PARENT} p WHERE id=?""", (packet,)).fetchone()
     if not row:
         return None
     data = dict(row)
+    if not data.get("shelved_at"):
+        data.pop("shelved_at", None)
+        data.pop("shelve_reason", None)
+    if data.get("parent_state") != "shelved":
+        data.pop("parent_state", None)
     data["actions"] = [action for action in PACKET_ACTIONS
                        if data["state"] in DECISIONS[action.replace("-", "_")][1]]
     data["reply_issue"] = replies.issue(data)

@@ -51,7 +51,15 @@ from pathlib import Path
 root = Path(__file__).parent
 archived = root / "archived"
 if sys.argv[1] == "resume":
-    assert not (archived / sys.argv[-1]).exists(), "resume requires an active thread"
+    args = iter(sys.argv[2:])
+    for arg in args:
+        if arg == "-c":
+            next(args)
+        elif not arg.startswith("-"):
+            break
+    else:
+        raise AssertionError("missing thread")
+    assert not (archived / arg).exists(), "resume requires an active thread"
     print(os.getcwd(), *sys.argv[1:], sep="\n")
     sys.exit(0)
 

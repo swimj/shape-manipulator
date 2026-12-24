@@ -160,6 +160,8 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
             if expected == event[0]:
                 expected = event[1]
         p = Core(stack.store)._packet(p["id"])
+        if p["state"] not in ("pr_open", "merged"):
+            raise CommandError(f"Packet is {p['state']}")
         _check_conflict(stack, p, after_unlock)
         pr = stack.view(p)
         if pr["headRefOid"] != expected:
@@ -207,6 +209,8 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
                 report("merging")
                 with implementer.join_lock(stack.home, p["id"], wait=False):
                     current = Core(stack.store)._packet(p["id"])
+                    if current["state"] != "pr_open":
+                        raise CommandError(f"Packet is {current['state']}")
                     if (current["restack_job"] or {}).get("kind") == "check_fix":
                         raise CommandError("A check fix is pending on this PR")
                     if (current["restack_job"] or {}).get("kind") == "feedback":

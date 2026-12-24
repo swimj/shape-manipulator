@@ -728,8 +728,8 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
-| decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
-| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
+| decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
+| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged | harvester |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
 | context | context_written, context_deleted | chief or sync on Justin's explicit word |
@@ -751,8 +751,8 @@ The projector applies each event to the index tables in the same transaction as 
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
-- **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
+- **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **restack_comments** holds the PR URL and comment for each rebase sm performed until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge. A verified outside rebase has no comment.
 - **kickoff_guidance** stores each entry by its original event sequence, with packet, current text, run, thread, delivery status and reason.
@@ -847,8 +847,9 @@ The Chief can also correct saved ideas. Apply the judgment in an
 the live limit, active work, pending proposals and `may_propose`. Count
 attached packets and hand-offs marked for substantial input from go through
 approved, queued, running, blocked, PR open and merge blocked. A recovery
-counts again. Proposed and discuss packets reserve places. Deferred, failed
-and finished packets take none. Leave existing packets alone on upgrade or
+counts again. Proposed and discuss packets reserve places. Deferred, shelved, failed
+and finished packets take none. Returning from a shelf always counts, including a joined
+hand-off and even when the limit is full. Leave existing packets alone on upgrade or
 limit changes. On Justin's word record each non-packet session by title
 and finish it by starting sequence. Finishing the arc clears these sessions.
 
@@ -914,8 +915,9 @@ The server checks membership inside the transaction that appends the event. A ne
 link requires an open or held item, an [early proposal](#shaper-policy-v1) for
 a saved idea, or an `in_packet` item that is unfinished with at
 least one live packet and partial coverage on the new link and every live link. Live states are
-`proposed`, `discuss`, `deferred`, `approved`, `queued`, `running`, `blocked`, `pr_open`
-and `merge_blocked`.
+`proposed`, `discuss`, `deferred`, `approved`, `queued`, `running`, `blocked`, `pr_open`,
+`merge_blocked` and `shelved`. While any live link is shelved, keep existing
+links intact and refuse new proposals or additions for that item.
 
 A whole item finishes at merge and stays `in_packet`. Rejection and abandonment
 return it to open intake or its still-saved home. Failure and dismissal keep it `in_packet`. A split item stays `in_packet`
@@ -1765,11 +1767,20 @@ stateDiagram-v2
   pr_open --> failed: PR closed
   failed --> abandoned: shaper abandons with reason
   failed --> dismissed: you confirm deliberate PR closure
+  running --> shelved: shelve
+  blocked --> shelved: shelve
+  pr_open --> shelved: shelve
+  merge_blocked --> shelved: shelve
+  shelved --> running: attach to running work
+  shelved --> blocked: attach to waiting plan or question
+  shelved --> pr_open: attach to review PR
+  shelved --> merge_blocked: attach to blocked merge
+  shelved --> abandoned: drop with reason and item choice
 ```
 
 You can give a proposed packet a go, no-go, discuss or defer through the chief. You can also give a go, no-go or defer while it is in discussion. The Mac app accepts go, no-go and defer for either state. Defer parks a proposed or discuss packet under the same handle. Its brief, rationale and parent stay intact, and its items stay `in_packet`. The decision records your optional note. Deferring a fast-lane packet also withdraws its conditional go. A deferred packet stays parked until you act. You can give it a go, no-go or discuss directly, or use `undefer` to return it to proposed for a decision, even when the shaper's proposal cap is full. Dispatch skips deferred packets. An approved child of a deferred parent keeps waiting.
 
-The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add items under the [item coverage rules](#item-coverage). Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment leave other live deliveries alone. An abandoned packet is terminal. Its branches stay in place, its checkout follows the packet cleanup policy and the next approved hand-off can dispatch.
+The shaper sees deferred and shelved packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add items under the [item coverage rules](#item-coverage). Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment leave other live deliveries alone. An abandoned packet is terminal. Its branches stay in place, its checkout follows the packet cleanup policy and the next approved hand-off can dispatch.
 
 When you explicitly confirm that a failed packet’s PR was closed deliberately, you can give the app your reason or ask the chief to record it with `packet_dismiss`. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. The original `run_failed` event and failure reason remain available.
 
@@ -1785,7 +1796,7 @@ Before queueing a Codex packet, dispatch checks the resolved model, effort and s
 
 A shaper can set `builds_on` on a proposal or revision when its code needs another packet. The tool resolves a parent handle or full id and stores its full id. Unknown parents, self-references and cycles are refused. Omitting the field on a revision keeps the parent. An empty string clears it.
 
-An approved child in either execution mode waits until its parent merges or has an open review PR with a recorded head branch. While it waits it holds no lane, and dispatch continues in priority order among eligible packets. A failed, rejected, abandoned or dismissed parent puts the child in “Needs you” with the parent handle and state. A recovered parent or a revised dependency can make the child eligible again.
+An approved child in either execution mode waits until its parent merges or has an open review PR with a recorded head branch. A shelved parent keeps the child waiting even with an open PR. Show the parent handle and shelved state. While it waits it holds no lane, and dispatch continues in priority order among eligible packets. A failed, rejected, abandoned or dismissed parent puts the child in “Needs you” with the parent handle and state. A recovered parent or a revised dependency can make the child eligible again.
 
 For a parent with a review PR, dispatch fetches the PR head from origin and starts the child there. A hand-off targets that branch in its PR. For an auto parent, the child waits through PR open and merge blockage, including after Justin joins. Once harvest records a merge, dispatch fetches the project base for the child. The parent's recorded policy determines when its code is available. The child's own kickoff policy determines who merges its PR. Each stacked run records its target branch and starting commit so harvest can exclude inherited branches even after the parent branch disappears. For a review hand-off stacked on another review hand-off, dispatch creates a fresh remote head at the inherited commit, records its ownership and names the head in the brief.
 
@@ -1830,6 +1841,46 @@ A hand-off that ends without a PR also blocks. Its last message or explicit ques
 If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. You can link a blocked or failed packet in either execution mode. A running packet must be attached or joined. Link checks that packet's locks and refuses while a dispatcher or PR turn owns its thread or an `sm attach` session is open. An idle archived thread can be linked directly.
 
 The command looks up the PR in the instance's GitHub repository and records its URL, head branch and GitHub state in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest records `packet_merged` with the completion record and wiki delta.
+
+### Shelving started work
+
+On Justin’s explicit word the Chief records `packet_shelved` with his reason.
+Eligible packets have a recorded kickoff, Codex thread and worktree. They are
+attached or a hand-off Justin joined, in `running`, `blocked` (including a plan
+ready before its first join), `pr_open` or `merge_blocked`. Ask Justin about
+the desktop thread first. sm cannot tell whether the app still has it open.
+
+For either shelving or dropping, take the instance harvester lock and then
+the packet’s exclusive attach, thread, join and implementer locks without
+waiting. Refuse a live terminal or agent turn. Inspect the latest persisted
+turn, including for work outside dispatch. Leave the database writer free
+during external reads. Recheck the packet revision in the write transaction.
+A concurrent join or PR outcome can invalidate the decision even if the
+packet still has the same state.
+
+Check GitHub for open PRs on the recorded and worktree branches. Record an
+open PR discovered on running work before shelving it. Warn about GitHub’s
+own auto-merge and say when the check was inconclusive. Leave GitHub settings
+alone. Store the prior state as `from_state` with the worktree HEAD and project
+base branch and tip, plus the latest turn ID when available. The projection keeps the event sequence, time, reason
+and `shelved_from` alongside the packet. Keep the brief, approval, thread,
+checkout, branch, uncommitted work, last PR observation and original stop.
+A shelved packet holds no hands-on place. Pause open questions linked to
+the packet. Skip dispatch, PR outcomes, merges, rebases and PR turns.
+Keep the checkout under the joined and attached worktree exemption.
+
+List `shelved` separately in status, `sm work` and Mac Work. Include the time
+and reason in packet lists and reads. Leave the work quiet until Justin
+returns via [attach](#joining-implementation-work) or explicitly drops it.
+
+Dropping through `packet_drop_shelved` requires a separate reason and choice
+of `intake` or `drop`. Append `packet_abandoned` with the shelf sequence and
+choice. Withdraw any paused questions without recording an answer. The usual
+coverage rules keep shared work with its remaining deliveries and restore
+uncovered ideas to intake or a saved home. For `drop`, append `item_dropped`
+only for those uncovered ideas with Justin's reason in the same transaction.
+Report any PRs still open or uncertainty about their status. Leave PRs,
+branches and worktrees in place.
 
 ### Failed checks on open PRs
 
@@ -2016,6 +2067,9 @@ The shaper asks questions only through tensions. You can discuss them in any Chi
 stateDiagram-v2
   [*] --> open: shaper opens a tension on items
   open --> resolved: Chief records your answer
+  open --> shelved: linked packet is shelved
+  shelved --> open: return to work
+  shelved --> withdrawn: drop shelved packet
   resolved --> [*]: shaper acts when run spacing permits
 ```
 
@@ -2149,6 +2203,7 @@ Both settings and `revisit_after_days` take positive whole numbers of 24-hour pe
 The shaper can override the interval or safety net with `revisit_after_days`. Each
 hold reads the current settings. Changing them leaves existing deadlines in place.
 
+Shelved work keeps waits open and shows the reason. Existing safety net and explicit dates still apply.
 A packet resolves on merge, no-go (`rejected`), abandonment or dismissal. A failed
 packet can recover and stays open. A dropped item resolves. A subsumed item follows
 the item it was folded into through any further folds. A whole item resolves
@@ -2463,7 +2518,7 @@ names with both choices.
 sequence, `total` across all matching pages and `next_after`. Keep the filters and
 pass `next_after` as `after` until null. The default limit is 20 and the maximum
 is 50. Each page reads current membership. With no state filter, packet totals
-include all unfinished states, including failed. `finished_counts` gives separate
+include all unfinished states, including failed and shelved. `finished_counts` gives separate
 counts for merged, rejected, abandoned and dismissed. Request each state by name
 to page through it. `full=true` expands a page without changing membership.
 
@@ -2550,7 +2605,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list(limit?, after?)` | chief, research, sync | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief, sync | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research, sync | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Background and interactive research and syncs preserve all cursors. Chiefs, syncs and shapers get a short view of the active arc. Syncs also get the schedule. Chiefs use notice_seq for a sync gist. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research, sync | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Background and interactive research and syncs preserve all cursors. Chiefs, syncs and shapers get a short view of the active arc. Syncs also get the schedule. Chiefs use notice_seq for a sync gist. Show proposals awaiting a decision, deferred proposals, shelved work, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?, after?, limit?, full?, place?)` / `item_get(id, after?)` | chief, shaper, research, implementer, sync | List intake previews with state, place, labels and hold dates. Full reads include text, additions, refs, labels, state, disposition note (hold, drop, completion or subsumption reason), split completion sequence when present, revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. Without a place the list defaults to open and held items. Use `state="saved"` for saved ideas. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states. Implementers get the [limited intake view](#hand-ins-from-implementers) |
 | `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research, implementer, sync | Read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default. Implementers can only read open questions and get no follow-ups |
 | `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Implementers get the [limited packet view](#hand-ins-from-implementers). Other roles use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
@@ -2558,6 +2613,8 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred packet in either execution mode before go. |
 | `packet_prioritize(id, urgent?, before?)` | chief | On Justin’s word, set or clear urgency or move the packet immediately before another. Both packets must be approved and unstarted. A move adopts the target’s urgency. Returns the ordered queue with handles, titles, urgency and any waiting parent. |
+| `packet_shelve(id, reason)` | chief | On Justin’s explicit word shelve started attached work or a joined hand-off. Return the attach command and PR warnings |
+| `packet_drop_shelved(id, reason, ideas)` | chief | On his separate explicit decision end the packet. Require his choice of intake or drop for uncovered ideas. Report PRs still open |
 | `packet_dismiss(id, note)` | chief | On Justin’s explicit word that the PR was closed deliberately, append packet_dismissed with his nonblank reason. Accepts only failed packets. |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
@@ -3636,7 +3693,7 @@ Each SSH read has a 30-second wall-clock deadline that includes startup, fallbac
 
 Backlog lists open and held intake items newest first, with their age since capture. Saved ideas stay out until opened. Held items show the hold reason. Each linked open tension appears with its title and question.
 
-Work displays Needs you, Open questions, In progress, Queued, Deferred and Recently merged in that order. The Deferred section starts collapsed and uses the packet's `deferred` state from snapshot version 1. It also has its own group in `sm status`. Work hides empty packet groups and hides Open questions when there are no open tensions.
+Work displays Needs you, Open questions, In progress, Queued, Shelved, Deferred and Recently merged in that order. Shelved and Deferred start collapsed. To keep version 1 readers from treating an unknown state as Needs you, the Mac snapshot encodes shelved rows as `deferred` with `shelved_at`, `shelve_reason` and an empty `app_actions`. Decode rows with a shelf timestamp as `shelved` and show the reason and time on the row and page. The phone reads `shelved` directly and offers no decisions on it. Work hides empty packet groups and hides Open questions when there are no open tensions.
 
 Each packet row is a compact summary. Clicking it opens the packet page within Work. The page shows the handle, size, title, state, execution, route and settings, parent and dependency status, decision note, question or failure, attach command, run activity, PR links and state, failed checks, check-fix stage and diagnosis, feedback stage, outcome and reply or failure, restack note and full Markdown brief as available. Packet decisions live on this page.
 
@@ -3973,7 +4030,21 @@ To continue a packet in the Codex desktop or phone app, follow these steps.
 
 Continue on the mini or use remote control from a laptop or phone. The thread may need one message sent on the mini before it appears on other devices.
 
-The `run_joined` event records the thread ID and actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
+For a shelved packet, keep the join lock through terminal startup. Supply
+a first prompt to the resumed Codex session with the time, state, stop, PR
+and Git comparison points, including a fresh base lookup. Mark unavailable
+or cached tips. Keep free-form reasons and questions out of process arguments.
+Ask the agent to inspect the thread, edits, commits and PR, report where work
+stopped and what changed since, then wait. A failed spawn or nonzero startup
+exit keeps the shelf and prints the retry command. While Codex still reports
+the turn recorded at shelving, wait for a new turn or terminal exit. If turn
+history is unavailable, use the one-second startup window. On success, recheck the same
+shelf under the write lock. Record `run_joined` with its `shelved_seq`. Replay
+restores `shelved_from` exactly, keeping a waiting plan or question available
+during the recap. Tracking resumes at the next harvest, including merges and
+closures during the pause.
+
+The `run_joined` event records the thread ID and actor `human:attach`. An ordinary join of a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 

@@ -19,6 +19,7 @@ from .chief_digest import digest
 # Leave ample room for interpreter startup and stdout before Claude's one-second timeout.
 BUDGET = 0.45
 WRITE_TOOLS = {"packet_decide", "tension_resolve", "guidance_add", "intake_add", "item_drop", "item_complete",
+               "packet_shelve", "packet_drop_shelved",
                "handin_accept", "fast_track", "lesson_decide", "item_move", "item_attention", "item_append"}
 POST_TOOL_MATCHER = ("^(ScheduleWakeup|mcp__sm__(" +
                      "|".join(sorted(WRITE_TOOLS | {"status", "packet_get", "service_status"})) + "))$")

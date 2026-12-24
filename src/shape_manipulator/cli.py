@@ -119,8 +119,10 @@ def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id", "pr_checks": "id",
                 "pr_rebase": "id", "pr_feedback": "id",
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
+                "packet_shelve": "id", "packet_drop_shelved": "id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
-    verbatim = {"pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",
+    verbatim = {"packet_shelve": "reason", "packet_drop_shelved": "reason",
+                "pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",
                 "pr_read": "path", "research_ask": "question", "open_research_thread": "framing",
                 "open_sync_thread": "topics", "sync_schedule": "gist"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
@@ -236,6 +238,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("queued", None, "Queued for startup", None),
         ("approved", None, "Approved, not dispatched yet", None if paused else f"start with `sm -i {name} dispatch --once`"),
         ("failed", None, "Failed", None),
+        ("shelved", None, "Shelved", None),
         ("deferred", None, "Deferred", None),
     ]
     def n(count: int, word: str) -> str:
@@ -355,10 +358,18 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append("      " + label + " · ".join(v for v in settings if v))
             if state == "deferred" and p["decision_note"]:
                 out.append(f"      {p['decision_note']}")
+            if state == "shelved":
+                out.append(f"      {p['shelved_at']} · {p['shelve_reason']}")
+                if p["pr_url"]:
+                    out.append(f"      {p['pr_url']} · last known {p['pr_state'] or 'unknown'}")
+                out.append(f"      return with `{cfg.attach_command(p['handle'])}`")
+                continue
             if p["route_wait"]:
                 out.append(f"      {p['route_wait']}")
             if p["waiting_on"]:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
+                if p["parent_state"] == "shelved":
+                    reason = " · parent shelved"
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
             show_feedback(p, in_stack=p["id"] in stacked)
             if feedback_stage(p) == "agent" or (p["check_fix"] or {}).get("stage") == "agent":
@@ -1884,37 +1895,54 @@ def _plan_startup_failed(cfg: config.Config, packet: dict, client: subprocess.Po
 
 
 def _record_join(store: Store, packet: dict) -> None:
-    store.append("run_joined", actor="human:attach", subject=packet["id"], payload={"thread_id": packet["thread_id"]})
+    payload = {"thread_id": packet["thread_id"]}
+    if packet["state"] == "shelved":
+        payload["shelved_seq"] = packet["shelved_seq"]
+    store.append("run_joined", actor="human:attach", subject=packet["id"], payload=payload)
 
 
-def _start_plan(cfg: config.Config, store: Store, packet: dict, session: ExitStack, lock_fd: int) -> subprocess.Popen:
+def _start_waiting(cfg: config.Config, store: Store, packet: dict, session: ExitStack, lock_fd: int) -> subprocess.Popen:
+    from . import shelving
+    from .codex_app import AppServerError
     from .dispatch import CommandError
 
-    def same_plan() -> bool:
+    shelved = packet["state"] == "shelved"
+
+    def still_waiting() -> bool:
+        if shelved:
+            return bool(store.query_one(
+                "SELECT 1 FROM packets WHERE id=? AND state='shelved' AND shelved_seq=?",
+                (packet["id"], packet["shelved_seq"])))
         return bool(store.query_one(
             "SELECT 1 FROM packets WHERE id=? AND state='blocked' AND joined=0 AND blocked_seq=?",
             (packet["id"], packet["blocked_seq"])))
 
     def retry() -> None:
-        print(f"The plan is still waiting in Needs you. Retry in a terminal with `{cfg.attach_command(packet['handle'])}`.",
-              file=sys.stderr)
+        where = "The packet is still shelved" if shelved else "The plan is still waiting in Needs you"
+        print(f"{where}. Retry in a terminal with `{cfg.attach_command(packet['handle'])}`.", file=sys.stderr)
 
     try:
         argv = _resume_command(cfg, store, packet)
+        previous_turn = None
+        if shelved:
+            prompt, previous_turn = shelving.recap(cfg, store, packet)
+            argv.append(prompt)
         client = _start_interactive(session, argv, (lock_fd,))
-    except (OSError, ValueError, CommandError):
-        if same_plan():
+    except (OSError, ValueError, CommandError, AppServerError):
+        if still_waiting():
             retry()
         raise
 
     # Harvest can advance the packet while the terminal opens. Never hold
     # the SQLite writer across startup or turn inspection.
-    if _plan_startup_failed(cfg, packet, client):
-        if same_plan():
+    failed = (shelving.startup_failed(cfg, packet, client, previous_turn) if shelved
+              else _plan_startup_failed(cfg, packet, client))
+    if failed:
+        if still_waiting():
             retry()
     else:
         with store.transaction():
-            if same_plan():
+            if still_waiting():
                 _record_join(store, packet)
     return client
 
@@ -2031,9 +2059,10 @@ def cmd_attach(args: argparse.Namespace) -> int:
                     packet = Core(store)._packet(packet["id"])
                     if (packet["restack_job"] or {}).get("merged"):
                         raise ValueError("A read-only question about this merge is pending. Retry after the reply.")
-                    if (packet["execution"] == "attached" and packet["state"] == "blocked"
-                            and packet["stop_reason"] == "plan_ready" and not packet["joined"]):
-                        client = _start_plan(cfg, store, packet, session, lock.f.fileno())
+                    waiting_plan = (packet["execution"] == "attached" and packet["state"] == "blocked"
+                                    and packet["stop_reason"] == "plan_ready" and not packet["joined"])
+                    if waiting_plan or packet["state"] == "shelved":
+                        client = _start_waiting(cfg, store, packet, session, lock.f.fileno())
                     else:
                         argv = _resume_command(cfg, store, packet)
                         with store.transaction():
@@ -2238,7 +2267,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with any key, restart managed servers after active work finishes")
     p.set_defaults(func=cmd_config)
 
-    status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "
+    status_help = ("Show work that needs you, deferred and shelved packets, open PR stacks, waiting dependencies, "
                    "answered hand-offs waiting to resume, pending hand-ins and lesson proposals.")
     p = command("status", "one instance", "show open work and what needs you", description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
@@ -2366,7 +2395,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     command("work", "one instance", "overview of open work").set_defaults(func=cmd_status, json=False)
     p = command("attach", "one instance", "join a packet's recorded thread in its worktree",
-                description=f"Join the packet in a terminal on the mini. {app_help}")
+                description=f"Join the packet in a terminal on the mini. Shelved work resumes with a recap. {app_help}")
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_attach)
 

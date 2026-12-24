@@ -164,6 +164,13 @@ project codebases ("codelines") and manages the work that flows into them:
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
   when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
+  For [shelving started work](docs/spec.md#shelving-started-work), first check with Justin
+  that he closed the desktop thread. Only on his explicit word with his reason use
+  `packet_shelve(id, reason)` for an attached packet after kickoff or a joined hand-off.
+  Keep shelved packets live for item coverage and waits, outside attention and PR tracking.
+  Report GitHub auto-merge and uncertainty. Only `sm attach` brings one back.
+  Only on a separate explicit decision use `packet_drop_shelved(id, reason, ideas)` with
+  his choice of `intake` or `drop`. Leave shared items covered. Report any open PRs.
   The chief reads effective settings with `config_view`, requests approval for named
   `sm config` changes on Justin's explicit word,
   looks up control events by kind, subject or start time with `event_query`, checks recent CLI commands with
@@ -597,6 +604,7 @@ src/shape_manipulator/
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
+  shelving.py            # idle thread checks, PR warnings and code references for a return
   harvest.py             # harvester: PR state, merges, follow-ups
   service.py             # local deploys, health checks, rollback and service history
   service_runbook.py     # versioned project commands and LaunchAgent entry point
@@ -906,6 +914,9 @@ Work hides Run next on the first approved, unstarted packet in queue order if it
 When the first approval waits on a parent, Run next stays available on the packets behind it.
 Urgent approvals still show Clear urgent and the Urgent marker.
 The optional snapshot field `app_actions` lists the available buttons.
+Snapshot v1 carries shelved packets in the deferred group with `shelved_at`,
+`shelve_reason` and no decision actions. Decode them into Work's own Shelved
+group. Preserve the original `deferred` behavior on rows without a shelf.
 Use the service decision endpoint or `sm -i <project> decide <handle-or-id> <action> --seen-through SEQ [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
 app actions for the chief to mention and check against its discussion with Justin.
@@ -1252,6 +1263,13 @@ request and effective settings through the same kickoff path as a hand-off. Keep
 steering and the implementer hand-in grant off for planning.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
+
+For shelving and dropping take the harvester lock then `implementer.exclusive_thread`.
+Refuse busy sessions and active turns. Check the packet revision under the write lock
+after Codex, Git and GitHub reads. Preserve the stop, delivery links and approval.
+Pause any open packet-linked question. On drop, withdraw it and use `packet_abandoned`
+with the shelf sequence. Apply `item_dropped` only to uncovered ideas on Justin's word.
+Keep all Git data. A shelved parent keeps dependent approvals waiting.
 
 If sm misses a PR, Justin can run `sm -i <project> link <packet> <pr>` with its number
 or URL. A blocked or failed packet accepts a link in either mode. A running packet must
@@ -2023,6 +2041,12 @@ uncertain history or a later error. Release the join lock before waiting for
 the session to end. On attached rejoins omit all three model overrides and
 keep the network and Git options. `tests/test_attached_routes.py` checks the
 retry and a later `/model` change with Codex CLI 0.179.0 and a disposable local provider.
+
+Guard every return from a shelf through terminal startup. Give the same thread
+the shelf time, original state and Git comparison points. Ask for a read-only
+recap first. Only a successful launch can record `run_joined` with the matching
+`shelved_seq`. Restore `shelved_from`, including a waiting plan or PR, and count it
+as hands-on even at capacity. Replay uses the events alone.
 
 **Joining from the Codex desktop or phone app**
 

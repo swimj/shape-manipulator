@@ -77,6 +77,7 @@ CURRENT_PACKET_FIELDS = (
     "id", "handle", "title", "state", "execution", "joined", "merge_policy", "route", "implementer",
     "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state", "route_wait",
 )
+SHELF_FIELDS = ("shelved_from", "shelved_at", "shelve_reason")
 
 
 class RoleError(PermissionError):
@@ -197,6 +198,9 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = dict(row)
+    if "shelved_at" in out and out["shelved_at"] is None:
+        for key in (*SHELF_FIELDS, "shelved_seq"):
+            out.pop(key, None)
     if "execution" in out and "hands_on" in out:
         # The stored flag marks extra input for a hand-off. Attached always counts.
         if out.pop("hands_on"):
@@ -205,7 +209,8 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         out["source_packet"] = json.loads(source)
     for k in JSON_COLUMNS & out.keys():
         out[k] = json.loads(out[k]) if out[k] is not None else None
-    if out.get("check_fix") and (out.get("restack_job") or {}).get("kind") == "check_fix":
+    if (out.get("state") != "shelved" and out.get("check_fix")
+            and (out.get("restack_job") or {}).get("kind") == "check_fix"):
         out["check_fix"]["stage"] = out["restack_job"]["stage"]
     return out
 
@@ -612,6 +617,7 @@ class Core:
         if current:
             fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job,
                 worktree, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
+                shelved_from, shelved_at, shelve_reason,
                 {replies.stage_sql()} AS reply_stage"""
         p = _row(self.store.query_one(f"SELECT {fields} FROM packets p WHERE id = ? OR handle = ?", (ref, ref.lower())))
         if p is None:
@@ -677,9 +683,10 @@ class Core:
             if item["state"] == "in_packet":
                 # MIN is NULL with no live links, 0 if any one covers the whole item.
                 live = self.store.query_one(f"""
-                    SELECT min(l.partial) FROM item_packets l JOIN packets p ON p.id = l.packet_id
+                    SELECT min(l.partial), max(p.state='shelved') FROM item_packets l JOIN packets p ON p.id = l.packet_id
                     WHERE l.item_id = ? AND p.state IN ({_placeholders(LIVE_PACKET_STATES)})
                 """, (item["id"], *LIVE_PACKET_STATES))
+                _require(not live[1], f"item {item['id']} belongs to shelved work")
                 if item["id"] in (partial_item_ids or []) and live[0] == 1:
                     continue
                 raise HandleError(f"item {item['id']} is in_packet. Sharing requires a live packet and "
@@ -726,6 +733,8 @@ class Core:
             "implementer", "model", "reasoning_effort", "service_tier", "route_wait",
             "feedback_question", "feedback_outcome", "feedback_reply", "check_fix",
         )
+        if p["state"] == "shelved":
+            keys += (*SHELF_FIELDS, "pr_state")
         return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p),
                 "restack_note": conflicts.restack_note(self.store.query, p)}
 
@@ -733,6 +742,9 @@ class Core:
         keys = ("id", "handle", "title", "state", "size", "execution", "revision_kept_go")
         entry = {key: p[key] for key in keys}
         entry["route"] = self._route(p)
+        if p["state"] == "shelved":
+            entry.update({k: p[k] for k in (*SHELF_FIELDS, "pr_url", "pr_state")})
+            return _preview(entry, "title", "shelve_reason")
         for key in ("route_wait", "urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
                     "failure", "feedback_question", "feedback_outcome", "restack_attention", "pr_conflicting"):
             if p.get(key):
@@ -1616,7 +1628,7 @@ class Core:
 
         discussions = self._packets(("discuss",))
         dependencies = _rows(self.store.query(
-            f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
+            f"SELECT id, handle, title, state, builds_on, waiting_on, parent_state, dependency_issue FROM {PACKETS_WITH_PARENT}"
             " WHERE waiting_on IS NOT NULL ORDER BY created_seq"
         ))
         in_flight = _rows(ordered_packets(
@@ -1629,6 +1641,7 @@ class Core:
                 summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
             ],
             "deferred": [summary(p) for p in self._packets(("deferred",))],
+            "shelved": [summary(p) for p in self._packets(("shelved",))],
             "fast_lane_in_review": [
                 summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
@@ -1708,7 +1721,9 @@ class Core:
         entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
         if p["check_fix"]:
             entry["check_fix"] = p["check_fix"]
-        if state in ("running", "blocked", "failed", "pr_open", "merge_blocked") and p["worktree"]:
+        if state == "shelved":
+            entry.update({k: p[k] for k in (*SHELF_FIELDS, "question", "stop_reason")})
+        if state in ("running", "blocked", "failed", "pr_open", "merge_blocked", "shelved") and p["worktree"]:
             entry["worktree"] = p["worktree"]
         if state in ("pr_open", "merge_blocked"):
             entry["pr_conflicting"] = p["pr_conflicting"]
@@ -1735,7 +1750,7 @@ class Core:
             entry["completion"] = {k: v for k, v in record.items() if k in fields} if isinstance(record, dict) else {}
         entry["more"] = ("Use packet_get(id, full=true) for unshortened text, brief, rationale, source items, "
                          "notes, amendments, guidance, steers and PR feedback.")
-        return _preview(entry, "title", "question", "failure", "reply_issue")
+        return _preview(entry, "title", "question", "failure", "reply_issue", "shelve_reason")
 
     @handle(*ALL_ROLES)
     def packet_get(self, caller: Caller, id: str, full: bool = False, view: str = "full") -> dict[str, Any]:
@@ -1872,6 +1887,71 @@ class Core:
                                    payload={"note": note})
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "dismissed", "seq": ev.seq}
 
+    @handle("chief", writes=True)
+    def packet_shelve(self, caller: Caller, id: str, reason: str) -> dict:
+        return self._shelf_decision(caller, id, reason, None)
+
+    @handle("chief", writes=True)
+    def packet_drop_shelved(self, caller: Caller, id: str, reason: str, ideas: str) -> dict:
+        _require(ideas in ("intake", "drop"), "Choose intake or drop for the packet's ideas")
+        return self._shelf_decision(caller, id, reason, ideas)
+
+    def _shelf_decision(self, caller: Caller, id: str, reason: str, ideas: str | None) -> dict:
+        from . import shelving
+        from .dispatch import Project, pr_fields
+
+        _nonempty(reason, "reason")
+        p = self._packet(id)
+        if ideas is None:
+            _require(p["execution"] == "attached" or p["joined"],
+                     "Cannot shelve an unjoined hand-off. Join it with sm attach first.")
+            _require(p["state"] in ("running", "blocked", "pr_open", "merge_blocked") and p["run_started_at"],
+                     f"{p['handle']} is {p['state']}. Shelve started work, a waiting plan or an open PR.")
+            _require(p["thread_id"] and p["worktree"] and p["harness"] == "codex",
+                     "Shelving needs a resumable Codex thread and worktree.")
+        else:
+            _require(p["state"] == "shelved", "Only shelved work can be dropped this way")
+        cfg = self._settings()
+        try:
+            project = Project.from_config(cfg, self.instance_dir)
+        except ValueError as exc:
+            raise HandleError(str(exc)) from exc
+        pid = p["id"]
+        with shelving.idle_thread(cfg, self.instance_dir, p) as turn_id:
+            opened, warnings = shelving.check_prs(project, p)
+            points = shelving.comparison(project, p) if ideas is None else {}
+            with self.store.transaction():
+                # Includes intervening joins that leave the packet in the same state.
+                p = self._packet(pid, seen_through=p["updated_seq"])
+                now = utc_iso(self.clock())
+                result = {"id": pid, "handle": p["handle"], "open_prs": [pr["url"] for pr in opened],
+                          "warnings": warnings}
+                if ideas is None:
+                    if opened and not p["pr_url"] and p["state"] == "running":
+                        # Remember a PR published since the last pass, even if it closes before attach.
+                        self.store.append("pr_opened", actor=caller.actor, subject=pid, ts=now,
+                                          payload=pr_fields(opened[0]))
+                        p = self._packet(pid)
+                    event = self.store.append("packet_shelved", actor=caller.actor, subject=pid, ts=now, payload={
+                        "from_state": p["state"], "reason": reason, "turn_id": turn_id, **points,
+                    })
+                    return {**result, "state": "shelved", "seq": event.seq, "shelved_from": p["state"],
+                            "shelved_at": now, "attach_command": cfg.attach_command(p["handle"])}
+                warnings.extend(f"PR {pr['url']} remains open." for pr in opened)
+                event = self.store.append("packet_abandoned", actor=caller.actor, subject=pid, ts=now,
+                                          payload={"reason": reason, "ideas": ideas, "shelved_seq": p["shelved_seq"]})
+                # Abandonment reconciles all links and restores any saved homes.
+                # Never drop a shared or already completed delivery.
+                states = {}
+                for item_id in p["item_ids"]:
+                    state = self._item(item_id)["state"]
+                    if ideas == "drop" and state in ("open", "saved"):
+                        self.store.append("item_dropped", actor=caller.actor, subject=item_id, ts=now,
+                                          payload={"reason": reason})
+                        state = "dropped"
+                    states[item_id] = state
+                return {**result, "state": "abandoned", "seq": event.seq, "items": states}
+
     # -- reading intake and tensions ---------------------------------------------
     # Roles are limited on writes, not reads: the chief sees the whole
     # control plane so it can judge new ideas and work through open questions.
@@ -1996,7 +2076,8 @@ class Core:
     @handle("chief", "shaper", "research", "implementer")
     def tension_list(self, caller: Caller, state: str | None = "open") -> list[dict[str, Any]]:
         _require(caller.role != "implementer" or state == "open", "Only open questions are available")
-        _require(state in (None, "open", "resolved"), "state must be open, resolved or omitted for all")
+        _require(state in (None, "open", "resolved", "shelved", "withdrawn"),
+                 "state must be open, resolved, shelved, withdrawn or omitted for all")
         sql, params = "SELECT * FROM tensions", []
         if state is not None:
             sql += " WHERE state = ?"
@@ -2034,6 +2115,7 @@ class Core:
         item_ids = []
         with self.store.transaction():
             t = self._tension(id)
+            _require(t["state"] not in ("shelved", "withdrawn"), f"tension {id} is {t['state']}")
             _require(t["state"] == "open", f"tension {id} is already resolved")
             if t["packet_id"] and caller.role != "chief":
                 raise RoleError("only the chief can record Justin's answer to a blocked run")

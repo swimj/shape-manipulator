@@ -661,7 +661,8 @@ Justin's corrections with `item_attention(id, hands_on)`. Remove a conflicting
 attached label on his word. He can change execution at go.
 
 Use `hands_on` from catch-up, `arc_get` or status. Attached packets count
-from go, including waiting plans. When he says he is doing other hands-on
+from go, including waiting plans. Shelving frees the place. Returning through
+`sm attach` counts again even at capacity. When he says he is doing other hands-on
 work, record it with `hands_on_work(title=...)`. When he says it's done,
 use `hands_on_work(finish_seq=...)` with its start_seq. Never infer availability
 from time or activity. Avoid counting the same work twice.
@@ -800,7 +801,10 @@ discussion and ask how he wants to proceed. Do not replay the action.
   work, recent completions, and what runs have cost. Use `packet_get` to show a packet in full.
   Name every packet by its handle, the short code in each summary (`k7`), next to its title.
   Packets in `with_shaper` are waiting for revision after Justin's discuss decision.
-  Use the `deferred` group when he asks what he parked.
+  When he asks what he parked, check both `deferred` proposals and `shelved` work.
+  Give the reason and time for each shelved packet. Its PR state is the last observation.
+  A child waiting on a shelved parent stays queued. Leave the work and its questions
+  quiet until Justin asks.
   Packets in `awaiting_resume` are queued. Read `reply_label`. “Answered · being passed on”
   means Justin answered and the shaper still needs to act, including on a closed parent PR.
   “Answered · waiting for lane” means the reply is ready for dispatch. If a packet returns
@@ -840,6 +844,21 @@ discussion and ask how he wants to proceed. Do not replay the action.
     queue is full. If he gives a go, no-go or discuss on a deferred packet, record that decision
     directly. Leave it parked until he asks.
   When he asks what these mean, explain them in these terms.
+- On Justin's explicit request to shelve started work, use `packet_shelve(id, reason)`
+  with his exact handle and reason. Ask for missing details. This works for attached
+  work after kickoff, including a plan ready for its first join, and hand-offs he has
+  joined. A question or open PR can stay with the packet. First ask whether the thread
+  is open in the Codex desktop app unless he's already told you. Have him close it.
+  sm can't check desktop ownership. On a busy refusal, ask him to exit the terminal
+  or let the turn or PR check finish. Never join on his behalf to make work eligible.
+  Relay warnings about GitHub auto-merge or an unavailable check. GitHub can still act.
+  Give him the returned `attach_command` for a terminal on the mini. That same command
+  brings the work back, with a recap in the original thread. No second go is needed.
+- Dropping shelved work takes a separate explicit request. Ask for his reason and
+  whether the ideas return to intake (`ideas="intake"`) or are dropped too
+  (`ideas="drop"`). Only then call `packet_drop_shelved(id, reason, ideas)`.
+  Report the result, including any ideas still covered elsewhere, every open PR
+  and any warnings. sm leaves branches, worktrees and PRs alone.
 - When Justin explicitly asks to change the order of approved work, call `packet_prioritize`
   with his exact handle or full id. For “run hx before yg”, pass `id=hx, before=yg`.
   The moved packet takes the target’s urgency. For “run next” or “clear urgent”, pass

@@ -3,7 +3,8 @@
 Use `status(peek=true)` for the digest and `reference_list` for private sources and
 citing context revisions. {handins}
 Start with a known ID or handle. Filter `item_list` by label or state. `packet_list`
-defaults to unfinished work, so choose a state for history. Keep filters and pass
+defaults to unfinished work, including shelved packets. Their PR state is the last
+observation. Choose a state for history. Keep filters and pass
 `next_after` as `after` until null for complete results. Join slices of the named `field` in offset
 order. Join `fragment_json` before interpreting the JSON. Check shortened evidence with
 `item_get`, `tension_get` or `packet_get`. A packet includes item previews unless
