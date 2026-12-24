@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from . import chief_events, holds, projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
-    "arc": frozenset({"arc_changed", "arc_progressed", "hands_on_started", "hands_on_finished"}),
+    "arc": frozenset({"arc_changed", "arc_progressed", "shelf_moved", "hands_on_started", "hands_on_finished"}),
     "candidate": frozenset({"candidate_added", "candidate_edited", "candidate_reviewed", "candidate_merged"}),
     "sync": frozenset({"sync_scheduled", "sync_held", "sync_skipped", "sync_due"}),
     "research": frozenset({"research_thread_opened", "research_thread_closed", "research_thread_finished",

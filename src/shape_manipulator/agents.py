@@ -224,7 +224,7 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
         "open_sync_thread", "open_research_thread", "close_research_thread", "research_thread_allow", "research_thread_remove",
         "research_thread_browser",
         "research_ask", "research_report", "handin_submit",
-        "arc_progress", "item_append", "hands_on_work",
+        "arc_progress", "item_append", "hands_on_work", "packet_move_shelved",
         "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):

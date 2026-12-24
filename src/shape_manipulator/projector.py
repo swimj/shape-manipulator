@@ -43,7 +43,7 @@ INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS project_arc (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
     plan        TEXT NOT NULL,           -- current snapshot with ordered, stable stage keys
-    seq         INTEGER NOT NULL,        -- plan or saved inventory changed
+    seq         INTEGER NOT NULL,        -- plan or inventory changed
     opening_seq INTEGER NOT NULL DEFAULT 0,
     side_since  INTEGER NOT NULL DEFAULT 0,
     side_count  INTEGER NOT NULL DEFAULT 0
@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS packets (
     shelved_from  TEXT,
     shelved_at    TEXT,
     shelve_reason TEXT,
+    shelf_place   TEXT,
+    shelf_due_seq INTEGER,               -- arrival event, claimed separately by a Chief prompt
     hands_on      INTEGER NOT NULL DEFAULT 0,
     execution     TEXT NOT NULL,         -- handoff | attached
     merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
@@ -365,7 +367,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 51
+INDEX_VERSION = 52
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -944,10 +946,19 @@ def _steer_status(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_shelved")
 def _packet_shelved(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="shelved", shelved_from=_str(e.payload.get("from_state")),
-                shelved_seq=e.seq, shelved_at=e.ts, shelve_reason=_str(e.payload.get("reason")))
+                shelved_seq=e.seq, shelved_at=e.ts, shelve_reason=_str(e.payload.get("reason")),
+                shelf_place=_str(e.payload.get("place")) or None, shelf_due_seq=None)
+    conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
     # A hand-off can already have a shaper question in the Inbox when Justin joins it.
     conn.execute("UPDATE tensions SET state='shelved', updated_seq=? WHERE packet_id=? AND state='open'",
                  (e.seq, e.subject))
+
+
+@_on("shelf_moved")
+def _shelf_moved(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, shelf_place=_str(e.payload.get("place")) or None,
+                shelf_due_seq=e.seq if e.payload.get("arrived") else None)
+    conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
 
 
 @_on("run_joined")
@@ -960,10 +971,12 @@ def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
     # Justin continues it. A joined hand-off now counts as hands-on too.
     if shelf := _seq(e.payload.get("shelved_seq")):
         conn.execute("""UPDATE packets SET state=shelved_from, shelved_from=NULL, shelved_seq=NULL,
-                            shelved_at=NULL, shelve_reason=NULL, hands_on=(execution='handoff' OR hands_on)
+                            shelved_at=NULL, shelve_reason=NULL, shelf_place=NULL, shelf_due_seq=NULL,
+                            hands_on=(execution='handoff' OR hands_on)
                         WHERE id=? AND state='shelved' AND shelved_seq=?""", (e.subject, shelf))
         conn.execute("UPDATE tensions SET state='open', updated_seq=? WHERE packet_id=? AND state='shelved'",
                      (e.seq, e.subject))
+        conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
         return  # Live coverage on both sides.
     # A terminal or PR thread can be reopened without changing the packet's outcome.
     conn.execute("""UPDATE packets SET state='running', question=NULL, failure=NULL, blocked_seq=NULL,
@@ -1389,11 +1402,13 @@ def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_abandoned")
 def _packet_abandoned(conn: sqlite3.Connection, e: Event) -> None:
     if _seq(e.payload.get("shelved_seq")):
+        conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
         conn.execute("DELETE FROM restack_comments WHERE packet_id=?", (e.subject,))
         conn.execute("UPDATE tensions SET state='withdrawn', updated_seq=? WHERE packet_id=? AND state='shelved'",
                      (e.seq, e.subject))
     _set_packet(conn, e, state="abandoned", failure=_str(e.payload.get("reason")) or None,
-                shelved_from=None, shelved_seq=None, shelved_at=None, shelve_reason=None)
+                shelved_from=None, shelved_seq=None, shelved_at=None, shelve_reason=None,
+                shelf_place=None, shelf_due_seq=None)
 
 
 @_on("packet_merged")

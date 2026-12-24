@@ -77,7 +77,7 @@ CURRENT_PACKET_FIELDS = (
     "id", "handle", "title", "state", "execution", "joined", "merge_policy", "route", "implementer",
     "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state", "route_wait",
 )
-SHELF_FIELDS = ("shelved_from", "shelved_at", "shelve_reason")
+SHELF_FIELDS = ("shelved_from", "shelved_at", "shelve_reason", "shelf_place")
 
 
 class RoleError(PermissionError):
@@ -198,6 +198,7 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = dict(row)
+    out.pop("shelf_due_seq", None)
     if "shelved_at" in out and out["shelved_at"] is None:
         for key in (*SHELF_FIELDS, "shelved_seq"):
             out.pop(key, None)
@@ -617,7 +618,7 @@ class Core:
         if current:
             fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job,
                 worktree, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
-                shelved_from, shelved_at, shelve_reason,
+                {", ".join(SHELF_FIELDS)},
                 {replies.stage_sql()} AS reply_stage"""
         p = _row(self.store.query_one(f"SELECT {fields} FROM packets p WHERE id = ? OR handle = ?", (ref, ref.lower())))
         if p is None:
@@ -1107,6 +1108,7 @@ class Core:
                 result["hands_on"] = arcs.pacing(conn, self._settings().policy["max_hands_on"])
             if not brief:
                 result["saved"] = arcs.inventory(self.store) if plan else []
+                result["shelved"] = arcs.shelved(self.store)
             return result
 
     @handle("chief", "sync", writes=True)
@@ -1127,7 +1129,7 @@ class Core:
 
     @handle("chief", "sync", writes=True)
     def arc_write(self, caller: Caller, action: str, seq: int = 0, plan: dict | None = None,
-                  moves: dict[str, str] | None = None) -> dict:
+                  moves: dict[str, str | None] | None = None) -> dict:
         with self.store.transaction():
             return arcs.write(self.store, caller.actor, action, seq, plan, moves, self._settings().policy["max_hands_on"])
 
@@ -1888,15 +1890,25 @@ class Core:
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "dismissed", "seq": ev.seq}
 
     @handle("chief", writes=True)
-    def packet_shelve(self, caller: Caller, id: str, reason: str) -> dict:
-        return self._shelf_decision(caller, id, reason, None)
+    def packet_shelve(self, caller: Caller, id: str, reason: str, place: str | None = None) -> dict:
+        return self._shelf_decision(caller, id, reason, None, place)
+
+    @handle("chief", writes=True)
+    def packet_move_shelved(self, caller: Caller, id: str, place: str | None) -> dict:
+        with self.store.transaction() as conn:
+            p = self._packet(id)
+            _require(p["state"] == "shelved", "Only shelved work can be moved this way")
+            dest = arcs.shelf_placement(arcs.read(conn)[0], place)
+            ev = self.store.append("shelf_moved", actor=caller.actor, subject=p["id"], payload=dest)
+            return {"id": p["id"], "handle": p["handle"], "seq": ev.seq, "state": "shelved", "place": place}
 
     @handle("chief", writes=True)
     def packet_drop_shelved(self, caller: Caller, id: str, reason: str, ideas: str) -> dict:
         _require(ideas in ("intake", "drop"), "Choose intake or drop for the packet's ideas")
         return self._shelf_decision(caller, id, reason, ideas)
 
-    def _shelf_decision(self, caller: Caller, id: str, reason: str, ideas: str | None) -> dict:
+    def _shelf_decision(self, caller: Caller, id: str, reason: str, ideas: str | None,
+                        place: str | None = None) -> dict:
         from . import shelving
         from .dispatch import Project, pr_fields
 
@@ -1909,6 +1921,8 @@ class Core:
                      f"{p['handle']} is {p['state']}. Shelve started work, a waiting plan or an open PR.")
             _require(p["thread_id"] and p["worktree"] and p["harness"] == "codex",
                      "Shelving needs a resumable Codex thread and worktree.")
+            # Reject invalid places before external reads. A replacement arc can reuse the same stage ID.
+            dest = arcs.shelf_placement(arcs.read(self.store.conn)[0], place) if place is not None else {}
         else:
             _require(p["state"] == "shelved", "Only shelved work can be dropped this way")
         cfg = self._settings()
@@ -1920,23 +1934,26 @@ class Core:
         with shelving.idle_thread(cfg, self.instance_dir, p) as turn_id:
             opened, warnings = shelving.check_prs(project, p)
             points = shelving.comparison(project, p) if ideas is None else {}
-            with self.store.transaction():
+            with self.store.transaction() as conn:
                 # Includes intervening joins that leave the packet in the same state.
                 p = self._packet(pid, seen_through=p["updated_seq"])
                 now = utc_iso(self.clock())
                 result = {"id": pid, "handle": p["handle"], "open_prs": [pr["url"] for pr in opened],
                           "warnings": warnings}
                 if ideas is None:
+                    if dest:
+                        _require(dest == arcs.shelf_placement(arcs.read(conn)[0], place),
+                                 "The arc was replaced. Check arc_get before shelving.")
                     if opened and not p["pr_url"] and p["state"] == "running":
                         # Remember a PR published since the last pass, even if it closes before attach.
                         self.store.append("pr_opened", actor=caller.actor, subject=pid, ts=now,
                                           payload=pr_fields(opened[0]))
                         p = self._packet(pid)
                     event = self.store.append("packet_shelved", actor=caller.actor, subject=pid, ts=now, payload={
-                        "from_state": p["state"], "reason": reason, "turn_id": turn_id, **points,
+                        "from_state": p["state"], "reason": reason, "turn_id": turn_id, **points, **dest,
                     })
                     return {**result, "state": "shelved", "seq": event.seq, "shelved_from": p["state"],
-                            "shelved_at": now, "attach_command": cfg.attach_command(p["handle"])}
+                            "shelved_at": now, "place": place, "attach_command": cfg.attach_command(p["handle"])}
                 warnings.extend(f"PR {pr['url']} remains open." for pr in opened)
                 event = self.store.append("packet_abandoned", actor=caller.actor, subject=pid, ts=now,
                                           payload={"reason": reason, "ideas": ideas, "shelved_seq": p["shelved_seq"]})
