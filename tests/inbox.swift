@@ -99,7 +99,7 @@ let items = restored.items(for: all)
 precondition(items.map(\.notice.seq) == [47, 2, 3] && items.map(\.read) == [false, false, true])
 precondition(restored.errors[b] != nil && restored.errors[a] == nil)
 precondition(restored.hasSavedRead(b) && restored.fetchedAt(b) != nil)
-precondition(restored.errors[b]?.message(saved: true) == nil && !restored.verified([b]))
+precondition(restored.errors[b]?.message == nil && !restored.verified([b]))
 
 workspace[a].show(.inbox)
 precondition(workspace[a].primary == .inbox && !Destination.inbox.usesSnapshot)

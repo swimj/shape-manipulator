@@ -18,6 +18,7 @@ let transport = ReadTransport(defaults: defaults, credentials: vault, changeDire
 ReadTransport.shared = transport
 transport.select(project.host, account: ServiceAccount(address: address, miniID: miniID, deviceID: device,
                                                        enabled: true, verifiedFor: project.host + " " + address))
+transport.account.save(project.host, defaults: defaults)
 let chat = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalError("Unexpected SSH") }
 let inbox = InboxModel(store: NoticeStore(directory: root.appending(path: "inbox")), defaults: defaults)
 let updates = ClientUpdates(host: project.host, inbox: inbox, store: cache, transport: transport)
@@ -134,6 +135,9 @@ if mode == "overlap" {
 }
 try await until { chat.ready }
 precondition(chat.session == sessionID && transport.active && connected && chat.connectionFailure == nil)
+precondition(transport.status(unreachable: MiniContact.shared.unreachable.contains(project)) == nil)
+precondition(ServiceAccount.load(project.host, defaults: defaults) == transport.account)
+precondition(transport.account.deviceID == device && transport.account.verified(project.host))
 signal("chief restarted")
 _ = readLine()
 chat.stop()

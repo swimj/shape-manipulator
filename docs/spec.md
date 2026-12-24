@@ -3235,8 +3235,10 @@ schemes, credentials, paths, queries and fragments. Check v1 health before
 exchanging the code. Keep the token in a generic password item in
 the login Keychain scoped to the SSH host and exact origin. Use the default
 per-app access controls. An ad-hoc update can prompt for access again.
-Load once per session off the UI thread. On denial pause and offer Retry
-Keychain or a fresh sign-in. Use an ephemeral session without credential
+Load once per session off the UI thread. App and mini upgrades keep the
+same device, verified binding and Keychain item. On denial pause and offer
+**Retry Keychain** in the main window. Retry the saved sign-in without a
+pairing code. Keep saved views readable. A missing credential needs sign-in. Use an ephemeral session without credential
 storage, cookies, URL caching or redirects. Keep credentials out of
 preferences, caches, URLs, arguments and logs. A 401 on an authenticated
 request stops all service reads, including across launches, until a fresh
@@ -3244,8 +3246,8 @@ sign-in. Never fall back automatically.
 
 In service mode read both grants from the live baseline and opt in to
 `access` events. Match the device ID. Show write and chat permission in
-Preferences. With no write permission keep reads and explain disabled
-controls with the exact `sm client grant-write DEVICE_ID` command and the
+Preferences. With no write permission keep reads and explain blocked
+confirmation with the exact `sm client grant-write DEVICE_ID` command and the
 warning that Go can start agents on the mini. Require receipt-only support
 for writes. Require `mac_chat` and receipt-only support for service chat.
 Ask Justin to update sm on an older mini. Without chat permission, display
@@ -3293,21 +3295,32 @@ Keep unknown results explicit until Justin checks them on the mini.
 SSH uses the displayed packet sequence and the pending hand-in check.
 Run each command once, never queue it or resend after uncertainty.
 
-Show connection failures in Preferences during sign-in and in read details
-for project requests and live updates. Give a specific next step for name
-lookup, timeout, failed or lost connections, offline networking, certificate
-and TLS errors. On HTTP 502–504 report the status, explain that a server
-answered but the service behind it may be stopped and suggest `sm client status`
-on the mini. A project read returning 503 with `project_unavailable` remains
-a project error. Count connection failures as missed contact, including
-an unexpected end of the update stream. Use fixed messages with a general
-fallback. Never display or log raw network errors or proxy credentials.
+**Connection status.** Show at most one prompt in the main window. Include
+one next step and a named button. For a terminal step show the command as
+selectable text with **Copy Command**. Keep the prompt static, group its
+message and action for VoiceOver and leave focus in place. See [light
+appearance](connection-light.png) and [dark appearance](connection-dark.png).
 
-For each connection failure, ask CFNetwork which route the system settings
-select for the service URL. Respect exceptions. For a proxy or automatic
-configuration, mention a possible proxy issue and suggest a `*.ts.net`
-exception. Never fetch or run a configuration script for this hint. Leave
-system proxy routing and certificate verification intact.
+* A stopped service wins immediately. For different minis or a redirected
+  or invalid address, open Preferences to inspect the addresses. For a
+  rejected sign-in open Preferences to sign in. For Keychain approval retry
+  the existing credential. Keep the pairing through temporary failures.
+* An explicit version refusal or missing service feature calls for
+  `sm upgrade` on the mini. Refresh can recheck a stopped service.
+* For sustained loss of contact show **Can’t reach the mini** and **Retry**.
+  If the service can read but identity verification failed, offer **Retry
+  Check**. Retry the check on the selected host with the saved account.
+* Ask for permission only where needed. Allow opening the packet or settings
+  confirmation and the hand-in review. Gate submission as usual. Explain chat
+  access beside the composer. A packet confirmation takes priority over the
+  adjacent chat. Unfinished changes needing write access take priority over
+  chat. Browsing read-only projects requires no grant prompt.
+
+Show fixed diagnostics on request in hover help or the connection log and
+during explicit sign-in in Preferences. Keep raw network errors, SSH transport
+stderr, credentials and proxy details out of view. Leave system proxy routing
+and certificate verification intact. Treat an unexpected update stream end as
+missed contact. A 503 with `project_unavailable` remains a project error.
 
 **Service recovery.** Follow the ping interval on each SSE response. The
 update and Chief streams can reconnect on different sides of an upgrade.
@@ -3363,22 +3376,22 @@ Chief, Inbox, Merges and Project Settings open independently of the first snapsh
 
 Under Application Support/Shape Manipulator/ReadCache (0700), the app atomically replaces separate JSON files (0600) for each SSH host and instance, using the Inbox filename hash. A snapshot includes packet details, backlog and activity. Wiki and public settings have separate files. Each file includes its fetch time. Unreadable files are discarded. Launch and project switches show the last good data immediately while live reads run. Failed, cancelled, incomplete and older reads leave the last good data in place. An equal snapshot sequence can still carry fresh run activity.
 
-A saved view shows a quiet “Updated” time with the date for another day. Keep it readable through new activity, wake, network changes and retries. [Normal Wiki](wiki-normal.png) and [Wiki when the mini is unreachable](wiki-unreachable.png) show the same saved pages.
+A saved view shows a quiet “Updated” time with the date for another day.
+Keep it readable through new activity, wake, network changes and retries.
 
-Track read transport contact separately for each host and instance. On the first failed contact start timing with the Mac’s awake clock. On a further failure after three minutes without contact, show “Can’t reach the mini” once alongside the update time. Successful service contact clears it in service mode. With SSH reads a changed heartbeat, a reply rejecting a command or a Chief relay frame also clears it. Cancellation, sleep and path changes alone provide no evidence of failure. Keep transport details in hover help or the SSH log. With no saved read, explain a failed load immediately and offer retry. Surface application errors and uncertain writes even with saved data.
+Track contact per host and instance, including discovery before any project
+is selected. Start timing on the first failed contact. Require another
+failure after three awake minutes without contact before reporting an
+outage. Clear it on successful contact. With SSH this includes a heartbeat,
+a reply rejecting a command or a Chief relay frame. Cancellation, sleep and
+path changes alone provide no evidence of failure.
 
-Explain unavailable decisions, hand-in reviews, saves and sends beside their
-controls. Snapshot freshness drives refresh scheduling. Unrelated events,
-heartbeats, read failures and reconnects leave actions and confirmations
-in place. Keep the project and reviewed version fixed through confirmation.
-
-For a settings save or an initial hand-in read, show “Syncing…” beside the
-action during a required read, reconnect or queued follow-up. Keep the first
-300 ms quiet. Use a small spinner unless Reduce Motion is on. After eight
-seconds replace it with a delay message and Retry. A failed read shows a
-failure and Retry even during automatic backoff. If no read is scheduled,
-explain that the data isn’t current and offer Retry without animation.
-Retry only the read, including discovery or reconnect as needed.
+Keep refreshes, reconnects, Chief startup and expected restarts quiet. Never
+repeat the status on a saved timestamp, in project rows or beside a button.
+Keep controls and confirmations in place through a short drop. Preserve
+the reviewed project and version and require a live read to save settings.
+Keep application errors, changed proposals and uncertain outcomes beside
+the affected item. A read retry never repeats a write.
 
 On either transport, schedule a selected read as soon as the app is awake,
 connected and idle with a discovered project lacking a live snapshot. This
@@ -3386,7 +3399,7 @@ includes switching projects through Discuss with Chief. Respect the failure
 retry interval. A service baseline refreshes all listed projects even when
 the saved cursor already matches.
 
-In SSH mode refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R and system wake supersede the selected refresh and start a fresh request. A network path change checks the selected heartbeat and each project's notices, joining any such reads in progress. It leaves working reads and the refresh schedule alone. With no selection, try discovery if idle. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
+In SSH mode refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R and system wake supersede the selected refresh and start a fresh request. A network path change checks the selected heartbeat and each project's notices, joining any such reads in progress. It leaves working reads and the refresh schedule alone. With no selection, try discovery if idle. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
 With SSH reads and the window open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
@@ -3756,8 +3769,8 @@ scrolling. The app keeps the visible message in place as it prepends a page,
 and follows streaming replies while at the bottom. When replay already filled
 the chat view, earlier pages are available on demand.
 
-Show Connecting… or Resuming… with a small spinner unless Reduce Motion is on.
-While connected show Ready, Working or Stopping. User and chief messages render as selectable Markdown.
+Show work in progress and deliberate stops. Omit connection notices
+from the transcript and keep the idle header quiet. User and chief messages render as selectable Markdown.
 The chat view adds blocks for messages, tool groups and notices. Streaming text updates
 only the current message. Consecutive tool calls within a turn share a compact count
 and summary that expands to list each call. The approval panel shows the reason
@@ -3771,7 +3784,8 @@ Loss of the stream or takeover cancels that launch.
 During reconnects, keep the transcript scrollable, the composer editable
 and the draft and files intact. Keep service controls in place through a
 short drop. Disable live actions at once, including any visible approval,
-and wait eight seconds before adding retry details. Explain what to do
+and keep the approval in place until replay or detachment. Allow three
+awake minutes for the Chief host to recover during a service restart. Explain what to do
 beside the composer when chat access, Stop or another owner blocks delivery.
 For a rebuilt history, match the visible block by content.
 

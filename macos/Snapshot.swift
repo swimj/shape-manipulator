@@ -553,6 +553,7 @@ struct WorkProblem: Codable, Equatable {
 @MainActor
 final class MiniContact: ObservableObject {
     static let shared = MiniContact()
+    static let threshold = Duration.seconds(180)
     private static let separateSSH = MiniContact()
     static var ssh: MiniContact { ReadTransport.shared.enabled ? separateSSH : shared }
     private var firstFailure: [Connection: SuspendingClock.Instant] = [:]
@@ -564,7 +565,7 @@ final class MiniContact: ObservableObject {
             firstFailure.removeValue(forKey: connection)
             if unreachable.contains(connection) { unreachable.remove(connection) }
         } else if let start = firstFailure[connection] {
-            if now - start >= .seconds(180), !unreachable.contains(connection) {
+            if now - start >= Self.threshold, !unreachable.contains(connection) {
                 unreachable.insert(connection)
             }
         } else {

@@ -1143,11 +1143,11 @@ Use a different host or alias for a different mini.
    Grant changes take effect while the app runs. Removing chat permission
    disconnects this Mac and keeps Chief running and the draft intact.
 
-An existing sign-in gets the same check after updating. If SSH is unavailable
-for that check, you can still read. Choose **Retry check** in Preferences once
+A sign-in that still needs verification gets the same check on opening. If SSH is unavailable
+for that check, you can still read. Choose **Retry Check** in the main window once
 SSH works. A mismatch stops the service for that host. Once verified, the
 same host and address can use the service for normal operation without SSH. If the mini
-lacks support, update sm on the mini and restart the client service.
+lacks support, run `sm upgrade` on the mini and refresh the app.
 
 If sign-in fails, Preferences shows what to check. For a saved view, hover
 over **Updated** for details about a failed read or a dropped update stream.
@@ -1163,10 +1163,6 @@ Chief streams connected or dropped, how long each lasted and the reason.
 The last 200 events stay on this Mac across launches. The log omits
 addresses, credentials, messages and raw errors.
 
-If a proxy may apply to the Service URL, the app suggests trying a
-[`*.ts.net` proxy exception](#private-https-from-another-device). The hint
-alone doesn't establish the cause. The app leaves those settings alone.
-
 Use **Connection** and **Apply** to switch Chief chat, reads and changes between
 the client service and SSH. The sign-in, selection, saved views and Inbox history
 stay in place, along with the chat transcript, reading position, draft and files.
@@ -1176,15 +1172,19 @@ item and selects SSH. To invalidate a device on the mini, find its ID with
 service reads and asks you to sign in again. If a code was consumed without
 a usable sign-in, revoke that device and pair with a new code.
 
-The credential stays in the login Keychain. Because the app is ad-hoc
+Updating the app or sm on the mini keeps your sign-in. The credential stays in the login Keychain. Because the app is ad-hoc
 signed, macOS may [ask for Keychain access again after an update](https://support.apple.com/guide/keychain-access/if-a-trusted-app-asks-for-keychain-access-kyca1331/mac).
 Allow access only for an update you trust. If you deny access or the
 Keychain is locked, saved views stay available. Unlock it and choose
-**Retry Keychain** in Preferences, or pair again.
+**Retry Keychain** in the main window. You don’t need another pairing code.
 
 Short SSH commands across projects share one connection to that host. The app manages its own private socket and closes it on quit or host change. You don't need to edit your SSH settings. If sharing is unavailable, commands can connect separately. Chief chat keeps its own connection.
 
-Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
+Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Use **Retry** to check again. Hover over the time for details.
+
+The window shows one connection problem at a time. For a command, click
+**Copy Command** and run it on the mini. To see which grant you need,
+open a decision, hand-in review, settings confirmation or Chief chat.
 
 You can decide on a packet or review an opened hand-in from the copy on
 screen, even during a refresh. The mini checks whether that packet changed
@@ -1204,8 +1204,8 @@ outcomes on the mini. Requests stay with the original sign-in and project
 history. The app never switches connections on its own. With **SSH**, the
 app tries once and reports an uncertain result without resending.
 
-**Project Settings** still needs a current read. If “Syncing…” lasts more
-than eight seconds or a read fails, choose **Retry** to read again. The
+**Project Settings** still needs a current read before you can confirm a save.
+Choose **Reload settings** to read again. The
 app reports a settings save and server restart separately and never repeats
 an uncertain restart. Private copies live under `~/Library/Application Support/Shape Manipulator`
 in `ReadCache`, `Inbox/Briefs` and `PendingChanges`.

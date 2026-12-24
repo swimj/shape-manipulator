@@ -4,7 +4,6 @@ struct ProjectSettings: View {
     let connection: Connection
     let connectionChange: Int
     let ready: Bool
-    let serviceRead: ActionRead
     let serviceFailure: ReadFailure?
     let reconnect: () -> Void
     @Binding var drafts: [Connection: SettingsDraft]
@@ -14,11 +13,11 @@ struct ProjectSettings: View {
     @ViewState private var selected: SettingEdit?
     @ViewState private var confirming = false
     @ViewState private var failure: ReadFailure?
+    @ViewState private var needsUpdate = false
     @ObservedObject private var contact = MiniContact.shared
     @ObservedObject private var transport = ReadTransport.shared
     private var blocked: String? { transport.blocked(connection.instance, .settings) }
     private var unreachable: Bool { contact.unreachable.contains(connection) }
-    @ViewState private var reading = false
     @ViewState private var attempt = 0
     @ViewState private var catalog: ModelCatalog?
     @ViewState private var research: [String: ModelCatalog] = [:]
@@ -29,12 +28,6 @@ struct ProjectSettings: View {
     private var draft: SettingsDraft? { drafts[connection] }
     private var needsResearchCatalog: Bool {
         (draft?.base ?? settings)?.groups.contains { $0.rows.contains { $0.modelEfforts == true } } == true
-    }
-
-    private var saveRead: ActionRead {
-        if !ready { return serviceRead }
-        return ActionRead(current: read?.live == true && !unreachable, running: reading,
-                          failed: failure != nil || unreachable)
     }
 
     private func reload() {
@@ -50,30 +43,22 @@ struct ProjectSettings: View {
         VStack(spacing: 0) {
             HStack {
                 Text(verbatim: connection.instance).font(.headline)
-                if let saved = read?.latest, !unreachable {
+                if let saved = read?.latest {
                     ReadStatus(updated: saved.fetchedAt, failure: serviceFailure ?? failure)
                 }
                 Spacer()
-                if ready && (loadingCatalog || loadingResearch) {
-                    ProgressView("Loading models…").controlSize(.small)
-                } else if ready, catalog == nil || (needsResearchCatalog && research.isEmpty) ||
+                if ready, !loadingCatalog, !loadingResearch, catalog == nil || (needsResearchCatalog && research.isEmpty) ||
                             research.values.contains(where: { $0.error != nil }) {
                     Button("Retry catalogs") { catalogAttempt += 1 }
                         .help("Some model choices are unavailable. You can still enter values manually.")
                 }
                 Button("Reload settings", systemImage: "arrow.clockwise", action: reload)
-                    .disabled((settings == nil && failure == nil && serviceFailure == nil) || draft?.saving == true)
+                    .disabled((settings == nil && failure == nil && serviceFailure == nil && !needsUpdate) || draft?.saving == true)
             }.padding()
-            if unreachable, let saved = read?.latest {
-                ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: serviceFailure ?? failure).padding(.bottom, 8)
-            }
-            if let failure = serviceFailure ?? failure {
-                ReadProblem(failure: failure, saved: settings != nil).padding(.horizontal)
+            if let failure {
+                ReadProblem(failure: failure).padding(.horizontal)
             }
             Divider()
-            if let blocked, draft?.saving != true, !transport.awaitingAccess {
-                Text(verbatim: blocked).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
-            }
             if let draft {
                 HStack {
                     if draft.saving {
@@ -83,12 +68,9 @@ struct ProjectSettings: View {
                              "Unsaved changes (\(draft.edits.count))" : "Checking save…").fontWeight(.semibold)
                     }
                     Spacer()
-                    if !draft.saving, !stale, blocked == nil || transport.awaitingAccess {
-                        ActionReadStatus(read: saveRead, retry: reload)
-                    }
                     Button("Discard") { drafts[connection] = nil }
                     Button("Save…") { confirming = true }
-                        .buttonStyle(.borderedProminent).disabled(blocked != nil || !ready || unreachable || read?.canSave(draft) != true)
+                        .buttonStyle(.borderedProminent).disabled(stale || draft.pendingSave != nil)
                 }.padding().disabled(draft.saving)
                 if stale {
                     Text("Settings changed on the mini. Discard this draft to review the reloaded values.")
@@ -104,20 +86,21 @@ struct ProjectSettings: View {
             }
             if let base = draft?.base ?? settings {
                 settingsList(draft ?? SettingsDraft(base))
-            } else if failure == nil && serviceFailure == nil {
-                ProgressView("Reading settings…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if failure == nil {
+                Text("No saved settings available.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .preference(key: MiniUpdateRequired.self, value: needsUpdate)
         .task(id: ready ? catalogAttempt : nil) {
             guard ready else { return }
-            loadingCatalog = true
+            loadingCatalog = catalog == nil
             let result = try? await connection.modelCatalog()
             guard !Task.isCancelled else { return }
             catalog = result?.names.isEmpty == false ? result : nil
             loadingCatalog = false
         }
         .task(id: ready && needsResearchCatalog ? catalogAttempt : nil) {
-            loadingResearch = needsResearchCatalog
+            loadingResearch = needsResearchCatalog && research.isEmpty
             guard ready, needsResearchCatalog else { return }
             let choices = try? await connection.researchCatalog()
             guard !Task.isCancelled else { return }
@@ -132,22 +115,20 @@ struct ProjectSettings: View {
             read?.invalidate()
             guard ready else { return }
             while !Task.isCancelled {
-                reading = true
                 do {
                     let result = try await connection.settings()
                     try Task.checkCancellation()
-                    reading = false
                     try read?.record(result)
                     if failure != nil, catalog == nil, !loadingCatalog { catalogAttempt += 1 }
                     failure = nil
+                    needsUpdate = false
                     guard ReadTransport.shared.active else { return }
                     try await Task.sleep(for: .seconds(60))
                 } catch {
                     guard !Task.isCancelled else { return }
-                    reading = false
                     let detail = error.localizedDescription
                     if detail.contains("unrecognized arguments: --json") {
-                        failure = ReadFailure(ConnectionError.message("Settings requires a newer version of sm on the mini."))
+                        needsUpdate = true
                         return
                     }
                     read?.invalidate()
@@ -246,7 +227,7 @@ struct ProjectSettings: View {
         }
         .sheet(isPresented: $confirming) {
             ConfirmSettings(instance: connection.instance, draft: current, blocked: blocked,
-                            read: saveRead, retry: reload,
+                            stale: stale,
                             canSave: ready && !unreachable && read?.canSave(current) == true) { restart in
                 save(current, restart: restart)
             }
@@ -279,7 +260,7 @@ struct ProjectSettings: View {
                     : error.localizedDescription
                 drafts[connection]?.saving = false
                 drafts[connection]?.failure = message
-                drafts[connection]?.failureDetail = error.localizedDescription
+                drafts[connection]?.failureDetail = error is TransportFailure ? nil : error.localizedDescription
                 return
             }
             drafts[connection] = nil
@@ -303,8 +284,7 @@ private struct ConfirmSettings: View {
     let instance: String
     let draft: SettingsDraft
     let blocked: String?
-    let read: ActionRead
-    let retry: () -> Void
+    let stale: Bool
     let canSave: Bool
     let save: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -324,16 +304,12 @@ private struct ConfirmSettings: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 320)
-            if let blocked { Text(verbatim: blocked).font(.callout).textSelection(.enabled) }
+            WritePrompt(blocked: blocked)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if !canSave && blocked == nil {
-                    if read == .ready {
-                        Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ActionReadStatus(read: read, retry: retry)
-                    }
+                if stale {
+                    Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave || blocked != nil)
             }

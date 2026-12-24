@@ -537,7 +537,7 @@ final class HandinReview: ObservableObject, Identifiable {
     @Published private(set) var uncertain = false
     @Published private(set) var stillPending = false
     @Published private(set) var changeError: String?
-    @Published private(set) var readFailed = false
+    @Published private(set) var readFailure: ReadFailure?
     @Published private(set) var outcome: HandinResult?
     @Published var wording = ""
     @Published var reason = ""
@@ -617,9 +617,9 @@ final class HandinReview: ObservableObject, Identifiable {
             }
             if uncertain { stillPending = brief.state == .pending }
             uncertain = false
-            readFailed = false
+            readFailure = nil
         } catch {
-            readFailed = true
+            if !Task.isCancelled { readFailure = ReadFailure(error) }
         }
         if readAgain {
             readAgain = false

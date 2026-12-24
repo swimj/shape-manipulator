@@ -282,7 +282,7 @@ checkComposer(chat)
 
 precondition(chat.stateLabel == "Working…")
 try await eventually { chat.ready && chat.pending.first?.reason == "needs approval" }
-precondition(chat.busy && chat.screen == "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nhello again")
+precondition(chat.busy && chat.screen == "You\nfirst\n\nChief\nhello again")
 chat.answer(chat.pending[0], allow: false)
 try await eventually { !chat.busy }
 chat.draft = "second"
@@ -319,7 +319,7 @@ precondition(chat.screen.contains("took over") && attempts.isEmpty && chat.sessi
 // A live handover and one discovered after sleep both start from this same screen.
 let old = "4846f0ef-a35a-4f6e-9755-1a73fbcc9b5f"
 let next = "a5730ef1-6c5e-431e-8721-179db00951d6"
-let before = "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nold answer"
+let before = "You\nfirst\n\nChief\nold answer"
 let after = before + "\n\nYou\nsecond\n\nChief\nnew answer"
 let oldChat = """
 echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
@@ -445,7 +445,7 @@ let paged = ChiefChat(connection, defaults: defaults) { _, args in
 }
 paged.reattach()
 try await eventually { paged.ready && paged.screen.contains("old answer") }
-let recent = "You\nold question\n\n2 tools · Read, Grep\n\nChief\nold answer\n\nConnected · Claude"
+let recent = "You\nold question\n\n2 tools · Read, Grep\n\nChief\nold answer"
 precondition(!paged.busy && paged.screen == recent && paged.hasEarlier && !paged.loadingHistory)
 let recentBlocks = paged.transcript.blocks
 paged.loadEarlier()
@@ -486,7 +486,7 @@ let replayed = ChiefChat(connection, defaults: defaults) { _, args in
 }
 replayed.reattach()
 try await eventually { replayed.ready }
-precondition(!replayed.loadingHistory && replayed.hasEarlier && replayed.screen == "Connected · Claude\n\nYou\nalready here")
+precondition(!replayed.loadingHistory && replayed.hasEarlier && replayed.screen == "You\nalready here")
 replayed.detach()
 defaults.removeObject(forKey: connection.chiefSessionKey)
 
@@ -516,7 +516,7 @@ empty.reattach()
 try await eventually { !empty.running }
 empty.reattach()
 try await eventually { empty.ready && empty.screen.contains("while away") }
-precondition(empty.screen == "Chief\nwhile away\n\nConnected · Claude")
+precondition(empty.screen == "Chief\nwhile away")
 empty.detach()
 defaults.removeObject(forKey: connection.chiefSessionKey)
 
@@ -656,7 +656,7 @@ for asleep in [false, true] {
         upgraded.wake()
     }
     try await eventually { steps.count == 2 && upgraded.ready }
-    let prefix = asleep ? "You\nfirst\n\nChief\nold answer\n\nConnected · Claude Pro" : before
+    let prefix = before
     let expected = prefix + "\n\nYou\nsecond\n\nChief\nnew answer"
     precondition(upgraded.screen == prefix && upgraded.session == sid)
     upgraded.draft = "second"
@@ -826,7 +826,7 @@ a.reattach()
 try await eventually { a.ready }
 a.draft = "keep this"
 let original = a.transcript.blocks
-a.transcript.readingBlock = original[1].id
+a.transcript.readingBlock = original[0].id
 a.detach()
 let b = chats.chat(for: other)
 b.reattach()
@@ -839,7 +839,7 @@ precondition(defaults.string(forKey: elsewhere.chiefSessionKey) == nil)
 b.detach()
 let returned = chats.chat(for: connection)
 precondition(returned === a && returned.screen == before && returned.session == sid && returned.draft == "keep this")
-precondition(returned.transcript.readingBlock == original[1].id)
+precondition(returned.transcript.readingBlock == original[0].id)
 returned.reattach()
 try await eventually { returned.ready }
 let group = returned.transcript.blocks.last!
@@ -849,19 +849,19 @@ returned.reattach()
 precondition(returned.transcript.blocks.last === group)
 try await eventually { returned.ready }
 let blocks = returned.transcript.blocks
-precondition(blocks.count == 6 && zip(original, blocks).allSatisfy { $0 === $1 })
-precondition(blocks[3] === group && group.toolSummary == "3 tools · packet_get ×3")
+precondition(blocks.count == 5 && zip(original, blocks).allSatisfy { $0 === $1 })
+precondition(blocks[2] === group && group.toolSummary == "3 tools · packet_get ×3")
 precondition(group.tools == Array(repeating: "mcp__sm__packet_get", count: 3))
-precondition(blocks[4].tools == ["Read"] && blocks[5].text == "**bold** and `code`")
+precondition(blocks[3].tools == ["Read"] && blocks[4].text == "**bold** and `code`")
 precondition(chats.chat(for: other).session == next && !b.running)
 // A live unrelated replacement rejects the stale cursor. Discover without starting a host.
 returned.detach()
 returned.reattach()
 try await eventually { returned.ready }
-precondition(switches.isEmpty && returned.session == next && returned.transcript.blocks.count == 1)
+precondition(switches.isEmpty && returned.session == next && returned.transcript.blocks.isEmpty)
 returned.detach()
 
-let formatted = Markdown(blocks[5].text + "\n\n- one\n- [two](https://example.org)\n\n" +
+let formatted = Markdown(blocks[4].text + "\n\n- one\n- [two](https://example.org)\n\n" +
                          "```swift\nlet n = 1\n```")
 precondition(formatted.blocks.count == 4)
 let spans = formatted.blocks[0].text.runs
@@ -1082,7 +1082,7 @@ func checkOfflineChat() async throws {
     restored.sleep()
     restored.wake()
     try await eventually { steps.count == 2 && restored.connectionFailure != nil }
-    precondition(!restored.canSubmit && restored.connectionFailure?.message(saved: true) == nil)
+    precondition(!restored.canSubmit && restored.connectionFailure?.message == nil)
     precondition(!MiniContact.shared.unreachable.contains(project))
     func savedChat() -> ChiefChat {
         ChiefChat(project, defaults: defaults, store: store) { _, _ in fatalError("Unexpected SSH") }
@@ -1246,7 +1246,7 @@ func checkAutomaticResume() async throws {
     chat.activate()
     try await eventually { chat.ready }
     chat.draft = "unsent"
-    chat.transcript.readingBlock = chat.transcript.blocks[1].id
+    chat.transcript.readingBlock = chat.transcript.blocks[0].id
     chat.detach()
     chat.activate() // Back to the same pane after detached expiry.
     try await eventually { chat.ready }

@@ -1,8 +1,5 @@
 import SwiftUI
 
-// Use the property wrapper on Command Line Tools installations without SwiftUI macros.
-typealias ViewState<Value> = SwiftUI.State<Value>
-
 /// Renders agent-written markdown as native text: headings, lists, quotes, code and inline styles.
 struct Markdown: View {
     struct Block {

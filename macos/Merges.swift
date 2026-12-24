@@ -151,7 +151,7 @@ final class MergesModel: ObservableObject {
             live.remove(connection)
             let detail = error.localizedDescription
             errors[connection] = detail.contains("invalid choice: 'merges'")
-                ? ReadFailure(ConnectionError.message("Update sm on the mini for merge history. Recent merges are available in Work."))
+                ? ReadFailure(ConnectionError.message("Recent merges are available in Work."), needsUpdate: true)
                 : ReadFailure(error)
         }
     }

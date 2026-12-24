@@ -115,8 +115,8 @@ do {
     fatalError("Expected a failed heartbeat")
 } catch {
     let failure = ReadFailure(error)
-    precondition(failure.detail.contains("no route") && failure.message(saved: true) == nil)
-    precondition(failure.message(saved: false) != nil)
+    precondition(failure.detail.contains("no route") && failure.message == nil)
+    precondition(failure.help == nil)
 }
 precondition(contact.unreachable == [project])
 contact.record(second, reached: true)
@@ -150,11 +150,56 @@ do {
     try await SSHRead(kind: "config", connection: project).run(rejected, timeout: 5) { _ in () }
     fatalError("Expected a rejected save")
 } catch {
-    precondition(ReadFailure(error).message(saved: true) == "Revision changed")
+    precondition(ReadFailure(error).message == "Revision changed")
 }
 precondition(contact.unreachable.isEmpty && !rebuilt.isLive(project, through: seq))
 let today = Date()
 let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
-precondition(ReadStatus.label(today, unreachable: false) == "Updated " + today.formatted(date: .omitted, time: .shortened))
-precondition(ReadStatus.label(yesterday, unreachable: true) ==
-             "Can’t reach the mini · Updated " + yesterday.formatted(date: .abbreviated, time: .shortened))
+precondition(ReadStatus.label(today) == "Updated " + today.formatted(date: .omitted, time: .shortened))
+precondition(ReadStatus.label(yesterday) ==
+             "Updated " + yesterday.formatted(date: .abbreviated, time: .shortened))
+
+// Cross every service stop with independent verification, version, contact,
+// both grants and the current interaction. Even a cached denial stays quiet
+// when browsing. Every outcome has exactly one action.
+func checkConnectionStatus() {
+    let device = "1234567890abcdef12345678"
+    let stops: [(ClientError?, ConnectionStatus?, ConnectionStatus.Action?)] = [
+        (nil, nil, nil), (.revoked, .signIn, .preferences), (.differentMini, .differentMini, .preferences),
+        (.redirect, .address, .preferences), (.address, .address, .preferences), (.keychain, .keychain, .keychain),
+        (.update, .update, .copy("sm upgrade"))
+    ]
+    let grants: [Bool?] = [nil, false, true]
+    for (problem, stopped, action) in stops {
+        precondition(stopped?.action == action)
+        for verification: ClientError? in [nil, .unchecked, .update, .redirect, .address] {
+            for mask in 0..<4 {
+                let offline = mask & 1 != 0, old = mask & 2 != 0
+                let global: ConnectionStatus? = stopped ?? (verification == .redirect || verification == .address ? .address :
+                    old || verification == .update ? .update :
+                    offline ? .unreachable : verification != nil ? .verify : nil)
+                for write in grants {
+                    for chat in grants {
+                        for need: ConnectionStatus.Need? in [nil, .write, .chat] {
+                            let status = ConnectionStatus.choose(problem: problem, verification: verification,
+                                unreachable: offline, needsUpdate: old, need: need, device: device, write: write, chat: chat)
+                            let local: ConnectionStatus? = need == .write && write == false ? .write(device) :
+                                need == .chat && chat == false ? .chat(device) : nil
+                            precondition(status == (global ?? local))
+                            let queued = ConnectionStatus.choose(problem: problem, verification: verification,
+                                unreachable: offline, needsUpdate: old, need: need, device: device, write: write,
+                                chat: chat, pendingWrite: true)
+                            precondition(queued == (global ?? (write == false ? .write(device) : local)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    precondition(ConnectionStatus.write(device).action == .copy("sm client grant-write " + device))
+    precondition(ConnectionStatus.chat(device).action == .copy("sm client grant-chat " + device))
+    precondition(ConnectionStatus.unreachable.action == .retry && ConnectionStatus.verify.action == .check)
+    precondition(ConnectionStatus.choose(problem: nil, verification: nil, unreachable: false, needsUpdate: false,
+                 need: .write, device: "sm-device.secret", write: false, chat: false) == nil)
+}
+checkConnectionStatus()
