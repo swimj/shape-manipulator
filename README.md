@@ -1363,8 +1363,20 @@ project. When the Mac app is in front, Chief resumes your last hosted conversati
 automatically in the Chief tab or beside a proposal. This works on launch, Back,
 Esc, project switch, wake, network recovery and after a reload or an
 optional idle timeout. You can read and draft offline.
-Send is disabled until the chat is live. If delivery is uncertain, check the transcript before
-sending again. The app never resends a message on its own.
+
+With the **client service** and chat permission, press **Send** at any time
+in Chief or beside a proposal. The app saves the message and its files
+privately on this Mac before clearing the composer. You can quit and return
+to the chat without losing them. Messages show **Sending…** and go in order
+when this Mac has control and Chief is ready. **Cancel** is available until
+delivery may have begun. The app removes its waiting copy after confirmation
+or discard. Text and files you haven’t submitted stay in memory.
+
+After five minutes, choose **Send now** or **Discard**. Sleep and time
+closed count. Waiting for a turn while connected doesn’t. If you start a
+different conversation, choose **Send here** to move a waiting message
+into it. With **SSH**, Send still requires a live, idle chat. Check the
+transcript before sending again if an SSH reply is lost.
 
 After **Stop** on any device, choose **Resume** in the chat. You’ll also see
 **Resume** if the mini can’t confirm why Chief stopped or three attempts fail.
@@ -1398,11 +1410,11 @@ choosing **Allow** or **Deny**. Both Mac connections show the mini’s local
 paths in messages and prompts. The phone replaces them with `[local path]`.
 Credentials stay redacted on both devices.
 
-With the client service selected, the Mac saves a private receipt lookup before
-sending a message, upload, permission answer, interrupt or stop. It contains
-no message text or file contents. Only confirmed delivery clears the submitted
-draft and files. If the outcome stays uncertain, check the conversation before
-choosing **I’ve checked** and deciding whether to send again.
+If a service reply is lost, the Mac checks the mini’s receipt. It can try a
+message again once the mini confirms it didn’t go through. If time runs out
+first, choose **Check receipt**. If delivery stays uncertain, check the
+conversation on the mini before removing your local copy. Permission answers,
+Interrupt and Stop always need a live chat.
 
 The mini reloads Chief automatically if its launch changes. This includes a
 new sm release, updated instructions, adding a managed service, a new attachment

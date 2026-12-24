@@ -491,9 +491,9 @@ current packet, pending review or settings revision. If no request was
 admitted, reserve its ID under the project writer or config lock and
 record `409 request_not_received`. This prevents a delayed original from
 running. An ordinary POST without the header can execute on first receipt.
-Only a Mac decision or review with time left on the confirmation may use
-a fresh ID automatically, and only after the mini has reserved the missed
-ID. A stale result always requires another review. Phone actions and settings
+A Mac decision, review or [queued Chief message](#delivering-chief-messages)
+with time left may use a fresh ID automatically after the mini reserves
+the missed ID. A stale result always requires another review. Phone actions and settings
 saves require a fresh confirmation after a miss. The server returns a JSON
 `error` for failures.
 
@@ -704,9 +704,16 @@ the original command for the binding. An ordinary command requires a lease,
 so a compact lookup can never run as a command. Full-body receipt lookups
 also work on the native route.
 
-If the ID has no binding, reserve it under the same project
+The Mac includes `X-Sm-Deliver-By` on each original message or upload,
+in Unix milliseconds. After receiving the full body and taking the project
+send lock, check the deadline on a new admission before forwarding to the
+host. Record and replay `409 delivery_expired` for a late request. This
+header limits admission only. It stays out of the fingerprint and lookup.
+Accept requests without the header from clients without a queue.
+
+If a receipt lookup finds no binding, reserve the ID under the same project
 send lock and return `409 request_not_received` for it, even on a late
-arrival of the original. Never dispatch a new action from a retry.
+arrival of the original. Never dispatch a new action from a lookup.
 For an existing binding with no recorded result, query only the original
 host stream for its receipt. Never reissue the action. Return 409
 `delivery_unknown` when neither side can confirm delivery, including an
@@ -3655,7 +3662,8 @@ streaming, session and stream UUIDs, the last complete sequence, the number of
 earlier blocks retained across resets and the history cursor. The app checks the
 saved session UUID in user defaults for this connection before restoring the file.
 Starting fresh or changing the saved conversation removes the previous file.
-Drafts, selected files, permission requests and reading position stay in memory.
+Unsubmitted drafts, their selected files, permission requests and reading
+position stay in memory. Submitted service messages have a separate private queue.
 
 On proposals, packets in discussion and deferred packets, **Discuss with Chief**
 opens the same chat beside Work, or below it in a narrow window. Both panes scroll
@@ -3671,8 +3679,8 @@ The pane stays open through Back to Work, opening another packet and refreshing
 the selected packet by ID after a decision. Only another Discuss adds a packet
 to the draft. Close the pane to use the full width for Work. The pane choice
 stays in memory per project. Switching between the pane and Chief (⌘1) keeps
-one connection, transcript, draft and set of controls. In a short stacked pane a
-pending approval temporarily takes the composer's space to show the command.
+one connection, transcript, draft, message queue and set of controls. Only
+on SSH can an approval temporarily take the composer's space in a short pane.
 
 [See a review beside the brief](proposal-review.png) or
 [below the brief in a narrow window](proposal-review-narrow.png).
@@ -3732,12 +3740,15 @@ Confirmation warns that an active turn will end and pending permissions will be
 denied. For a live session the app sends `stop` and waits for `ended` before
 opening a fresh conversation. For HTTPS also require a positive Stop receipt.
 Loss of the stream or takeover cancels that launch.
-During reconnects, the transcript stays scrollable with the same quiet update time. The composer
-stays editable and explains the current step or action to take. Preserve the
-draft and files. For a rebuilt history, match the visible block by content.
+During reconnects, keep the transcript scrollable, the composer editable
+and the draft and files intact. Keep service controls in place through a
+short drop. Disable live actions at once, including any visible approval,
+and wait eight seconds before adding retry details. Explain what to do
+beside the composer when chat access, Stop or another owner blocks delivery.
+For a rebuilt history, match the visible block by content.
 
 The Chief composer accepts multiline plain text, files and images. Return sends
-nonblank text or at least one attachment when the chief is ready and idle.
+nonblank text or at least one attachment. SSH requires a ready, idle host.
 During composition, Return goes to the input method.
 Shift-Return and Option-Return insert a newline at the
 selection. Sending preserves whitespace and pasted paragraph breaks. The field
@@ -3750,28 +3761,68 @@ Use the paperclip to select multiple files, drop them on the message field or
 paste files or a screenshot. Each removable chip shows the name, size and an
 image thumbnail when available. The app keeps a private in-memory copy of each
 selection with the draft. It checks a maximum of 10 files, 10 MiB each and
-20 MiB combined before uploading. The app sends the copies only on submission.
-Keep the submitted text and files until the SSH echo or the service's positive
-delivery receipt. Allow 90 seconds for an upload request to cover the service's
-60-second upload window and host acknowledgement.
+20 MiB combined before accepting a message and checks the encoded header
+against the message limit. Allow 90 seconds for an upload request to cover
+the service's 60-second upload window and host acknowledgement.
 
-For service chat, save one [compact lookup](#chief-chat-over-https) per project
-in a 0600 file under `PendingChanges/Chief` with the same pairing scope and
-private directory rules as changes. Fail closed if it cannot be saved. Check
-only the receipt on reply loss or reopening with a pending record. Report a
-missed request separately from uncertain delivery. Keep the draft on either.
-Block new commands until delivery is known or Justin reviews an unknown outcome.
-Delete the recovery record on confirmation, refusal or that review.
+#### Delivering Chief messages
 
-Hiding Chief, switching projects, closing the window and sleep close the stream.
-Hidden chats make no requests. Reattachment to a known stream requests only
-events after the committed sequence. Duplicates are ignored. A rejected cursor
-can retry from zero. Replacements are staged until `caught_up`, including any
-numbered events after a reset. A resumed empty stream can wait for its first
-history page before replacing the displayed conversation. The app enables input
-only after replay and subscription confirmation. It never queues or retries
-messages, uploads or permission decisions. If an SSH relay closes before a user echo,
-the app warns about uncertain delivery and restores the text to an empty composer.
+With the client service selected, accept **Send** while connecting,
+resuming, catching up, working or disconnected in either Chief pane.
+Use the verified pairing’s last known chat grant for offline acceptance.
+A known denial explains how to grant access and keeps the draft. Require
+live permission for delivery.
+
+Keep the queue under `PendingChanges/Chief`, scoped to SSH host, origin,
+verified mini, device and project. Use 0700 directories and 0600 files.
+Save the selected bytes first, then atomically replace the ordered index
+with the text, file metadata, target, deadline and any receipt. Never log
+contents, save credentials or leases, or put queued data in ReadCache.
+On failure keep the draft and send nothing. After saving, clear the composer
+and show each message and its files as **Sending…** below the transcript.
+Restore even before connecting. Remove local copies promptly on confirmed
+delivery or discard. Clean up orphaned attachments after an interrupted write.
+
+Only the first message can leave. Wait for attachment, replay, subscription
+and an idle turn. Bind to the conversation UUID across stream changes.
+During startup bind to the specific opening and then the observed stream
+until its session is known. If continuity is uncertain or the conversation
+changed, require **Send here** for the current conversation or **Discard**.
+The queue never opens a chat, takes control or restarts a stopped Chief.
+Wait for **Take over**, **Resume** or a deliberate first start as appropriate.
+
+Allow **Cancel** until atomically saving the [compact lookup](#chief-chat-over-https)
+with that message. Use the current stream and lease and a fresh request ID.
+A user echo can replace the preview but only a positive receipt confirms
+delivery. On reply loss or a possible send found at launch, check only the
+original receipt. A reserved miss or a confirmed temporary refusal such
+as a lost lease permits a fresh attempt with the same deadline. Recheck
+readiness and ownership. Keep permanent refusals for review and discard.
+An unknown outcome blocks the queue. Offer another lookup or explicit
+removal of the local copy after Justin checks the mini. Never offer Cancel
+or repeat an uncertain send.
+
+Count five minutes from Send, including sleep and time closed. Pause only
+while waiting for a connected turn in the target conversation. Credit the
+wait when the turn ends or the stream closes. Check time just before each
+POST. On expiry ask for **Send now** with another five minutes or **Discard**.
+For a possible send offer **Check receipt** first. A miss leaves the
+expired message waiting for that decision.
+
+Permission answers, Interrupt and Stop still require live control. Keep
+their compact lookup separately and recover only by receipt. Resolve any
+older lookup without a message body the same way.
+
+#### Chief connection recovery
+
+Hiding Chief, switching projects, closing the window and sleep close the
+stream. Hidden chats make no requests. Reattachment to a known stream requests only events after the
+committed sequence. Duplicates are ignored. A rejected cursor can retry
+from zero. Stage replacements until `caught_up`, including numbered events
+after a reset. A resumed empty stream can wait for its first history page
+before replacing the displayed conversation. Never queue or retry SSH
+commands. If an SSH relay closes before a user echo, warn about uncertain
+delivery and restore the text to an empty composer.
 
 A clean idle reload, including a settings change, ends the host with
 `reason="upgrade"`. A matching stream and conversation
@@ -3792,11 +3843,15 @@ The app sends a blank line every 15 seconds with `--keepalive`. The relay consum
 those lines and detaches after 60 seconds of silence from the app, even if sshd
 still has the laptop's connection open. There is no chat turn deadline.
 
+#### Shared SSH commands
+
 Short commands across projects share a foreground OpenSSH control master on the configured host. Chief uses its own connection. Pass the sharing options on the command line, with strict host key checks, batch mode, forwarding disabled and host key updates off. Create a fresh mode-0700 directory under `/private/tmp` for the socket. Never use a socket from another launch or the user's SSH configuration. One idle session runs `exec /bin/cat >/dev/null` on the mini so that closing the app's pipe on a crash ends the master. On quit or host change, stop the app's clients and master and remove its directory.
 
 Concurrent callers share at most eight seconds of startup. The master uses a three-second server alive interval and a count of two. Replace an exited master on demand. If sharing is unavailable, including a refused session at the server limit, use a direct connection. A shared read that exits with SSH status 255 can try once directly within the original deadline. Never repeat a write. OpenSSH can itself fall back after giving the master the request. Send the write verb as the first line of a single unlinked input file. The master and client share its file offset. Require that complete line before invoking `sm`, leaving the hand-in JSON on stdin. If the reply is lost, report uncertainty and check the result with reads.
 
 Each SSH read has a 30-second wall-clock deadline that includes startup, fallback and sleep. On cancellation or timeout the app drops the result and sends SIGTERM to that command's SSH client, followed one second later by SIGKILL if it is still running. Other clients keep running. Completion follows the SSH process exit and can proceed while a helper still holds its output descriptor. Each command logs its kind, start, elapsed time and outcome in the laptop’s unified log. A marker on stderr records whether the remote shell reached the command invocation. Master startup alone supplies no evidence of project contact.
+
+#### Backlog and Work
 
 Backlog lists open and held intake items newest first, with their age since capture. Saved ideas stay out until opened. Held items show the hold reason. Each linked open tension appears with its title and question.
 
