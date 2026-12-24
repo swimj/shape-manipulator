@@ -297,3 +297,17 @@ def test_private_candidates_cannot_change_either_destination(project):
     assert core.wiki_read(CHIEF, "direction.md") == direction
     assert cli.main(["context", "publish"]) == 0
     assert files(folder) == before
+
+
+def test_private_arc_never_reaches_published_vision(project):
+    core, _, folder = project
+    content = "## Release vision — Spring\nPlant a garden."
+    core.context_write(CHIEF, "DIGEST.md", content)
+    plan = dict(coverage="part", goal="Private goal", in_scope="Private scope", out_of_scope="Tools",
+                stages=[{"id": "first", "name": "Private stage"}], current="first")
+    arc = core.arc_write(CHIEF, "create", plan=plan)
+    core.arc_progress(CHIEF, arc["seq"], "Private progress", "")
+    core.context_write(CHIEF, "DIGEST.md", content + "\nShare the harvest.")
+    assert "Share the harvest" in core.arc_get(CHIEF)["arc"]["vision_text"]
+    assert "Private" not in str(files(folder))
+    assert "Private" not in str(core.context_read(CHIEF, "DIGEST.md", history=True))

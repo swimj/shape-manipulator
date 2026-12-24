@@ -15,7 +15,7 @@ from dataclasses import replace
 from difflib import unified_diff
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import arcs
+from . import arcs, release_visions
 from .config import valid_route_name
 from .feedback_reply import CHECK_LIMIT, LIMIT_REASON
 from .ids import is_handle, short_handle
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS project_arc (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
     plan        TEXT NOT NULL,           -- current snapshot with ordered, stable stage keys
     seq         INTEGER NOT NULL,        -- plan or inventory changed
+    vision_seq  INTEGER NOT NULL DEFAULT 0,  -- latest linked section edit
     opening_seq INTEGER NOT NULL DEFAULT 0,
     side_since  INTEGER NOT NULL DEFAULT 0,
     side_count  INTEGER NOT NULL DEFAULT 0
@@ -276,6 +277,12 @@ CREATE TABLE IF NOT EXISTS packet_amendments (
     answer      TEXT NOT NULL,
     reply       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS release_visions (
+    path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,                 -- empty for duplicate headings
+    PRIMARY KEY (path, name)
+);
 CREATE TABLE IF NOT EXISTS context_documents (
     path        TEXT PRIMARY KEY,
     content     TEXT,                    -- null after deletion, retaining the version
@@ -367,7 +374,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 52
+INDEX_VERSION = 53
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -386,6 +393,7 @@ INDEX_TABLES: dict[str, str] = {
     "kickoff_guidance": "seq",
     "run_steers": "seq",
     "context_documents": "path",
+    "release_visions": "path, name",
     "wiki_pages": "path",
     "wiki_diffs": "seq",
     "pending_deltas": "seq",
@@ -687,6 +695,10 @@ def _arc(conn: sqlite3.Connection, e: Event) -> None:
         conn.execute("DELETE FROM hands_on_sessions")
         conn.execute("DELETE FROM project_arc")
     elif isinstance(plan := e.payload.get("plan"), dict):
+        old, _ = arcs.read(conn)
+        if (not old or old.get("id") != plan.get("id") or old.get("vision") != plan.get("vision")
+                or old.get("vision_path") != plan.get("vision_path")):
+            conn.execute("UPDATE project_arc SET vision_seq=0")
         conn.execute("""
             INSERT INTO project_arc(id, plan, seq) VALUES (1, ?, ?)
             ON CONFLICT(id) DO UPDATE SET plan=excluded.plan, seq=excluded.seq
@@ -1455,9 +1467,19 @@ def _context_document(conn: sqlite3.Connection, e: Event) -> None:
                 attachment_cleanup_at=NULL, cleanup_seq=NULL WHERE id=?
         """, (e.seq, e.subject, e.kind, source_id))
     written = e.kind == "context_written"
+    content = _str(e.payload.get("content")) if written else None
+    sections = release_visions.sections(content or "")
+    plan, _ = arcs.read(conn)
+    if plan and plan.get("vision_path") == e.subject:
+        body = sections.get(plan["vision"])
+        if body != release_visions.body(conn, plan):
+            conn.execute("UPDATE project_arc SET vision_seq=?", (e.seq if body else 0,))
+    conn.execute("DELETE FROM release_visions WHERE path=?", (e.subject,))
+    conn.executemany("INSERT INTO release_visions VALUES (?, ?, ?)",
+                     [(e.subject, name, body) for name, body in sections.items()])
     conn.execute(
         "INSERT OR REPLACE INTO context_documents (path, content, description, updated_seq) VALUES (?, ?, ?, ?)",
-        (e.subject, _str(e.payload.get("content")) if written else None,
+        (e.subject, content,
          _str(e.payload.get("description")) if written else None, e.seq),
     )
 

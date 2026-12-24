@@ -251,8 +251,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         intake += f", {saved} saved"
     out = [f"{name}: {intake}, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
     if plan:
-        arc = arcs.summary(plan)
-        out.extend([f"Arc: {arc['goal']} · {arc['stage']}", f"Progress: {arc['progress'] or '—'}",
+        arc = arcs.summary(store.conn, plan)
+        parts = [arc.get("goal")]
+        if "vision" in arc:
+            coverage = "Delivers" if arc["coverage"] == "delivers" else "Part of"
+            parts.append(f"{coverage} {arc['vision']} ({arc['vision_path']})")
+        parts.extend([arc.get("vision_issue"), arc["stage"]])
+        out.extend(["Arc: " + " · ".join(filter(None, parts)), f"Progress: {arc['progress'] or '—'}",
                     f"Unknowns: {arc['unknowns'] or '—'}", ""])
     sync = sync_status(store, datetime.now(UTC))
     timing = sync["next_at"] or "unscheduled"

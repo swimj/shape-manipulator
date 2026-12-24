@@ -7,12 +7,14 @@ import re
 import sqlite3
 from typing import TYPE_CHECKING
 
+from . import release_visions
 from .ids import new_id
 
 if TYPE_CHECKING:
     from .store import Store
 
-PLAN_FIELDS = {"goal", "in_scope", "out_of_scope", "stages", "current"}
+PLAN_FIELDS = {"in_scope", "out_of_scope", "stages", "current"}
+LINK_FIELDS = ("vision", "vision_path", "coverage")
 # Read the same membership before a release in the projector and on every policy check.
 PACED_PACKET = """(execution='attached' OR hands_on) AND state IN
     ('approved','queued','running','blocked','pr_open','merge_blocked','proposed','discuss')"""
@@ -95,12 +97,47 @@ def pace(db: sqlite3.Connection, dest: dict, hands_on: bool | None, limit: int |
     return {**dest, "saved": saved, "hands_on": hands_on}
 
 
-def _plan(fields: dict | None, old: dict | None) -> dict:
+def _with_goal(db: sqlite3.Connection, fields: dict, old: dict | None) -> dict:
     from .core import HandleError
 
-    if not isinstance(fields, dict) or set(fields) != PLAN_FIELDS:
-        raise HandleError("Supply the full plan with goal, in_scope, out_of_scope, stages and current")
-    for key in ("goal", "in_scope", "out_of_scope"):
+    choices = release_visions.choices(db)
+    coverage = fields.get("coverage")
+    if fields.keys() & LINK_FIELDS:
+        if coverage not in ("delivers", "part"):
+            raise HandleError("Choose coverage 'delivers' for the whole release vision or 'part' with a short goal")
+        if not choices:
+            raise HandleError("No release vision found. Supply a goal without coverage.")
+        if len(choices) > 1 and "vision" not in fields:
+            raise HandleError("Name the release vision from arc_get.release_visions")
+        matches = [v for v in choices if ("vision" not in fields or v["name"] == fields["vision"])
+                   and ("vision_path" not in fields or v["path"] == fields["vision_path"])]
+        if len(matches) != 1:
+            raise HandleError("Choose a current vision and vision_path from arc_get.release_visions")
+        fields = {**fields, "vision": matches[0]["name"], "vision_path": matches[0]["path"]}
+        if not release_visions.body(db, fields):
+            raise HandleError("The release vision is empty or duplicated in this document. Ask Justin which applies.")
+        if coverage == "delivers":
+            if "goal" in fields:
+                raise HandleError("Omit goal when the arc delivers the release vision")
+            return fields
+    elif choices and not (old and "vision" not in old and fields.get("goal") == old["goal"]):
+        raise HandleError("Choose coverage 'delivers' for the whole release vision (omit goal) "
+                          "or 'part' with a short goal. See arc_get.release_visions.")
+    if not isinstance(fields.get("goal"), str) or not fields["goal"].strip():
+        raise HandleError("goal must be nonempty text")
+    if coverage == "part" and len(fields["goal"]) > 400:
+        raise HandleError("Keep the part this arc covers to 400 characters")
+    return fields
+
+
+def _plan(db: sqlite3.Connection, fields: dict | None, old: dict | None) -> dict:
+    from .core import HandleError
+
+    if (not isinstance(fields, dict) or not PLAN_FIELDS <= fields.keys()
+            or fields.keys() - PLAN_FIELDS - {*LINK_FIELDS, "goal"}):
+        raise HandleError("Supply the full plan with in_scope, out_of_scope, stages, current and goal or coverage")
+    fields = _with_goal(db, fields, old)
+    for key in ("in_scope", "out_of_scope"):
         if not isinstance(fields[key], str) or not fields[key].strip():
             raise HandleError(f"{key} must be nonempty text")
     stages = fields["stages"]
@@ -117,7 +154,10 @@ def _plan(fields: dict | None, old: dict | None) -> dict:
         keys.add(stage["id"])
     if not isinstance(fields["current"], str) or fields["current"] not in keys:
         raise HandleError("current must be a stage ID in this plan")
-    return {**(old or {"id": new_id("arc"), "progress": "", "unknowns": ""}), **fields}
+    # Carry only private bookkeeping through an edit. A new link supersedes the old goal.
+    metadata = ({k: old[k] for k in ("id", "progress", "unknowns")} if old else
+                {"id": new_id("arc"), "progress": "", "unknowns": ""})
+    return {**metadata, **fields}
 
 
 def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
@@ -132,7 +172,7 @@ def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
     else:
         old = check_version(store.conn, seq)
     if action in ("create", "replace", "edit"):
-        new = _plan(plan, old if action == "edit" else None)
+        new = _plan(store.conn, plan, old if action == "edit" else None)
     elif action == "advance" and plan is None:
         remaining = later(old)
         if not remaining:
@@ -203,9 +243,31 @@ def short(value: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def summary(plan: dict) -> dict:
+def goal_view(db: sqlite3.Connection, plan: dict, *, full: bool = False) -> dict:
+    """Resolve for display only. Never pass this result to an event writer."""
+    result = {}
+    if "vision" in plan:
+        result.update({k: plan[k] if full else short(plan[k]) for k in LINK_FIELDS})
+        body = release_visions.body(db, plan)
+        if body is None:
+            result["vision_issue"] = "Vision renamed or removed. Ask which vision applies."
+        elif not body:
+            result["vision_issue"] = "Vision empty or duplicated. Ask which vision applies."
+        elif plan["coverage"] == "delivers":
+            result["goal"] = body if full else short(body)
+        elif full:
+            result["vision_text"] = body
+    elif (db.execute("PRAGMA user_version").fetchone()[0] >= 53  # Hooks may read before upgrade.
+          and db.execute("SELECT 1 FROM release_visions LIMIT 1").fetchone()):
+        result["vision_issue"] = "Ask which vision this arc delivers or covers in part."
+    if "goal" in plan:
+        result["goal"] = plan["goal"] if full else short(plan["goal"])
+    return result
+
+
+def summary(db: sqlite3.Connection, plan: dict) -> dict:
     stage = next(s for s in plan["stages"] if s["id"] == plan["current"])
-    return {"goal": short(plan["goal"]), "current": stage["id"], "stage": short(stage["name"]),
+    return {**goal_view(db, plan), "current": stage["id"], "stage": short(stage["name"]),
             "progress": short(plan["progress"]), "unknowns": short(plan["unknowns"]),
             "last_stage": not later(plan)}
 
@@ -229,6 +291,6 @@ def shaping(store: Store, plan: dict) -> dict:
     # Never inject the full inventory, bodies, or notes into a routine pass.
     saved = inventory(store, preview=True)
     names = {stage["id"]: stage["name"] for stage in plan["stages"]}
-    return {**summary(plan), "in_scope": short(plan["in_scope"]), "out_of_scope": short(plan["out_of_scope"]),
+    return {**summary(store.conn, plan), "in_scope": short(plan["in_scope"]), "out_of_scope": short(plan["out_of_scope"]),
             "next": [{"id": key, "name": short(names[key], 60)} for key in later(plan)[:4]],
             "saved": saved[:8], "more_saved": len(saved) > 8}
