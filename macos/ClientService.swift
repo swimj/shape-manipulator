@@ -114,10 +114,12 @@ final class ClientService: Sendable {
     private let endpoint: ServiceEndpoint
     private let session: URLSession
     private let token: String
+    private let log: ConnectionLog?
 
-    init(endpoint: ServiceEndpoint, token: String) {
+    init(endpoint: ServiceEndpoint, token: String, log: ConnectionLog? = nil) {
         self.endpoint = endpoint
         self.token = token
+        self.log = log
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -211,9 +213,24 @@ final class ClientService: Sendable {
         if path.last == "snapshot" || path.contains("handins") {
             request.setValue("1", forHTTPHeaderField: "X-Sm-History")
         }
-        let result = try await data(request, for: path == ["projects"] ? .projects : .read)
-        guard result.range(of: Data(token.utf8)) == nil else { throw ClientError.incompatible }
-        return result
+        let kind: ConnectionLog.Event = path == ["projects"] ? .projects : path.last == "snapshot" ? .snapshot : .other
+        return try await timedRead(kind) {
+            let result = try await data(request, for: path == ["projects"] ? .projects : .read)
+            guard result.range(of: Data(token.utf8)) == nil else { throw ClientError.incompatible }
+            return result
+        }
+    }
+
+    private func timedRead(_ kind: ConnectionLog.Event, _ read: () async throws -> Data) async throws -> Data {
+        let start = ContinuousClock.now
+        do {
+            let data = try await read()
+            await log?.read(kind, .ok, elapsed: start.duration(to: .now))
+            return data
+        } catch {
+            if !Task.isCancelled { await log?.read(kind, ConnectionReason(error), elapsed: start.duration(to: .now)) }
+            throw error
+        }
     }
 
     func validate(_ change: PendingChange) throws {
@@ -259,13 +276,14 @@ final class ClientService: Sendable {
         } catch { return .lost }
     }
 
-    func updates(after cursor: String, opened: @MainActor () async throws -> Void,
+    func updates(after cursor: String, baseline: Bool, trace: StreamTrace, opened: @MainActor () async throws -> Void,
                  receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         var request = try authorized(["updates"])
         request.setValue("1", forHTTPHeaderField: "X-Sm-Access")
+        if baseline { request.setValue("1", forHTTPHeaderField: "X-Sm-Baseline") }
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue(cursor, forHTTPHeaderField: "Last-Event-ID")
-        try await events(request, opened: opened, receive: receive)
+        try await events(request, trace: trace, opened: opened, receive: receive)
     }
 
     func chatRequest(_ project: String, mini: String, action: String? = nil, body: Data? = nil,
@@ -314,6 +332,13 @@ final class ClientService: Sendable {
 
     @MainActor
     func chatData(_ request: URLRequest) async throws -> Data {
+        if request.httpMethod == "GET" {
+            return try await timedRead(.chat) { try await chatResponse(request) }
+        }
+        return try await chatResponse(request)
+    }
+
+    private func chatResponse(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do { (data, response) = try await session.data(for: request) }
@@ -326,8 +351,12 @@ final class ClientService: Sendable {
         return data
     }
 
-    func events(_ request: URLRequest, opened: @MainActor () async throws -> Void = {},
+    @MainActor
+    func events(_ request: URLRequest, trace: StreamTrace, opened: @MainActor () async throws -> Void = {},
                 receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
+        try Task.checkCancellation()
+        trace.requesting()
+        let start = ContinuousClock.now
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         if request.httpMethod == "POST", (response as? HTTPURLResponse)?.statusCode != 200 {
@@ -340,14 +369,20 @@ final class ClientService: Sendable {
         }
         try check(response, for: .updates)
         try Task.checkCancellation()
+        let http = response as? HTTPURLResponse
+        let advertised = http?.value(forHTTPHeaderField: "X-Sm-Ping-Seconds") == "3"
+        // Keep the three-miss deadline on a quick path. Allow five misses
+        // after a slow open or repeated stalls, including retransmissions.
+        let slow = start.duration(to: .now) >= .milliseconds(250) || trace.retryFloor > 0
+        trace.connected(intermediary: advertised && http?.value(forHTTPHeaderField: "Via") != nil)
         try await opened()
-        guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Sm-Ping-Seconds") == "3" else {
-            return try await consume(bytes, receive: receive)
+        guard advertised else {
+            return try await consume(bytes, trace: trace, receive: receive)
         }
 
         // Watch the actual transfer, independent of frame boundaries and time
         // spent applying a batch. Leave slow handshakes and ordinary reads alone.
-        let watchdog = Task { [task = bytes.task] in
+        let watchdog = Task.detached { [task = bytes.task] in
             var count = task.countOfBytesReceived
             var last = ContinuousClock.now
             while !Task.isCancelled {
@@ -356,7 +391,7 @@ final class ClientService: Sendable {
                 if received != count {
                     count = received
                     last = .now
-                } else if last.duration(to: .now) >= .seconds(9) {
+                } else if last.duration(to: .now) >= .seconds(slow ? 15 : 9) {
                     task.cancel()
                     return true
                 }
@@ -364,7 +399,7 @@ final class ClientService: Sendable {
             return false
         }
         do {
-            try await consume(bytes, receive: receive)
+            try await consume(bytes, trace: trace, receive: receive)
         } catch {
             watchdog.cancel()
             if await watchdog.value { throw ServiceFailure.silent.transport }
@@ -372,16 +407,23 @@ final class ClientService: Sendable {
         }
     }
 
-    private func consume(_ bytes: URLSession.AsyncBytes,
+    private func consume(_ bytes: URLSession.AsyncBytes, trace: StreamTrace,
                          receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         var event = ServiceEvent()
         var line = Data()
+        var first = true
         for try await byte in bytes {
+            if first {
+                try Task.checkCancellation()
+                await trace.received(event: false)
+                first = false
+            }
             if byte == 13 { continue }
             guard line.count + event.data.count < 8 * 1024 * 1024 else { throw ClientError.incompatible }
             guard byte == 10 else { line.append(byte); continue }
             try Task.checkCancellation()
             if line.isEmpty {
+                await trace.received(event: !event.name.isEmpty)
                 if !event.name.isEmpty {
                     guard !event.id.contains(token), event.data.range(of: Data(token.utf8)) == nil else {
                         throw ClientError.incompatible
@@ -733,6 +775,7 @@ final class ReadTransport: ObservableObject {
 
     func select(_ host: String, account: ServiceAccount) {
         revision += 1
+        if account.enabled { connectionLog.resetEvidence() }
         client?.stop()
         client = nil
         opening?.cancel()
@@ -779,7 +822,7 @@ final class ReadTransport: ObservableObject {
             }
             let token = try await credentials.read(host, endpoint)
             try Task.checkCancellation()
-            return ClientService(endpoint: endpoint, token: token)
+            return ClientService(endpoint: endpoint, token: token, log: connectionLog)
         }
     }
 
@@ -1144,6 +1187,7 @@ struct ProjectPosition: Codable, Equatable {
 struct ProjectList: Codable, Equatable {
     var cursor: String
     var projects: [ProjectPosition]
+    var stream_baseline: Bool?
     var names: [String] { projects.map(\.project) }
 
     var valid: Bool {

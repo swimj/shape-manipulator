@@ -285,6 +285,7 @@ final class ChiefChat: ObservableObject {
 
     private let transport = ReadTransport.shared
     private lazy var trace = StreamTrace(.chief, log: transport.connectionLog)
+    private var reconnectOnly = false
     private var accessChanges: AnyCancellable?
     @Published private(set) var usingService = false
     @Published private(set) var serviceProblem: String?
@@ -437,6 +438,7 @@ final class ChiefChat: ObservableObject {
         hiddenDeadline?.cancel()
         self.foreground = foreground
         guard !opening, !running || retry != nil else { return }
+        if usingService, retry != nil, trace.retryFloor > 0 { return }
         restoreTranscript()
         automatic()
     }
@@ -457,7 +459,7 @@ final class ChiefChat: ObservableObject {
             sleeping = false
             running = false
             opening = false
-        } else if usingService && (opening || (running && retry == nil)) {
+        } else if usingService && (opening || (running && (retry == nil || trace.retryFloor > 0))) {
             return
         }
         automatic()
@@ -466,7 +468,7 @@ final class ChiefChat: ObservableObject {
     func retryNow() {
         // A hint can shorten a scheduled delay only. It cannot request a
         // takeover, undo Stop or start a conversation for a queued message.
-        guard usingService, retry != nil, throttle.allow() else { return }
+        guard usingService, retry != nil, trace.retryFloor == 0, throttle.allow() else { return }
         automatic()
     }
 
@@ -558,6 +560,8 @@ final class ChiefChat: ObservableObject {
             retryLater()
             return false
         }
+        // A transport retry can find a successor, but cannot launch one.
+        if usingService && reconnectOnly { pause("Stopped"); return false }
         guard visible, foreground, !sleeping else { pause("Stopped"); return false }
         // An older mini or a configured idle expiry can still need a client launch.
         guard resumeAttempts < 3 else {
@@ -736,12 +740,13 @@ final class ChiefChat: ObservableObject {
         opening = false
         guard canReconnect else { running = false; return }
         running = true
-        if immediately {
+        let floor = usingService ? trace.retryFloor : 0
+        if immediately && floor == 0 {
             automatic()
             return
         }
         retry = Task { [delay] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            do { try await Task.sleep(for: .seconds(max(delay, floor))) } catch { return }
             automatic()
         }
         checkHiddenStream()
@@ -752,7 +757,7 @@ final class ChiefChat: ObservableObject {
         hiddenDeadline?.cancel()
         hiddenDeadline = nil
         if usingService {
-            if attached { trace.close(.cancelled) }
+            trace.close(.cancelled)
             if ready {
                 pausedApproval = pending.first
             }
@@ -959,7 +964,7 @@ final class ChiefChat: ObservableObject {
             }
             attached = true
             if usingService {
-                trace.connected()
+                reconnectOnly = false
                 startingFresh = false
                 identifyConversation(stream: next)
             }
@@ -1341,6 +1346,8 @@ extension ChiefChat {
         opening = false
         cancelDeliveries()
         if box != outbox {
+            reconnectOnly = false
+            trace = StreamTrace(.chief, log: transport.connectionLog)
             echoedMessage = nil
             outbox = box
             messages = []
@@ -1402,6 +1409,7 @@ extension ChiefChat {
                     let found = try await link.status()
                     guard channel === link else { return }
                     status = found
+                    if found.running { reconnectOnly = true }
                     connectionFailure = nil
                     MiniContact.shared.record(connection, reached: true)
                     // Pin a first discovery even if Stop or a phone writer
@@ -1439,7 +1447,7 @@ extension ChiefChat {
                     }
                 }
                 requestedCursor = !fromStart && status?.running == true && status?.stream == cursor.stream
-                try await link.attach(mode, status: status, after: requestedCursor ? cursor.sequence : 0) { event in
+                try await link.attach(mode, status: status, after: requestedCursor ? cursor.sequence : 0, trace: trace) { event in
                     guard self.channel === link else { return false }
                     MiniContact.shared.record(self.connection, reached: true)
                     return self.receive(event)
@@ -1473,6 +1481,7 @@ extension ChiefChat {
 
     private func serviceFailed(_ error: Error, _ link: ClientChat) {
         guard channel === link else { return }
+        if attached { reconnectOnly = true }
         let reason = ConnectionReason(error)
         trace.failed(reason)
         guard !lostAccess(error, link) else { return }
@@ -1499,6 +1508,7 @@ extension ChiefChat {
         case is DecodingError, is ChatFailure, ClientError.incompatible:
             incompatible()
         default:
+            reconnectOnly = true
             MiniContact.shared.record(connection, reached: false)
             let failure = error as? TransportFailure ?? ServiceFailure(error).transport
             connectionFailure = ReadFailure(failure)

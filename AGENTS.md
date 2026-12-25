@@ -705,8 +705,12 @@ time closed. At expiry ask to send or discard. If uncertain, offer only a
 receipt check first. Never queue settings or repeat an uncertain restart.
 
 `macos/ClientUpdates.swift` follows one stream for every project, even
-with the window closed. Replay through a current baseline on wake or
-reconnect. Each saved cursor carries the full list to refresh on resume.
+with the window closed. Read the project list independently on startup,
+wake and reload. On reconnect use `X-Sm-Baseline: 1` with access and the
+cursor when the list advertised `stream_baseline`. Verify the same mini and
+grants. Replay through that target before publishing. Keep the last complete
+batch ID and pending resets together in memory across interrupted replays.
+Each saved cursor carries the full list to refresh on resume.
 Keep notice and merge cursors independent. On reload check `history_id`
 and sequence for resets. Clear affected reads before checkpointing the
 reset. Re-seed that Inbox silently. Catch changes arriving during reads.
@@ -722,14 +726,21 @@ and settings every minute. Refresh both on activation. Skip the SSH heartbeat
 and SSH interval polling in service mode. Test with the disposable mini in
 `tests/test_mac_client.py`. Only its test build accepts HTTP loopback.
 
-On both service streams advertise `X-Sm-Ping-Seconds: 3` and watch byte
-progress. Reconnect after nine seconds of silence. Keep the 30-second
-allowance without that header. Retry temporary HTTP failures. Preserve
-revocation, mini identity, ownership and Stop checks. Wake restores the
-streams. A usable path, activation or user input can interrupt backoff.
-Keep healthy streams and ongoing attempts intact. Use `macos/ConnectionLog.swift`
-for the 200 local events copied in Preferences. Store only times and fixed
-values. Exercise upgrade restarts with `tests/test_mac_recovery.py`.
+On both service streams advertise `X-Sm-Ping-Seconds: 3`. Bound native sends
+to six seconds and phone sends to three. Watch byte progress. Allow nine
+seconds of silence, 15 after a slow open or repeated stalls and 30 without
+the header. Retry an isolated silent drop at once. After repeated stalls
+wait at least five, 15 then 45 seconds until data keeps flowing beyond the
+initial events. A usable path, activation or user input can interrupt ordinary
+backoff. Keep healthy streams and ongoing attempts intact. Recover on wake.
+Preserve revocation, mini identity, ownership and Stop checks. A transport
+retry can only reconnect to a running Chief. Use `macos/ConnectionLog.swift`
+for the 200 local stream and read events copied in Preferences. Store only
+times and fixed values including byte and event progress. Require repeated
+empty streams with an intermediary and quick successful reads before a
+single buffering hint. Keep proxy details out of logs. Exercise slow paths,
+buffering, replay and upgrade restarts in `tests/test_mac_recovery.py` and
+the named release checks.
 
 The workspace shows one full-width view at a time. Chief (⌘1), Work (⌘2) and Inbox (⌘3)
 share the toolbar picker. More views opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity

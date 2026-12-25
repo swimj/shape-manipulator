@@ -30,7 +30,8 @@ from .store import dumps, open_reader
 
 LOOPBACK = "127.0.0.1"
 POLL_SECONDS = 1.0
-SEND_TIMEOUT = 3
+SEND_TIMEOUT = 6
+PHONE_SEND_TIMEOUT = 3
 PING_SECONDS = 3
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -220,8 +221,17 @@ async def _pair(request: Request, store: ClientStore, *, phone: bool = False) ->
     return JSONResponse(issued, headers=NO_STORE)
 
 
+async def _projects(store: ClientStore, session: dict, *, phone: bool = False) -> dict:
+    projects = await asyncio.to_thread(store.projects)
+    projects.update(session)
+    if not phone:
+        projects.update(mini_id=store.mini_id, receipt_only=True, mac_chat=True, mac_delivery=True,
+                        stream_baseline=True)
+    return projects
+
+
 async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: Callable[[], bool], *,
-                  report_access: bool = False):
+                  report_access: bool = False, include_baseline: bool = False):
     if cursor is None:
         baseline = await asyncio.to_thread(store.projects)
         cursor = baseline["cursor"]
@@ -236,8 +246,12 @@ async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: 
             if not session:
                 return
             if session != access:
+                if access is None and include_baseline:
+                    # This is the replay target, never a resumable SSE ID.
+                    yield {"event": "baseline", "data": json.dumps(await _projects(store, session))}
+                else:
+                    yield {"event": "access", "data": json.dumps(session)}
                 access = session
-                yield {"event": "access", "data": json.dumps(session)}
         elif not await asyncio.to_thread(store.authorize, digest, touch=touch):
             return
         if touch:
@@ -257,11 +271,12 @@ async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: 
             await asyncio.sleep(POLL_SECONDS)
 
 
-def _stream(events) -> EventSourceResponse:
+def _stream(events, *, phone: bool) -> EventSourceResponse:
     # Advertise on the stream itself. A baseline can come from a different
     # version of the service when an upgrade crosses the two requests.
     headers = {**NO_STORE, "X-Sm-Ping-Seconds": str(PING_SECONDS)}
-    return EventSourceResponse(events, headers=headers, ping=PING_SECONDS, send_timeout=SEND_TIMEOUT)
+    return EventSourceResponse(events, headers=headers, ping=PING_SECONDS,
+                               send_timeout=PHONE_SEND_TIMEOUT if phone else SEND_TIMEOUT)
 
 
 def application(bind: Settings) -> Router:
@@ -347,7 +362,7 @@ def application(bind: Settings) -> Router:
             body = await run_in_threadpool(bridge.status)
         elif action == "attach":
             events = await bridge.attach(await _json(request, 1024))
-            return _stream(events)
+            return _stream(events, phone=phone)
         elif action == "message" and request.headers.getlist("content-type") == ["application/octet-stream"]:
             # Bound buffered uploads per project. Never queue a permission or a
             # takeover behind a device that's still sending the body.
@@ -456,18 +471,15 @@ def application(bind: Settings) -> Router:
             if not fresh():
                 return _error(503, "unavailable")
             if path == "/v1/projects":
-                projects = await asyncio.to_thread(store.projects)
-                projects.update(session)
-                if not phone:
-                    projects.update(mini_id=store.mini_id, receipt_only=True, mac_chat=True, mac_delivery=True)
-                return JSONResponse(projects, headers=NO_STORE)
+                return JSONResponse(await _projects(store, session, phone=phone), headers=NO_STORE)
             cursors = request.headers.getlist("last-event-id")
             if len(cursors) > 1:
                 return _error(400, "invalid_cursor")
             # Older native readers reject unrecognized event names.
             events = _events(store, digest, cursors[0] if cursors else None, fresh,
-                             report_access=phone or request.headers.get("x-sm-access") == "1")
-            return _stream(events)
+                             report_access=phone or request.headers.get("x-sm-access") == "1",
+                             include_baseline=not phone and bool(cursors) and request.headers.get("x-sm-baseline") == "1")
+            return _stream(events, phone=phone)
         if match := re.fullmatch(r"/v1/projects/([^/]+)/(.+)", path):
             name, view = match.groups()
             async with (catalogs if view.startswith("settings/") else reads):

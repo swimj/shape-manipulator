@@ -3,8 +3,11 @@ import json
 import socket
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 
+import httpx
 import pytest
 
 from shape_manipulator import chief_attach as wire, client_service, client_store, launchd, server_restart, upgrade
@@ -18,6 +21,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Mac app and UR
 
 SERVER = r"""
 import asyncio
+import json
+import time
 from pathlib import Path
 import uvicorn
 from starlette.responses import Response, JSONResponse
@@ -28,6 +33,10 @@ serve = client_service.application(bind)
 async def app(scope, receive, send):
     if scope["type"] == "http":
         path = scope["path"].split("/")[-1]
+        slow = Path("slow").exists()
+        unflushed = Path("unflushed").exists()
+        if slow and path != "health":
+            await asyncio.sleep(.30)
         if path == "snapshot":
             with open("reads", "a") as log:
                 print(scope["path"], file=log)
@@ -47,22 +56,59 @@ async def app(scope, receive, send):
             code = int(fault.read_text())
             fault.unlink()
             return await Response("private upstream error", status_code=code)(scope, receive, send)
+        if path == "projects" and Path("legacy").exists():
+            async def old_list(message):
+                if message["type"] == "http.response.start":
+                    message["headers"] = [(k, v) for k, v in message["headers"] if k != b"content-length"]
+                if message.get("body"):
+                    data = json.loads(message["body"])
+                    data.pop("stream_baseline")
+                    message["body"] = json.dumps(data).encode()
+                await send(message)
+            return await serve(scope, receive, old_list)
         if path == "projects" and Path("mismatch").exists():
             return await JSONResponse({"cursor":"other", "projects":[], "mini_id":"wrong"})(scope, receive, send)
         if Path("block-" + path).exists():
             return await Response(status_code=503)(scope, receive, send)
         if path in {"updates", "attach"}:
             legacy = Path("legacy").exists()
+            buffered = Path("buffer").exists()
             first_ping = True
+            opened = time.monotonic()
+            if path == "updates" and Path("cuts").exists():
+                with open("starts", "a") as log:
+                    print(dict(scope["headers"])[b"last-event-id"].decode(), file=log)
+
+            async def observe_request():
+                message = await receive()
+                if path == "attach" and message.get("body"):
+                    with open("modes", "a") as log:
+                        print(json.loads(message["body"])["mode"], file=log)
+                return message
 
             async def forward(message):
                 nonlocal first_ping
-                if path == "updates" and Path("no-frames").exists() and message.get("body"):
+                if buffered and message["type"] == "http.response.start":
+                    message["headers"].append((b"via", b"1.1 private-proxy"))
+                if unflushed and message.get("body"):
+                    return  # Even the first byte stays in the proxy.
+                if (buffered or (path == "updates" and Path("no-frames").exists())) and message.get("body"):
+                    # Flush the response then buffer every frame (including
+                    # keepalives) until the client closes the connection.
                     if first_ping:
                         first_ping = False
-                        # Flush the HTTP response to URLSession without delivering an event.
                         await send({**message, "body": b"\n"})
                     return
+                if path == "updates" and Path("cuts").exists() and b"event: changes" in message.get("body", b""):
+                    if len(Path("starts").read_text().splitlines()) <= 3:
+                        if not Path("ends").exists():
+                            # A reset visible only in replay, as on a mini
+                            # without a persistent history identity.
+                            message["body"] = message["body"].replace(b'data: [{', b'data: [{"reset":true,')
+                        with open("ends", "a") as log:
+                            print(message["body"].split(b"id: ")[1].splitlines()[0].decode(), file=log)
+                        await send({**message, "more_body": False})
+                        raise asyncio.CancelledError
                 if path == "updates" and Path("partial").exists() and b"event: changes" in message.get("body", b""):
                     if Path("replaying").exists():
                         return  # Send the first missed batch, then only pings.
@@ -75,8 +121,15 @@ async def app(scope, receive, send):
                     if first_ping:
                         first_ping = False
                         return  # A single missed ping on a healthy connection.
+                    if slow:
+                        # Model loss without touching network settings. Miss
+                        # one heartbeat, stall the next ASGI send, then allow
+                        # shorter retransmission delays while reads continue.
+                        await asyncio.sleep(4.1 if time.monotonic() - opened < 9 else 1.6)
+                        with open("pings", "a") as log:
+                            print(path, time.monotonic() - opened, file=log)
                 await send(message)
-            return await serve(scope, receive, forward)
+            return await serve(scope, observe_request, forward)
     await serve(scope, receive, send)
 
 uvicorn.run(app, host=bind.host, port=bind.port, access_log=False, log_level="error", timeout_graceful_shutdown=1)
@@ -118,6 +171,92 @@ def test_mac_stream_silence(mini, detached, tmp_path):
         assert app.wait(timeout=10) == 0
     requests = (tmp_path / "requests").read_text().splitlines()
     assert requests.count("attach") == 2 and requests.count("updates") == 2
+    assert requests.count("projects") == 1
+
+
+def test_mac_transport_retry_cannot_start_chief(mini, detached, tmp_path):
+    with connected(mini, detached, tmp_path, "host-loss") as (host, relay, _, app, _, wait):
+        host.kill()
+        host.wait(timeout=5)
+        status = wire.stopped_status(mini[1])
+        assert status["stream"] == relay.stream and wire.resumable(status) and not status.get("restarting")
+        wait("paused")
+        assert app.wait(timeout=10) == 0
+    assert (tmp_path / "modes").read_text().splitlines() == ["reconnect"]
+    assert not (tmp_path / "kicks").exists()
+
+
+def test_mac_slow_loss(mini, detached, tmp_path):
+    # Exercise the observer and all six read slots while both streams idle.
+    for i in range(8):
+        cfg = project(f"other{i}")
+        with closing(Store(cfg.db_path)) as db, db.transaction():
+            for j in range(100):
+                db.append("packet_proposed", actor="shaper", subject=f"pkt_{j}",
+                          payload={"handle": str(j), "title": "Work", "body_md": "a" * 2048})
+    (tmp_path / "slow").touch()
+    with connected(mini, detached, tmp_path, "slow") as (_, _, _, app, _, wait):
+        registry = client_store.ClientStore()
+        token = registry.exchange(registry.pair("Reader"))["token"]
+        url = f"http://127.0.0.1:{client_service.settings().port}/v1/projects/"
+        with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + token},
+                          trust_env=False) as reader, ThreadPoolExecutor(6) as pool:
+            def read(i):
+                view = ("snapshot", "notices", "merges")[i % 3]
+                reader.get(f"other{i % 8}/{view}").raise_for_status()
+
+            for i in range(14):
+                list(pool.map(read, range(i * 6, i * 6 + 6)))
+                time.sleep(.7)
+        with closing(Store(mini[0].db_path)) as db:
+            db.append("sync_due", actor="clock", subject="")
+        wait("live")
+        assert app.wait(timeout=10) == 0
+    requests = (tmp_path / "requests").read_text().splitlines()
+    assert requests.count("attach") == requests.count("updates") == 1
+    entries = json.loads((tmp_path / "Connections/history.json").read_bytes())
+    assert any(row["event"] == "projects" and row["milliseconds"] >= 290 for row in entries)
+    for stream in ("attach", "updates"):
+        elapsed = [float(line.split()[1]) for line in (tmp_path / "pings").read_text().splitlines()
+                   if line.startswith(stream)]
+        assert len(elapsed) >= 2 and elapsed[0] >= 10
+    assert (tmp_path / "modes").read_text().splitlines() == ["reconnect"]
+
+
+def test_mac_no_stream_body(mini, detached, tmp_path):
+    (tmp_path / "unflushed").touch()
+    with connected(mini, detached, tmp_path, "unflushed") as (_, _, _, app, _, wait):
+        wait_for(lambda: (tmp_path / "modes").exists() and "updates" in (tmp_path / "requests").read_text())
+        (tmp_path / "unflushed").unlink()
+        wait("live")
+        assert app.wait(timeout=10) == 0
+    assert (tmp_path / "modes").read_text().splitlines() == ["reconnect"] * 2
+
+
+def test_mac_buffered_streams(mini, detached, tmp_path):
+    (tmp_path / "buffer").touch()
+    with connected(mini, detached, tmp_path, "buffer") as (_, _, _, app, _, wait):
+        with closing(Store(mini[0].db_path)) as db:
+            db.append("packet_proposed", actor="shaper", subject="pkt_buffered",
+                      payload={"handle": "buffered", "title": "Work", "body_md": "New."})
+        wait("polling")
+        wait("recovered")
+        with closing(Store(mini[0].db_path)) as db:
+            db.append("sync_due", actor="clock", subject="")
+        wait("live")
+        assert app.wait(timeout=10) == 0
+    requests = (tmp_path / "requests").read_text().splitlines()
+    assert requests.count("projects") == 1
+    assert requests.count("attach") == requests.count("updates") == 4
+    assert (tmp_path / "modes").read_text().splitlines() == ["reconnect"] * 4
+    entries = json.loads((tmp_path / "Connections/history.json").read_bytes())
+    for stream in ("updates", "chief"):
+        rows = [row for row in entries if row["stream"] == stream]
+        assert [row["progress"] for row in rows if row["reason"] == "silent"] == ["bytesOnly"] * 3
+        delays = [row["seconds"] for row in rows if row["reason"] == "recovered"]
+        assert delays[0] < 3 and delays[1] >= 5 and delays[2] >= 15
+    assert any(row["event"] == "snapshot" and row["milliseconds"] >= 0 for row in entries)
+    assert "private-proxy" not in str(entries)
 
 
 @contextmanager
@@ -140,7 +279,7 @@ def work_client(tmp_path, mode):
             db.append("sync_due", actor="clock", subject="")
         client_service._observe(registry)
 
-        def change(packet, *, replace=False):
+        def change(packet, *, replace=False, notify=True):
             if replace:
                 cfg.db_path.rename(cfg.db_path.with_suffix("." + packet))
             with closing(Store(cfg.db_path)) as db:
@@ -150,7 +289,8 @@ def work_client(tmp_path, mode):
                 db.append("packet_proposed", actor="shaper", subject="pkt_" + packet,
                           payload={"handle": packet, "title": packet, "body_md": "New work."})
             client_service._observe(registry)
-            send(packet)
+            if notify:
+                send(packet)
         yield change, wait
         assert app.wait(timeout=10) == 0
     assert set((tmp_path / "reads").read_text().splitlines()) == {"/v1/projects/demo/snapshot"}
@@ -163,6 +303,21 @@ def test_mac_work_during_silent_stream(tmp_path):
             wait(packet)
         wait("manual")
     assert (tmp_path / "requests").read_text().splitlines().count("updates") >= 3
+
+
+def test_mac_interrupted_replay(tmp_path):
+    with work_client(tmp_path, "cuts") as (change, wait):
+        change("first", replace=True, notify=False)
+        change("second", notify=False)
+        change("third", notify=False)
+        change("fourth")
+        wait("caught up")
+        change("live")
+        wait("live")
+    starts = (tmp_path / "starts").read_text().splitlines()
+    ends = (tmp_path / "ends").read_text().splitlines()
+    assert len(set(starts)) == 4 and starts[1:] == ends
+    assert (tmp_path / "requests").read_text().splitlines().count("projects") == 2  # seed and bootstrap
 
 
 @pytest.mark.parametrize("mode", ["block-updates", "partial"])
@@ -236,6 +391,9 @@ def test_mac_legacy_idle_user_retry_and_log(mini, detached, tmp_path):
             assert app.wait(timeout=10) == 0
     requests = (tmp_path / "requests").read_text().splitlines()
     assert requests.count("attach") == 3 and requests.count("updates") == 3
+    # Bootstrap on the old mini, discover support on restart and explicitly
+    # reconnect to check mismatched identity at the end of the scenario.
+    assert requests.count("projects") == 3
     log = tmp_path / "Connections/history.json"
     assert log.stat().st_size < 32 * 1024 and log.stat().st_mode & 0o777 == 0o600
     assert log.parent.stat().st_mode & 0o777 == 0o700
@@ -278,7 +436,7 @@ def test_mac_upgrade(mini, detached, launchctl, tmp_path, monkeypatch, mode):
                     service.wait(timeout=5)
                     if mode == "upgrade":
                         # A restarting proxy can answer before the service does.
-                        for path in ("projects", "chat"):
+                        for path in ("updates", "chat"):
                             (tmp_path / ("fail-" + path)).write_text("500")
                         stack.enter_context(running(tmp_path, SERVER))
                         wait("client restarted")

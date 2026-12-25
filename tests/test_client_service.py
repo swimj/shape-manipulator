@@ -134,7 +134,7 @@ def event(lines):
             key, _, value = line.partition(":")
             fields[key] = value.strip()
         elif "event" in fields:
-            return fields["event"], fields["id"], json.loads(fields["data"])
+            return fields["event"], fields.get("id"), json.loads(fields["data"])
     pytest.fail("stream ended early")
 
 
@@ -249,6 +249,29 @@ def test_pair_once_expiry_boundaries_and_logs(mini, tmp_path, capsys, monkeypatc
     for cfg in (alpha, beta):
         assert not (cfg.instance_dir / "commands.jsonl").exists()
         assert cfg.tokens["chief"] not in (tmp_path / "logs").read_text()
+
+
+def test_native_reconnect_baseline_preserves_replay_and_grant_changes(mini, tmp_path):
+    alpha, _ = mini
+    store = client_store.ClientStore()
+    with running(tmp_path) as client:
+        client.headers.update(login(client))
+        saved = client.get("projects").json()["cursor"]
+        high = append(alpha)
+        client_service._observe(store)
+        listed = client.get("projects").json()
+        assert listed["cursor"] != saved and listed["stream_baseline"]
+        assert listed["projects"][0]["through_seq"] == high
+        headers = {"Last-Event-ID": saved, "X-Sm-Access": "1"}
+        access = {k: listed[k] for k in ("device_id", "can_write", "can_chat")}
+        with client.stream("GET", "updates", headers=headers) as old:
+            assert event(old.iter_lines()) == ("access", None, access)
+        with client.stream("GET", "updates", headers={**headers, "X-Sm-Baseline": "1"}) as stream:
+            lines = stream.iter_lines()
+            assert event(lines) == ("baseline", None, listed)
+            assert event(lines) == ("changes", listed["cursor"], [listed["projects"][0]])
+            assert store.set_chat(listed["device_id"], True)
+            assert event(lines) == ("access", None, {**access, "can_chat": True})
 
 
 def test_live_clients_replay_restart_and_revoke(mini, tmp_path, capsys):

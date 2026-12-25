@@ -898,8 +898,18 @@ across ports. You configure Tailscale yourself, outside sm.
    feed at their original addresses.
 
 **If `curl` works but the Mac app can't connect**, check the laptop's system
-proxy settings. The app follows them by default and `curl` doesn't. You may
-need a `*.ts.net` proxy exception.
+proxy settings. The app follows them by default and `curl` doesn't. Check
+whether the service hostname already matches an exception such as
+`*.ts.net`. A proxy app that captures all traffic may still handle that
+connection.
+
+**If Work refreshes but live updates or Chief keep dropping**, look in
+**Preferences → Copy Connection Log**. Repeated opens with no events
+while ordinary reads stay fast can mean a streamed response is being
+held back. If you use a proxy, check its traffic log and whether it
+forwards `text/event-stream` responses as data arrives. Compare with
+another network if possible. Slow reads or a stream that delivered
+events before going quiet can also point to a poor connection.
 
 **After the mini restarts**, the client service starts when the desktop user
 logs in. It may be unavailable until then. This restart scenario is untested.
@@ -1177,8 +1187,10 @@ the mini. A problem loading one project is reported separately.
 
 Choose **Preferences → Copy Connection Log** to see when the update and
 Chief streams connected or dropped, how long each lasted and the reason.
-The last 200 events stay on this Mac across launches. The log omits
-addresses, credentials, messages and raw errors.
+The log distinguishes no body bytes, bytes without events and a stream
+that delivered events before stopping. It shows read times in milliseconds.
+The last 200 entries stay on this Mac across launches. The log omits
+addresses, project names, proxy details, credentials, contents and raw errors.
 
 Use **Connection** and **Apply** to switch Chief chat, reads and changes between
 the client service and SSH. The sign-in, selection, saved views and Inbox history
@@ -1304,9 +1316,12 @@ Use `--limit` to request 1–500 notices per page (default 200).
 
 With the client service selected, the app follows one update stream. It
 catches up on launch, wake or a service restart. With a current mini,
-the app detects a silent stream in about ten seconds. Returning to the
-app, clicking, typing or regaining network access brings a waiting retry
-forward. A healthy stream stays open through network changes. A change
+the app detects a silent stream in about ten seconds on a quick connection.
+It allows about 15 seconds after a slow start or repeated stalls. Returning
+to the app, clicking, typing or regaining network access can bring a retry
+forward. When a stream keeps stalling, the app spaces attempts up to
+45 seconds apart after each drop and resumes automatically when data
+flows again. A healthy stream stays open through network changes. A change
 refreshes the affected projects, including their background snapshots while
 the window is open. Work refreshes active runs every 15 seconds and Project
 Settings refreshes every minute while visible.
