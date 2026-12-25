@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 import test_chief_host
-from shape_manipulator import chief_attach as wire, chief_reads, client_phone, client_store
+from shape_manipulator import chief_attach as wire, chief_reads, client_phone, client_store, config
 from test_chief_host import binary, detached, instance, wait_for
 from test_client_chat import CHAT, attach, mini, serve
 from test_mac_client import running, swift_client
@@ -39,6 +39,16 @@ async def uncertain(self, frame, payload=None):
     return await exchange(self, frame, payload)
 
 client_chat.Chat.exchange = uncertain
+
+open_chat = client_chat.Chat.attach
+
+async def attach(self, data):
+    if Path("modes").exists():
+        with open("modes", "a") as log:
+            print(data["mode"], file=log)
+    return await open_chat(self, data)
+
+client_chat.Chat.attach = attach
 
 async def app(scope, receive, send):
     if scope["type"] != "http" or not scope["path"].startswith("/v1/projects/demo/chat"):
@@ -312,3 +322,124 @@ def test_mac_message_delivery(mini, binary, tmp_path):
             contents = (tmp_path / log).read_text()
             for private in ("only inside the attachment", "queued.txt", "saved text", issued["token"]):
                 assert private not in contents
+
+
+def test_mac_hidden_chat_delivery(mini, binary, tmp_path, monkeypatch):
+    _, home, spawn = mini
+    second = tmp_path / "second"
+    config.init(second / "config.toml", project_name=second.name)
+    monkeypatch.setattr(test_chief_host, "HOST", [sys.executable, "-c", """
+from shape_manipulator import cli, chief_devices
+chief_devices.LEASE_SECONDS = 2
+raise SystemExit(cli.main())
+""", "chief-host"])
+
+    def start(project):
+        with monkeypatch.context() as env:
+            env.setenv("SM_HOME", str(project))
+            host = serve((None, project, spawn))
+            relay = test_chief_host.Client(spawn("--attach"))
+            relay.through("ready")
+            relay.proc.stdin.close()
+            assert relay.proc.wait(timeout=5) == 0
+            wait_for(lambda: not wire.query(project, "status")["attached"])
+            return host
+
+    start(home)
+    other = start(second)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    mac, phone = [registry.exchange(registry.pair(name)) for name in ("Mac", "Phone")]
+    for device in (mac, phone):
+        assert registry.set_chat(device["device_id"], True)
+    go, reply = binary.with_name("go"), binary.with_name("reply")
+    reply.write_text('["done"]')
+    modes = tmp_path / "modes"
+    modes.touch()
+    requests = tmp_path / "requests"
+    url = f"http://127.0.0.1:{port}"
+    with swift_client(tmp_path, "client_hidden_chat.swift", extra=[
+            "Markdown", "ChiefAttachments", "ClientChat", "ChiefOutbox", "ChiefChat", "ShapeMonitor"
+    ]) as (app, send, wait):
+        with running(tmp_path, SERVER) as server:
+            for value in (url, mac["device_id"], mac["token"], registry.mini_id):
+                send(value)
+            wait("hidden")
+            for project in (home, second):
+                status = wire.query(project, "status")
+                assert status["attached"] and status["busy"]
+            server.kill()
+            server.wait(timeout=5)
+
+        with running(tmp_path, SERVER), httpx.Client(base_url=url + "/v1/") as client:
+            send()
+            wait("recovered")
+            assert modes.read_text().splitlines() == ["reconnect"] * 4
+            assert "renew" not in requests.read_text()
+            (tmp_path / "fault").write_text("gateway")
+            go.touch()
+            send()
+            wait("drained")
+            for project in (home, second):
+                wait_for(lambda: not wire.query(project, "status")["attached"])
+                wait_for(lambda: not wire.query(project, "status")["busy"])
+            assert modes.read_text().splitlines() == ["reconnect"] * 4
+            calls = requests.read_text().splitlines()
+            assert calls.count("chat request") == calls.count("attach request") == 2
+            assert calls.count("message request") == 3 and calls.count("message lookup") == 1
+            send()
+            wait("returned")
+            reply.unlink()
+            go.unlink()
+            send()
+            wait("waiting")
+            wait_for(lambda: wire.query(home, "client_status")["protected_seconds"] == 0)
+            go.touch()
+            send()
+            wait("permission")
+            alerts = wire.query(home, "client_alerts")
+            assert not alerts["active"] and not alerts["items"][0]["active"]
+            assert alerts["items"][0]["kind"] == "permission"
+            assert "permission request" not in requests.read_text() and "renew" not in requests.read_text()
+            assert modes.read_text().splitlines() == ["reconnect"] * 6
+            auth = {"Authorization": "Bearer " + phone["token"]}
+            with attach(client, auth, "follow", stream=alerts["stream"]) as mobile:
+                mobile.through("caught_up")
+                send()
+                wait("displaced")
+                assert modes.read_text().splitlines() == ["reconnect"] * 6 + ["follow"]
+                assert not binary.with_name("answer").exists()
+                answer = {**mobile.control, "id": alerts["items"][0]["id"], "allow": True, "request_id": "phone"}
+                assert client.post(CHAT + "/permission", headers=auth, json=answer).json() == {"delivered": True}
+                mobile.through("end")
+
+            reply.write_text('["done"]')
+            go.unlink()
+            send()
+            wait("expired")
+            wait_for(lambda: not wire.query(second, "status")["attached"])
+            assert modes.read_text().splitlines()[7:] == ["reconnect"]
+            send()
+            wait("asleep")
+            go.touch()
+            wait_for(lambda: not wire.query(second, "status")["busy"])
+            assert wire.query(second, "upgrade", sm_version="new")["reason"] == "upgrade"
+            assert other.wait(timeout=10) == 0
+            assert wire.stopped_status(second)["deliberate_stop"] is False
+            before = modes.read_text()
+            send()
+            wait("stopped")
+            assert modes.read_text() == before
+            start(second)
+            go.unlink()
+            send()
+            wait("changed")
+            assert modes.read_text() == before
+            send()
+            wait("quit")
+            assert app.wait(timeout=10) == 0
+            wait_for(lambda: not wire.query(home, "status")["attached"])
+            assert not (tmp_path / "kicks").exists()

@@ -63,6 +63,7 @@ private enum RefreshInterval: Int, CaseIterable {
 private final class NotificationDelegate: NSObject, NSApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
     let inbox: InboxModel
     private let store: ReadStore
+    private(set) lazy var chiefs = ChiefChats(store: store)
 
     override init() {
         inbox = InboxModel()
@@ -102,9 +103,10 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
 
     func applicationWillTerminate(_ notification: Notification) {
         network.cancel()
+        chiefs.terminate()
         reset()
         SharedSSH.app.select("")
-        ReadStore.shared.flush()
+        store.flush()
         transport.connectionLog.flush()
     }
 
@@ -129,14 +131,14 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
 
     func observeSleep(_ center: NotificationCenter) {
         center.addObserver(self, selector: #selector(sleep), name: NSWorkspace.willSleepNotification, object: nil)
-        center.addObserver(self, selector: #selector(reconnect), name: NSWorkspace.didWakeNotification, object: nil)
+        center.addObserver(self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     func pathChanged(_ status: NWPath.Status) {
         if transport.enabled {
             if status == .satisfied {
                 updates?.retryNow()
-                networkChange += 1
+                chiefs.retryNow()
             }
         } else {
             for project in projects { inbox.refresh(project) }
@@ -146,11 +148,18 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
 
     func applicationDidBecomeActive(_ notification: Notification) {
         updates?.retryNow()
+        chiefs.retryNow()
     }
 
     @objc private func sleep() {
+        chiefs.sleep()
         updates?.sleep()
         reset()
+    }
+
+    @objc private func wake() {
+        chiefs.wake()
+        reconnect()
     }
 
     private func reset() {
@@ -396,7 +405,6 @@ private struct ProjectCommands: Commands {
 struct ShapeMonitor: App {
     @NSApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
     @StateObject private var refreshes = SnapshotRefresh()
-    @ViewState private var chiefs = ChiefChats(store: .shared)
     @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
     #if SM_UPDATES
     @StateObject private var updates = AppUpdates()
@@ -406,8 +414,7 @@ struct ShapeMonitor: App {
         // A primary Window quits on close. Give the group one stable value so
         // notification clicks reuse the same workspace, including when minimized.
         WindowGroup("Shape Manipulator", id: "overview", for: String.self) { _ in
-            Overview(refreshes: refreshes, monitor: notificationDelegate,
-                     chiefs: chiefs, settingsDrafts: $settingsDrafts)
+            Overview(refreshes: refreshes, monitor: notificationDelegate, settingsDrafts: $settingsDrafts)
                 #if SM_UPDATES
                 .environmentObject(updates)
                 #endif
@@ -465,7 +472,7 @@ private struct Overview: View {
     @ViewState private var mergesCurrentOnly = false
     @ViewState private var mergesRefresh = 0
     @ViewState private var openedMerge: MergeItem?
-    let chiefs: ChiefChats
+    private var chiefs: ChiefChats { monitor.chiefs }
     @Binding var settingsDrafts: [Connection: SettingsDraft]
     @StateObject private var wikiCache = WikiCache(store: .shared)
     @ViewState private var error: ReadFailure?
@@ -687,13 +694,11 @@ private struct Overview: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
             sleeping = true
             snapshots.invalidate()
-            chiefs.existing(connection)?.sleep()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
             sleeping = false
             snapshots.invalidate()
             connectionChange += 1
-            chiefs.existing(connection)?.wake()
             if !host.isEmpty && !service { refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -708,10 +713,7 @@ private struct Overview: View {
             }
         }
         .onChange(of: monitor.networkChange) {
-            if service {
-                chiefs.existing(connection)?.retryNow()
-                return
-            }
+            guard !service else { return }
             chiefs.existing(connection)?.wake()
             if !instance.isEmpty {
                 refreshes.checkHeartbeat { [connection] in await heartbeat(connection) }
