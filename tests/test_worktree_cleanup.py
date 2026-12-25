@@ -3,7 +3,6 @@
 import json
 import subprocess
 import sys
-import tomllib
 
 import pytest
 
@@ -76,6 +75,7 @@ def test_attach_after_cleanup(world, packet, detached, codex_config, archive_cod
     with pytest.raises(subprocess.CalledProcessError):
         git("cat-file", "-e", event.payload["commit"], cwd=mirror)
     git("gc", "--prune=now", cwd=repo)
+    after_cleanup = codex_config.read_bytes()
     result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -87,7 +87,7 @@ def test_attach_after_cleanup(world, packet, detached, codex_config, archive_cod
     assert (wt / "README.md").read_text() == "unstaged\n"
     assert (wt / "new file").read_bytes() == b"binary\x00file" and (wt / "link").is_symlink()
     assert not (wt / ".env").exists() and not (wt / ".venv").exists()
-    assert tomllib.loads(codex_config.read_text())["projects"][str(wt)] == {"trust_level": "trusted"}
+    assert codex_config.read_bytes() == after_cleanup
     assert core._packet(pid)["joined"] and not (archive_codex / "archived" / pid).exists()
     assert core.store.verify() == []
 
@@ -158,7 +158,8 @@ def test_unregistered_and_outside(world, packet, tmp_path):
     assert not core.store.events(kinds=["worktree_removed"])
 
 
-def test_snapshot_failure_and_retry_after_git_remove(world, packet, monkeypatch, codex_config):
+@pytest.mark.parametrize("restore", [False, True])
+def test_snapshot_failure_and_retry_after_git_remove(world, packet, monkeypatch, codex_config, restore):
     cfg, core, home, repo = world
     pid, wt = packet()
     (wt / "keep").write_text("unfinished")
@@ -177,9 +178,16 @@ def test_snapshot_failure_and_retry_after_git_remove(world, packet, monkeypatch,
             cleanup.cleanup(cfg, core.store)
     assert not wt.exists() and str(wt) in codex_config.read_text()
     assert not core.store.events(kinds=["worktree_removed"])
-    assert len(cleanup.cleanup(cfg, core.store)) == 1
-    assert cleanup.cleanup(cfg, core.store) == []
-    assert not wt.parent.exists() and str(wt) not in codex_config.read_text()
+    if restore:
+        before = codex_config.stat()
+        subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid], check=True)
+        assert (wt / "keep").read_text() == "unfinished"
+        assert codex_config.stat().st_mtime_ns == before.st_mtime_ns
+        assert len(core.store.events(kinds=["worktree_restored"])) == 1
+    else:
+        assert len(cleanup.cleanup(cfg, core.store)) == 1
+        assert cleanup.cleanup(cfg, core.store) == []
+        assert not wt.parent.exists() and str(wt) not in codex_config.read_text()
     assert len(core.store.events(kinds=["worktree_removed"])) == 1
     assert core.store.verify() == []
 

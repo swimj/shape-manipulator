@@ -38,13 +38,14 @@ def _last(store: Store, pid: str):
                            (pid,))
 
 
-def _finish(project: Project, store: Store, pid: str, path: Path, saved: dict) -> None:
+def _finish(project: Project, store: Store, pid: str, path: Path, saved: dict, *, restoring: bool = False) -> None:
     # Git can lose power between unlinking the directory and unregistering it.
     if path.exists() or path.is_symlink() or str(path) != saved["worktree"]:
         raise ValueError("Unexpected checkout at the snapshot path")
     if str(path) in worktrees(project.repo, run_cmd):
         snapshot.git(project.repo, "worktree", "remove", "--force", str(path))
-    codex_trust.forget_worktree(path)
+    if not restoring:
+        codex_trust.forget_worktree(path)
     try:
         path.parent.rmdir()
     except OSError as exc:
@@ -67,11 +68,12 @@ def restore_if_needed(project: Project, store: Store, packet: dict) -> None:
         if path.exists():
             snapshot.verify(project, path, saved)
             return  # Cleanup stopped before Git removed the checkout.
-        _finish(project, store, pid, path, saved)
+        _finish(project, store, pid, path, saved, restoring=True)
     if not path.exists():
         snapshot.restore(project, path, saved)
     snapshot.verify(project, path, saved)
-    codex_trust.trust_worktree(path)
+    # Leave personal settings alone on attach. Codex can ask for trust if
+    # cleanup removed the entry or the user changed it.
     store.append("worktree_restored", subject=pid, actor="human:attach", payload={"commit": saved["commit"]})
 
 
