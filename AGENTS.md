@@ -710,9 +710,16 @@ reconnect. Each saved cursor carries the full list to refresh on resume.
 Keep notice and merge cursors independent. On reload check `history_id`
 and sequence for resets. Clear affected reads before checkpointing the
 reset. Re-seed that Inbox silently. Catch changes arriving during reads.
+While awake with the window open, read the selected snapshot about every
+15 seconds until the stream delivers an event and completes replay. Refresh,
+⌘R and Retry request a real read during outages. Show progress, the new Updated
+time or a plain failure. Coalesce requests and keep good reads live through
+stream failures. Check the snapshot history against a verified project
+list. Apply resets before accepting a replacement. Leave the stream
+cursor alone. Keep the silent-stream Work case in `ops/check-mac-recovery.py`.
 Refresh visible Work activity every 15 seconds and at override expiry,
-and settings every minute. Refresh both on activation. Skip the heartbeat
-and interval polling in service mode. Test with the disposable mini in
+and settings every minute. Refresh both on activation. Skip the SSH heartbeat
+and SSH interval polling in service mode. Test with the disposable mini in
 `tests/test_mac_client.py`. Only its test build accepts HTTP loopback.
 
 On both service streams advertise `X-Sm-Ping-Seconds: 3` and watch byte
@@ -816,7 +823,7 @@ For SSH reads while the window is open, refresh the other discovered projects on
 host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
 A switch shows the cached snapshot immediately and starts a fresh read.
-Refresh, ⌘R and wake replace an in-flight live refresh immediately. On network path
+In SSH mode Refresh, ⌘R and wake replace an in-flight read immediately. On network path
 changes, check the heartbeat and notices without cancelling working reads.
 Heartbeats can run during a slow snapshot. The app timestamps errors for the selected project.
 Use `SharedSSH` in `macos/Snapshot.swift` for short commands across projects on

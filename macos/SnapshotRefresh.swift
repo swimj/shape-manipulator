@@ -77,6 +77,8 @@ struct LiveSnapshotCache {
         live == connection && entries[connection]?.value.through_seq == sequence
     }
 
+    func isLive(_ connection: Connection) -> Bool { live == connection }
+
     @discardableResult
     mutating func record(_ snapshot: Snapshot?, for connection: Connection, background: Bool = false,
                          at now: ContinuousClock.Instant = .now) -> Bool {
@@ -206,9 +208,13 @@ struct SettingsRead {
 
 @MainActor
 final class SnapshotRefresh: ObservableObject {
+    enum ManualRefresh { case reading, updated, failed }
     @Published private(set) var idleSince: ContinuousClock.Instant? = .now
     @Published private(set) var snapshotStarted: Date?
     @Published private(set) var heartbeatStarted: Date?
+    @Published private(set) var serviceFailure: ReadFailure?
+    @Published private(set) var manualRefresh: ManualRefresh?
+    private var pendingRead: (manual: Bool, read: @MainActor () async throws -> Void)?
     var loading: Bool { snapshotStarted != nil }
     private var current: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
@@ -220,6 +226,48 @@ final class SnapshotRefresh: ObservableObject {
         try await $0.read(selectedPacket: $1)
     }) {
         self.read = read
+    }
+
+    // Base the fallback on the last *read*, not on attempts to open the stream.
+    // A reconnect loop can run for hours without completing a single replay.
+    func serviceDeadline(delivering: Bool, needsRead: Bool,
+                         work: SavedRead<Snapshot>?) -> ContinuousClock.Instant? {
+        guard let idle = idleSince else { return nil }
+        if serviceFailure != nil { return idle + .seconds(15) }
+        if needsRead { return idle }
+        if !delivering || work?.value.hasActiveRun == true { return idle + .seconds(15) }
+        if let work, let expiry = work.value.override_expires_at.flatMap(snapshotDate) {
+            return idle + .seconds(max(15, expiry.timeIntervalSince(work.fetchedAt) + 1))
+        }
+        return nil
+    }
+
+    // Let a slow read finish. A burst of refreshes, including changes arriving
+    // mid-read, needs just one follow-up using the latest selection.
+    func runService(manual: Bool, _ read: @escaping @MainActor () async throws -> Void) {
+        if manual { manualRefresh = .reading }
+        if manual || pendingRead?.manual != true { pendingRead = (manual, read) }
+        guard !loading else { return }
+        run {
+            while let next = self.pendingRead {
+                self.pendingRead = nil
+                do {
+                    try await next.read()
+                    guard !Task.isCancelled else { return }
+                    self.serviceFailure = nil
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.serviceFailure = ReadFailure(error, operation: "Refresh")
+                }
+                if self.pendingRead?.manual != true {
+                    if next.manual {
+                        self.manualRefresh = self.serviceFailure == nil ? .updated : .failed
+                    } else if self.serviceFailure == nil {
+                        self.manualRefresh = nil
+                    }
+                }
+            }
+        }
     }
 
     func snapshot(for connection: Connection, background: Bool = false, selectedPacket: String? = nil) async throws -> Snapshot {
@@ -277,6 +325,9 @@ final class SnapshotRefresh: ObservableObject {
     func cancel() {
         current?.cancel()
         current = nil
+        pendingRead = nil
+        manualRefresh = nil
+        serviceFailure = nil
         snapshotStarted = nil
         idleSince = .now
         heartbeat?.cancel()

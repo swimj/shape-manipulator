@@ -112,15 +112,16 @@ struct ReadFailure {
 struct ReadStatus: View {
     let updated: Date
     var failure: ReadFailure?
+    var showSeconds = false
 
-    static func label(_ updated: Date) -> String {
+    static func label(_ updated: Date, showSeconds: Bool = false) -> String {
         let date = updated.formatted(date: Calendar.current.isDateInToday(updated) ? .omitted : .abbreviated,
-                                     time: .shortened)
+                                     time: showSeconds ? .standard : .shortened)
         return "Updated " + date
     }
 
     var body: some View {
-        Text(verbatim: Self.label(updated))
+        Text(verbatim: Self.label(updated, showSeconds: showSeconds))
             .font(.caption).foregroundStyle(.secondary)
             .help(failure?.help ?? "Last successful read.")
     }

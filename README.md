@@ -1167,7 +1167,7 @@ same host and address can use the service for normal operation without SSH. If t
 lacks support, run `sm upgrade` on the mini and refresh the app.
 
 If sign-in fails, Preferences shows what to check. For a saved view, hover
-over **Updated** for details about a failed read or a dropped update stream.
+over **Updated** for details about a failed read.
 For a name lookup failure, check the hostname and Tailscale DNS. For a timeout
 or lost connection, check that both Macs are online and connected to Tailscale.
 For HTTPS errors, check the hostname, the laptop’s clock and the certificate
@@ -1311,9 +1311,21 @@ refreshes the affected projects, including their background snapshots while
 the window is open. Work refreshes active runs every 15 seconds and Project
 Settings refreshes every minute while visible.
 
+While live updates are unavailable or still catching up, the app reads the
+selected project about every 15 seconds with the window open and the Mac
+awake. Work stays current as long as those reads succeed. The extra reads
+stop when live updates return. If the mini has replaced the project, the
+app clears its old saved views and Inbox before showing the new history.
+
+**Refresh** (⌘R) and **Retry** also read the selected project while live
+updates are down. Look below the project name for **Refreshing…** and then
+**Updated** with the time, including seconds. If the read fails, the app
+says so and keeps the last good copy. During a slow read, repeated requests
+schedule one more read when it finishes.
+
 With SSH selected and the window open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **SSH auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background snapshot reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
 
-Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake. When the network changes in SSH mode, the app checks the heartbeat and Inbox while working reads continue. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
+In SSH mode Refresh (⌘R) and wake replace a slow read with a fresh one. When the network changes, the app checks the heartbeat and Inbox while working reads continue. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),

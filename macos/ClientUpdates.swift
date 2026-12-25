@@ -23,8 +23,14 @@ struct UpdateCheckpoint: Codable {
     struct Batch {
         let names: [String]
         let changed: Set<String>
-        let resets: Set<String>
+        var resets: Set<String>
         let baseline: Bool
+    }
+
+    func needsReset(_ next: ProjectPosition, replacing previous: ProjectPosition?) -> Bool {
+        if next.reset == true || (next.through_seq ?? Int.max) < (previous?.through_seq ?? 0) { return true }
+        if let id = next.history_id, let old = histories[next.project] { return id != old }
+        return false
     }
 
     mutating func reconcile(_ incoming: ProjectList, baseline: Bool) throws -> Batch {
@@ -40,13 +46,8 @@ struct UpdateCheckpoint: Codable {
             }
             guard next.status == "unavailable" || (next.status == "ready" && (next.through_seq ?? -1) >= 0)
             else { throw ClientError.incompatible }
-            if next.reset == true || (next.through_seq ?? Int.max) < (positions[name]?.through_seq ?? 0) {
-                resets.insert(name)
-            }
-            if let id = next.history_id {
-                if let old = histories[name], id != old { resets.insert(name) }
-                histories[name] = id
-            }
+            if needsReset(next, replacing: positions[name]) { resets.insert(name) }
+            if let id = next.history_id { histories[name] = id }
             next.reset = nil
             positions[name] = next
         }
@@ -64,11 +65,18 @@ final class ClientUpdates {
     private let inbox: InboxModel
     private let transport: ReadTransport
     private var checkpoint: UpdateCheckpoint
+    // The project list can answer even when the SSE request hangs or replay
+    // stalls. Only the stream may move the checkpoint or schedule other views.
+    private var observed: ProjectList?
+    private var resetting = Set<Connection>()
+    private var readAhead: [String: String] = [:]
     private var backoff = 1
     private var retry: Task<Void, Never>?
     private var throttle = RetryThrottle()
     private let trace: StreamTrace
     var connecting: () -> Void = {}
+    var delivering: () -> Void = {}
+    var resetView: (Connection) -> Void = { _ in }
     var updated: (UpdateCheckpoint.Batch) -> Void = { _ in }
     var disconnected: (ReadFailure) -> Void = { _ in }
 
@@ -93,21 +101,97 @@ final class ClientUpdates {
         }
     }
 
+    private func clear(_ project: Connection) async throws {
+        transport.reset(project)
+        let generation = transport.histories[project]
+        resetting.insert(project)
+        defer {
+            if generation == transport.histories[project] { resetting.remove(project) }
+        }
+        try await inbox.reset(project)
+        try Task.checkCancellation()
+        guard transport.active, generation == transport.histories[project] else { throw CancellationError() }
+        for kind: ReadStore.Kind in [.snapshot, .merges, .wiki, .settings] {
+            store.remove(kind, for: project)
+        }
+        resetView(project)
+    }
+
+    private func loadProjects(_ service: ClientService) async throws -> ProjectList {
+        let data = try await service.get(["projects"])
+        guard let list = try? JSONDecoder().decode(ProjectList.self, from: data) else { throw ClientError.incompatible }
+        // Validate the list without publishing it or moving the replay cursor.
+        var check = checkpoint
+        _ = try check.reconcile(list, baseline: true)
+        try transport.baseline(data, from: service)
+        observed = list
+        return list
+    }
+
+    func readProjects() async throws -> ProjectList {
+        guard let service = try await transport.service(on: root.host) else { throw CancellationError() }
+        do {
+            return try await loadProjects(service)
+        } catch let reason as ClientError where reason.stopsService {
+            transport.stop(reason, for: service)
+            throw reason
+        }
+    }
+
+    // A bound snapshot from a known history needs only one round trip. On
+    // first use or a replacement, confirm the new identity with the paired
+    // mini. Never infer a reset from a slow, older response alone.
+    func check(_ snapshot: Snapshot, for project: Connection, previous: Snapshot?,
+               generation: Int?, connected: Bool) async throws {
+        let name = project.instance
+        func current() throws {
+            try Task.checkCancellation()
+            guard transport.active, transport.host == project.host, project.host == root.host,
+                  generation == transport.histories[project], !resetting.contains(project)
+            else { throw CancellationError() }
+        }
+        try current()
+        guard let id = snapshot.history_id, !id.isEmpty else {
+            // A legacy mini needs the stream's full reset replay.
+            guard connected, previous?.history_id == nil, readAhead[name] == nil else { throw ClientError.unavailable }
+            return
+        }
+        var position = observed?.projects.first { $0.project == name }
+        if position?.history_id != id || position?.status != "ready" {
+            position = try await readProjects().projects.first { $0.project == name }
+            try current()
+        }
+        guard transport.access != nil || connected,
+              let position, position.status == "ready", position.history_id == id,
+              let seq = position.through_seq, seq >= 0, snapshot.through_seq >= seq
+        else { throw ClientError.unavailable }
+        let last = checkpoint.list.projects.first { $0.project == name }
+        let reset = checkpoint.needsReset(position, replacing: last)
+        let changed = previous?.history_id.map { $0 != id } ?? false
+        if readAhead[name] != id && (reset || changed || readAhead[name] != nil) {
+            try await clear(project)
+            readAhead[name] = id
+        }
+    }
+
     private func apply(_ incoming: ProjectList, baseline: Bool) async throws {
         try Task.checkCancellation()
         var next = checkpoint
-        let batch = try next.reconcile(incoming, baseline: baseline)
-        for name in batch.resets {
-            let project = connection(name)
-            transport.reset(project)
-            try await inbox.reset(project)
-            try Task.checkCancellation()
-            for kind: ReadStore.Kind in [.snapshot, .merges, .wiki, .settings] {
-                store.remove(kind, for: project)
+        var batch = try next.reconcile(incoming, baseline: baseline)
+        for position in incoming.projects {
+            // Replay can include a reset the selected read has already applied.
+            if let id = readAhead[position.project], id == position.history_id {
+                batch.resets.remove(position.project)
+                readAhead[position.project] = nil
             }
+        }
+        for name in batch.resets {
+            try await clear(connection(name))
+            readAhead[name] = nil
         }
         let changedList = checkpoint.list.names != batch.names
         checkpoint = next
+        observed = next.list
         store.save(SavedRead(checkpoint), as: .updates, for: root)
         if baseline || changedList { store.save(SavedRead(batch.names), as: .projects, for: root) }
         contact(true)
@@ -120,10 +204,7 @@ final class ClientUpdates {
         // Never publish a stale project list from disk or start paging a new
         // history with the old cursor. Replay through a known live baseline
         // first, collecting any resets (also works with v1 without history_id).
-        let data = try await service.get(["projects"])
-        guard var baseline = try? JSONDecoder().decode(ProjectList.self, from: data),
-              baseline.valid else { throw ClientError.incompatible }
-        try transport.baseline(data, from: service)
+        var baseline = try await loadProjects(service)
         let start = reload ? baseline.cursor : checkpoint.list.cursor
         var replay = start != baseline.cursor
         var opened: ContinuousClock.Instant?
@@ -141,6 +222,7 @@ final class ClientUpdates {
             if event.name == "reload" { throw Reload() }
             if event.name == "access" {
                 try self.transport.permissions(event.data, from: service)
+                if !replay { self.delivering() }
                 return
             }
             guard event.name == "changes",
@@ -156,6 +238,7 @@ final class ClientUpdates {
             } else {
                 try await self.apply(ProjectList(cursor: event.id, projects: projects), baseline: false)
             }
+            self.delivering()
             self.backoff = 1
         }
     }

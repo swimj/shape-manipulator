@@ -3395,9 +3395,10 @@ can automatically resume a stopped host.
 Before tagging each release, run the [release checks](../AGENTS.md#releasing).
 The Mac must recover both streams after silence, a usable path change, sleep
 and wake, a client service restart and a Chief handover, including a handover
-missed during downtime. The candidate must reopen the latest release’s paired
-device, grants and saved cursor, catch up and receive new live notices. A
-skipped scenario blocks release.
+missed during downtime. With the update stream open and silent across repeated
+connections, ordinary reads must keep Work current. The candidate must
+reopen the latest release’s paired device, grants and saved cursor, catch
+up and receive new live notices. A skipped scenario blocks release.
 
 **Preferences → Copy Connection Log** copies the last 200 connection events
 for both service streams on this Mac. Keep them across launches in
@@ -3410,8 +3411,9 @@ contents and raw errors from both file and clipboard. Keep the log local.
 In service mode use the [read API](#read-api) for every project and one
 [update stream](#one-resumable-update-stream) even with the window closed.
 Take a project list baseline on connect. Resume with the last saved stream ID
-and collect resets through that baseline before starting reads. On `reload`
-take a new baseline. Wait for a successful SSE response before announcing
+and collect resets through that baseline before starting the stream's
+catch-up reads. On `reload` take a new baseline.
+Wait for a successful SSE response before announcing
 the connection. Each atomic checkpoint in ReadCache contains
 the opaque cursor, history IDs and the full list of projects to refresh on
 every reconnect. Refresh from each view's own saved state. On a reset,
@@ -3419,11 +3421,29 @@ invalidate in-flight reads and clear only that project's snapshot, wiki,
 settings, Merges and Inbox archives before saving the checkpoint. Seed
 its new Inbox silently.
 
+While the Mac is awake with the window open, read the selected project's
+snapshot about every 15 seconds until the stream has delivered an event
+and finished replay. Cover a pending or failed connection, silence and
+partial replay. Keep the stream retrying independently. A disconnect leaves
+the read and its result alone. Limit fallback reads to the selected project.
+Stop the extra reads on recovery. Keep one selected read in flight and
+coalesce requests during a read into one follow-up.
+
+Check the snapshot's `history_id` and sequence against the paired service's
+observed project list. Use the list from stream setup even during replay.
+Fetch a list if needed to confirm a new history. Before accepting a
+replacement, invalidate outstanding reads and clear the same saved and
+visible data as a stream reset, including Inbox. Discard late replies.
+If the check fails, keep the saved copy and time. These checks never
+advance the stream cursor or mark Inbox pages read. Stop on revocation
+or a different mini. A successful snapshot makes the project current
+independently of the stream. Keep grant and receipt checks in force.
+
 Each batch triggers independent Inbox reads and, with the window open,
 snapshot reads for the affected projects. Refresh visible Merges and
 settings even at an equal sequence. If an update arrives mid-read, ensure
 another read follows. Retry failed reads. Skip the SSH heartbeat and
-interval polling. Refresh the selected snapshot and visible settings on
+SSH interval polling. Refresh the selected snapshot and visible settings on
 activation. While visible, refresh active Work runs every 15 seconds, Work
 at override expiry and Project Settings every minute.
 
@@ -3445,15 +3465,18 @@ outage. Clear it on successful contact. With SSH this includes a heartbeat,
 a reply rejecting a command or a Chief relay frame. Cancellation, sleep and
 path changes alone provide no evidence of failure.
 
-Keep refreshes, reconnects, Chief startup and expected restarts quiet. Never
-repeat the status on a saved timestamp, in project rows or beside a button.
+Keep automatic refreshes, reconnects, Chief startup and expected restarts quiet.
+In service mode Refresh (⌘R) and Retry request the selected snapshot even
+when the stream is down. Show **Refreshing…**, then **Updated** with seconds
+on success or a plain failure with Retry. Never repeat the connection
+status on a saved timestamp, in project rows or beside a button.
 Keep controls and confirmations in place through a short drop. Preserve
 the reviewed project and version and require a live read to save settings.
 Keep application errors, changed proposals and uncertain outcomes beside
 the affected item. A read retry never repeats a write.
 
-On either transport, schedule a selected read as soon as the app is awake,
-connected and idle with a discovered project lacking a live snapshot. This
+On either transport, schedule a selected read as soon as the app is awake
+and idle with a discovered project lacking a live snapshot. This
 includes switching projects through Discuss with Chief. Respect the failure
 retry interval. A service baseline refreshes all listed projects even when
 the saved cursor already matches.
