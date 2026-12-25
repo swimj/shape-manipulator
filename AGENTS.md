@@ -868,9 +868,11 @@ Save the redacted blocks, live tail, session and stream UUIDs, sequence, retaine
 prefix length and history cursor together with `ReadStore`. Show the saved screen
 immediately. Keep unsubmitted drafts, their files and the visible block in memory. Clear the file on
 a new conversation or a change to the per-connection UUID in user defaults.
-IDs stay hidden. Work and ⌘1 share one Chief view and stream. Detach when
-the pane disappears, the project changes, the window closes or the Mac sleeps.
-Hidden chats do no polling.
+IDs stay hidden. Work and ⌘1 share one Chief view and stream. On leaving
+either pane, switching projects or closing the window, detach SSH. Keep a
+service stream only while that project's first message can go automatically.
+Use the app delegate for sleep, wake and quit across all projects. Close
+all streams on sleep and quit.
 
 Offer **Discuss with Chief** on proposed, discuss and deferred packet pages.
 Append one unsent line with the handle and title. Preserve the draft and attachments.
@@ -903,12 +905,14 @@ Use `macos/ChiefOutbox.swift` for the private queue shared by both Chief
 panes. Accept with the verified pairing’s last chat grant. Save file bytes
 and the ordered journal before clearing the composer. Keep contents out
 of logs and ReadCache. Bind to the conversation, including during startup.
-Wait for live permission, replay, control and an idle turn. Never open a chat
-for the queue. Hold a changed conversation for **Send here** or **Discard**.
+Wait for live permission, replay, control and an idle turn. Hidden chats can
+use only `reconnect` to the running Chief. Never launch, take over, renew
+or answer approvals for the queue. Hold a changed conversation for **Send here** or **Discard**.
 Withdraw Cancel when committing the lookup. Only a reserved miss or confirmed
 temporary refusal permits another attempt with a fresh ID and current lease.
-Count sleep and time closed toward five minutes, excluding time waiting for
-a connected turn. Check before POST and send `X-Sm-Deliver-By` in Unix
+Count sleep and time after quitting toward five minutes. Exclude time
+waiting for a connected turn even when hidden. Check before POST and
+send `X-Sm-Deliver-By` in Unix
 milliseconds for the mini to enforce under the send lock. At expiry require
 renewed consent or discard, checking an uncertain receipt first. Remove local
 copies on delivery or discard. Keep answers, Interrupt and Stop live only.

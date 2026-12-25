@@ -3380,8 +3380,9 @@ revocation or a different mini, and respect explicit version and grant
 refusals. Never infer a command outcome from a gateway response.
 Resume on wake. A usable network path, activation, click or keystroke
 can interrupt a retry delay. Coalesce simultaneous hints. Leave a healthy
-stream or an attempt in progress alone. Keep Chief's foreground, ownership
-and deliberate Stop checks on every automatic attempt.
+stream or an attempt in progress alone. Keep Chief's ownership and Stop
+checks on every automatic attempt. Only a visible chat in the foreground
+can automatically resume a stopped host.
 
 Before tagging each release, run the [release checks](../AGENTS.md#releasing).
 The Mac must recover both streams after silence, a usable path change, sleep
@@ -3880,8 +3881,10 @@ and an idle turn. Bind to the conversation UUID across stream changes.
 During startup bind to the specific opening and then the observed stream
 until its session is known. If continuity is uncertain or the conversation
 changed, require **Send here** for the current conversation or **Discard**.
-The queue never opens a chat, takes control or restarts a stopped Chief.
-Wait for **Take over**, **Resume** or a deliberate first start as appropriate.
+The queue can reconnect to a running Chief in the same conversation.
+It never takes control from another writer, starts Chief or resumes a
+stopped host. Wait for **Take over**, **Resume** or a deliberate first
+start as appropriate.
 
 Allow **Cancel** until atomically saving the [compact lookup](#chief-chat-over-https)
 with that message. Use the current stream and lease and a fresh request ID.
@@ -3894,10 +3897,11 @@ An unknown outcome blocks the queue. Offer another lookup or explicit
 removal of the local copy after Justin checks the mini. Never offer Cancel
 or repeat an uncertain send.
 
-Count five minutes from Send, including sleep and time closed. Pause only
-while waiting for a connected turn in the target conversation. Credit the
-wait when the turn ends or the stream closes. Check time just before each
-POST. On expiry ask for **Send now** with another five minutes or **Discard**.
+Count five minutes from Send, including sleep and time after quitting.
+Pause only while waiting for a connected turn in the target conversation,
+even with the pane or window closed or a permission request pending.
+Credit the wait when the turn ends or the stream closes. Check time just
+before each POST. On expiry ask for **Send now** with another five minutes or **Discard**.
 For a possible send offer **Check receipt** first. A miss leaves the
 expired message waiting for that decision.
 
@@ -3907,8 +3911,22 @@ older lookup without a message body the same way.
 
 #### Chief connection recovery
 
-Hiding Chief, switching projects, closing the window and sleep close the
-stream. Hidden chats make no requests. Reattachment to a known stream requests only events after the
+Leaving Chief, closing a proposal chat, switching projects or closing the
+window detaches SSH. With the client service, keep each project's stream
+only while its first message can still go automatically. Several projects
+can wait independently. Close the hidden stream when the queue drains or
+the first message needs Justin, including expiry, a changed conversation
+or an uncertain outcome requiring review. A hidden chat with nothing
+waiting makes no requests.
+
+On a drop or wake, a hidden chat can rediscover the running Chief and
+attach only with `reconnect`. Check the target again after replay. Keep
+history reads passive. Never renew for hidden activity, answer permissions
+or retry after displacement. Only sending a message counts as activity.
+Reuse the same attachment, transcript and reading position on return.
+Sleep and quit close every project's stream and resume the clocks.
+
+Reattachment to a known stream requests only events after the
 committed sequence. Duplicates are ignored. A rejected cursor can retry
 from zero. Stage replacements until `caught_up`, including numbered events
 after a reset. A resumed empty stream can wait for its first history page

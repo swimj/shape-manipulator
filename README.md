@@ -1395,9 +1395,15 @@ when this Mac has control and Chief is ready. **Cancel** is available until
 delivery may have begun. The app removes its waiting copy after confirmation
 or discard. Text and files you haven’t submitted stay in memory.
 
+You can switch views or projects, close the chat beside a proposal, or
+close the window. While the app runs, each project's waiting messages can
+still reach the same running Chief. The Mac reconnects after a short drop
+without taking control from the phone. It disconnects a hidden chat once
+the queue is empty or the next message needs you.
+
 After five minutes, choose **Send now** or **Discard**. Sleep and time
-closed count. Waiting for a turn while connected doesn’t. If you start a
-different conversation, choose **Send here** to move a waiting message
+after quitting count. Waiting for a turn while connected doesn’t. If you
+start a different conversation, choose **Send here** to move a waiting message
 into it. With **SSH**, Send still requires a live, idle chat. Check the
 transcript before sending again if an SSH reply is lost.
 

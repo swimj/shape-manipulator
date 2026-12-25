@@ -19,17 +19,12 @@ ReadTransport.shared = transport
 transport.select(project.host, account: ServiceAccount(address: address, miniID: miniID, deviceID: device,
                                                        enabled: true, verifiedFor: project.host + " " + address))
 transport.account.save(project.host, defaults: defaults)
-let chat = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalError("Unexpected SSH") }
 let inbox = InboxModel(store: NoticeStore(directory: root.appending(path: "inbox")), defaults: defaults)
 if mode == "sleep" || mode == "network" {
     let monitor = NotificationDelegate(host: project.host, inbox: inbox, store: cache)
+    let chat = monitor.chiefs.chat(for: project)
     let center = NotificationCenter()
     monitor.observeSleep(center)
-    // Supply the same foreground Chief callbacks as the workspace, without a window.
-    let sleep = center.publisher(for: NSWorkspace.willSleepNotification).sink { _ in chat.sleep() }
-    let wake = center.publisher(for: NSWorkspace.didWakeNotification).sink { _ in chat.wake() }
-    let path = monitor.$networkChange.dropFirst().sink { _ in chat.retryNow() }
-    defer { sleep.cancel(); wake.cancel(); path.cancel() }
     let log = transport.connectionLog
     monitor.reconnect()
     chat.activate()
@@ -62,6 +57,7 @@ if mode == "sleep" || mode == "network" {
     signal(mode == "sleep" ? "awake" : "path recovered")
     exit(0)
 }
+let chat = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalError("Unexpected SSH") }
 let updates = ClientUpdates(host: project.host, inbox: inbox, store: cache, transport: transport)
 var connected = false
 var drops = 0
