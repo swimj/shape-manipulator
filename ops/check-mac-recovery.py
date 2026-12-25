@@ -9,6 +9,7 @@ import pytest
 RECOVERY = "tests/test_mac_recovery.py::"
 SCENARIOS = {
     RECOVERY + "test_mac_stream_silence": "Silent update and Chief streams",
+    RECOVERY + "test_mac_work_during_silent_stream": "Work refreshes while the update stream stays silent",
     RECOVERY + "test_mac_network_change": "Network path recovery",
     RECOVERY + "test_mac_sleep_wake": "Sleep and wake",
     RECOVERY + "test_mac_upgrade[upgrade]": "Client service restart followed by Chief restart",

@@ -20,6 +20,145 @@ transport.select(project.host, account: ServiceAccount(address: address, miniID:
                                                        enabled: true, verifiedFor: project.host + " " + address))
 transport.account.save(project.host, defaults: defaults)
 let inbox = InboxModel(store: NoticeStore(directory: root.appending(path: "inbox")), defaults: defaults)
+if mode.hasPrefix("work-") {
+    let discovery = Connection(host: project.host, instance: "")
+    let client = try await transport.service(on: project.host)!
+    let list = try JSONDecoder().decode(ProjectList.self, from: try await client.get(["projects"]))
+    var saved = UpdateCheckpoint(list: list)
+    _ = try saved.reconcile(list, baseline: true)
+    cache.save(SavedRead(saved), as: .updates, for: discovery)
+    var snapshots = LiveSnapshotCache(store: cache)
+    snapshots.record(try await project.read(), for: project)
+    let refreshes = SnapshotRefresh()
+    let monitor = NotificationDelegate(host: project.host, inbox: inbox, store: cache)
+    let observer = monitor.resets.sink { snapshots.remove($0) }
+    defer { observer.cancel() }
+    @MainActor func refresh(manual: Bool) {
+        refreshes.runService(manual: manual) {
+            let next = try await monitor.serviceSnapshot(project, previous: snapshots[project]?.value, refreshes: refreshes)
+            precondition(snapshots.record(next, for: project))
+        }
+        if manual { precondition(refreshes.manualRefresh == .reading && refreshes.loading) }
+    }
+    @MainActor func deadline() -> ContinuousClock.Instant? {
+        refreshes.serviceDeadline(delivering: monitor.delivering, needsRead: false, work: snapshots[project])
+    }
+    @MainActor func assertSavedCursor() {
+        let current: SavedRead<UpdateCheckpoint>? = cache.load(.updates, for: discovery)
+        precondition(current?.value.list.cursor == list.cursor)
+    }
+    if mode == "work-reset" {
+        await inbox.refresh(project).value
+        precondition(inbox.hasSavedRead(project))
+        cache.save(SavedRead(try await project.readWiki()), as: .wiki, for: project)
+    }
+    if mode == "work-no-frames" {
+        // Open at the current cursor. Even a completed baseline doesn't
+        // establish delivery. Make the first change after the HTTP open.
+        monitor.reconnect()
+        try await until { monitor.connected }
+        precondition(!monitor.delivering)
+    }
+    signal("saved")
+    let first = readLine()!
+    if mode != "work-no-frames" { monitor.reconnect() }
+    if mode == "work-reset" || mode == "work-block-updates" {
+        try await until { transport.connectionLog.text.contains("updates failed") }
+    } else {
+        try await until { transport.connectionLog.text.contains("updates connected") }
+    }
+    if mode == "work-reset" {
+        let original = snapshots[project]!
+        signal("reading")
+        _ = readLine() // A higher-sequence replacement, with discovery unavailable.
+        refresh(manual: true)
+        try await until { !refreshes.loading }
+        precondition(refreshes.serviceFailure != nil && snapshots[project]?.fetchedAt == original.fetchedAt)
+        precondition(inbox.hasSavedRead(project) && transport.histories[project] == nil)
+        signal("preserved")
+        _ = readLine()
+        refresh(manual: true)
+        try await until { !refreshes.loading }
+        let replacement = snapshots[project]!
+        precondition(refreshes.serviceFailure == nil && replacement.value.through_seq > original.value.through_seq)
+        precondition(replacement.value.history_id != original.value.history_id)
+        precondition(!inbox.hasSavedRead(project) && transport.histories[project] == 1)
+        precondition(cache.load(.wiki, for: project) as SavedRead<WikiSnapshot>? == nil)
+        assertSavedCursor()
+
+        // Let the stream confirm another replacement while this read is on the wire.
+        try Data().write(to: root.appending(path: "hold"))
+        refresh(manual: true)
+        try await until { FileManager.default.fileExists(atPath: root.appending(path: "held").path) }
+        _ = readLine()
+        monitor.reconnect()
+        try await until { monitor.delivering && transport.histories[project] == 2 }
+        precondition(snapshots[project] == nil)
+        try FileManager.default.removeItem(at: root.appending(path: "hold"))
+        try await until { !refreshes.loading }
+        precondition(snapshots[project] == nil && cache.load(.snapshot, for: project) as SavedRead<Snapshot>? == nil)
+        refresh(manual: true)
+        try await until { !refreshes.loading }
+        precondition(snapshots[project]?.value.packets.map(\.id) == ["pkt_newest"])
+        precondition(deadline() == nil) // A healthy stream needs no idle Work poll.
+        signal("discarded")
+    } else {
+        for i in 0..<(mode == "work-no-frames" ? 2 : 1) {
+            let packet = i == 0 ? first : readLine()!
+            let limit = ContinuousClock.now + .seconds(20)
+            while snapshots[project]?.value.packets.contains(where: { $0.id == "pkt_" + packet }) != true {
+                precondition(ContinuousClock.now < limit, "Work stayed stale while snapshot reads were available")
+                if let due = deadline(), due <= .now { refresh(manual: false) }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            precondition(!monitor.delivering && snapshots.isLive(project, through: snapshots[project]!.value.through_seq))
+            assertSavedCursor()
+            signal(packet)
+        }
+        let date = snapshots[project]!.fetchedAt
+        try Data("502".utf8).write(to: root.appending(path: "fail-snapshot"))
+        refresh(manual: true)
+        try await until { !refreshes.loading }
+        precondition(refreshes.manualRefresh == .failed && refreshes.serviceFailure?.transport == true)
+        precondition(snapshots[project]?.fetchedAt == date)
+        refresh(manual: true)
+        try await until { !refreshes.loading }
+        precondition(refreshes.manualRefresh == .updated && snapshots[project]!.fetchedAt > date)
+        precondition(transport.status(unreachable: MiniContact.shared.unreachable.contains(project)) == nil)
+        assertSavedCursor()
+        if mode == "work-no-frames" {
+            // A slow automatic refresh plus a burst of requests owes one fresh read.
+            func requests() throws -> Int {
+                try String(contentsOf: root.appending(path: "reads"), encoding: .utf8).split(separator: "\n").count
+            }
+            let before = try requests()
+            try Data().write(to: root.appending(path: "hold"))
+            refresh(manual: false)
+            try await until { FileManager.default.fileExists(atPath: root.appending(path: "held").path) }
+            for _ in 0..<10 { refresh(manual: true) }
+            try await Task.sleep(for: .milliseconds(200))
+            precondition(deadline() == nil && (try? requests()) == before + 1)
+            try FileManager.default.removeItem(at: root.appending(path: "hold"))
+            try await until { !refreshes.loading }
+            precondition(refreshes.manualRefresh == .updated && (try? requests()) == before + 2)
+        } else if mode == "work-partial" {
+            try Data("401".utf8).write(to: root.appending(path: "fail-snapshot"))
+            refresh(manual: true)
+            try await until { !refreshes.loading }
+            precondition(transport.problem == .revoked && !transport.active)
+        } else if mode == "work-block-updates" {
+            signal("check identity")
+            _ = readLine()
+            refresh(manual: true)
+            try await until { !refreshes.loading }
+            precondition(transport.problem == .differentMini && !transport.active)
+            precondition(snapshots[project]?.value.history_id == saved.histories[project.instance])
+        }
+        signal("manual")
+    }
+    monitor.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    exit(0)
+}
 if mode == "sleep" || mode == "network" {
     let monitor = NotificationDelegate(host: project.host, inbox: inbox, store: cache)
     let chat = monitor.chiefs.chat(for: project)
