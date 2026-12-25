@@ -19,7 +19,10 @@ from shape_manipulator.store import Store
 from test_chief_host import Client, binary, detached, instance, wait_for
 from test_chief_supervision import installed
 from test_client_chat import mini, serve
-from test_phone_browser import QUESTION, SUMMARY, TITLE, capture, mini_https, phone, sample, seed
+from test_phone_browser import (
+    QUESTION, SUMMARY, TITLE, cancel_across_refresh, capture, check_warning, freeze_on_reopen,
+    hide_during_warning, mini_https, phone, sample, seed,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -514,6 +517,7 @@ def test_waiting_text_reopens_without_taking_control(granted, mini, binary):
     with page.expect_response("**/chat/attach") as attach:
         page.goto(url)
     assert attach.value.status == 409 and modes == ["reconnect"]
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible(timeout=8000)
     open_chat(page)
     expect(page.get_by_text("Active on the Mac")).to_be_visible()
     expect(button(page, "Cancel")).to_be_enabled()
@@ -570,6 +574,48 @@ def test_busy_time_pauses_limit_but_suspension_does_not(granted, mini, binary):
     assert len(posts) == 3 and host.poll() is None
 
 
+@pytest.mark.parametrize("expire", [False, True])
+def test_restored_text_cancel_or_expire(granted, mini, expire):
+    page = granted
+    host = serve(mini)
+    open_chat(page)
+    button(page, "Start Chief").click()
+    expect(page.get_by_text("Talk to Chief")).to_be_visible()
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith("/chat/message") else None)
+    background(page, True)
+    page.get_by_label("Message Chief").fill("Check the latest proposal")
+    button(page, "Send").click()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    freeze_on_reopen(page, 298 if expire else 0)
+    with page.expect_response("**/chat/attach"):
+        page.reload()
+    check_warning(page, "Chief · demo · Check the latest proposal")
+    if expire:
+        page.clock.fast_forward(3000)
+        expect(page.get_by_text("Five minutes passed", exact=False)).to_be_visible()
+        page.clock.fast_forward(3000)
+        assert not posts
+        button(page, "Send now").click()
+        expect(page.locator(".delivery")).to_have_count(0)
+        assert len(posts) == 1
+    else:
+        page.clock.fast_forward(4000)
+        cancel_across_refresh(page, posts)
+        # A new Send on this page can reconnect without advancing the clock.
+        open_chat(page)
+        expect(page.get_by_text("Talk to Chief")).to_be_visible()
+        background(page, True)
+        page.get_by_label("Message Chief").fill("A different question")
+        button(page, "Send").click()
+        expect(button(page, "Cancel")).to_be_enabled()
+        with page.expect_request("**/chat/message"):
+            background(page, False)
+        expect(page.locator(".delivery")).to_have_count(0)
+        assert [req.post_data_json["text"] for req in posts] == ["A different question"]
+    assert host.poll() is None
+
+
 def test_cancel_and_missed_text_after_offline_reload(granted, mini, binary):
     page = granted
     host = serve(mini)
@@ -601,7 +647,11 @@ def test_cancel_and_missed_text_after_offline_reload(granted, mini, binary):
 
     page.route("**/chat/message", intercept)
     page.context.set_offline(False)
+    freeze_on_reopen(page)
     page.goto(url)
+    check_warning(page, "Chief · demo · Keep this one")
+    hide_during_warning(page, calls)
+    page.clock.fast_forward(1100)
     expect(page.get_by_text("Reply missing", exact=False)).to_be_visible()
     expect(button(page, "Cancel")).to_have_count(0)
     with page.expect_response(lambda r: r.url.endswith("/chat/message") and r.status == 200):
@@ -610,6 +660,7 @@ def test_cancel_and_missed_text_after_offline_reload(granted, mini, binary):
     assert [lookup for _, lookup in calls] == [None, "1", None]
     assert calls[0][0] == calls[1][0] and calls[0][0]["request_id"] != calls[2][0]["request_id"]
     assert all(data["text"] == "Keep this one" for data, _ in calls)
+    page.clock.resume()  # Let the transcript paint on animation frames.
     open_chat(page)
     expect(page.locator(".mine")).to_have_text(["Keep this one"])
     expect(page.locator(".answer article")).to_have_text("Exactly once.")
@@ -637,7 +688,7 @@ def test_connected_busy_wait_survives_reload(granted, mini):
     page.reload()
     open_chat(page)
     expect(button(page, "Deny")).to_be_enabled()
-    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible(timeout=8000)
     button(page, "Deny").click()
     expect(page.locator(".mine")).to_have_text(["First question", "Second question"])
     assert host.poll() is None

@@ -100,6 +100,11 @@ function expired() {
   signIn(device || removed ? "Access ended. Pair again to sign in." : "");
 }
 
+// A refresh between touch-down and click must leave Cancel in the DOM.
+function clearStatus() {
+  for (const node of statusLine.querySelectorAll(":scope > :not(.restored)")) node.remove();
+}
+
 function drawStatus() {
   const problems = [...projects.values()].filter(p => p.error);
   const notices = [];
@@ -108,8 +113,11 @@ function drawStatus() {
   if (problems.length) notices.push(el("p", "", "Unavailable · " + problems.map(p => p.project).join(", ")));
   if (offline || problems.length) notices[0].append(button("retry", connect, "Retry"));
   if (message) notices.push(el("p", "", message));
-  statusLine.replaceChildren(...notices);
-  for (const item of deliveries.values()) statusLine.append(item.notice());
+  clearStatus();
+  statusLine.append(...notices);
+  for (const item of deliveries.values()) {
+    if (!item.warning) statusLine.append(item.notice());
+  }
 }
 
 function draw() {
@@ -127,7 +135,7 @@ function draw() {
     navigate(screen, project, id, parent, scroll);
   }, icon("back"), route.parent.screen === "inbox" ? "Needs you" : route.parent.screen === "projects" ? "Projects" : "Back");
   if (route.screen === "chief") {
-    statusLine.replaceChildren();
+    clearStatus();
     chat = chiefFor(route.project);
     chat.show(back);
     return chat.update();
@@ -291,8 +299,10 @@ async function connect() {
     if (connection !== live) return;
     if (device && device.device_id !== baseline.device_id) return location.reload();
     if (device?.can_write && !baseline.can_write || chat && !baseline.can_chat) sheet.close();
+    const firstLoad = !device;
     device = { device_id: baseline.device_id, can_write: baseline.can_write, can_chat: baseline.can_chat };
-    restoreDeliveries();
+    restoreDeliveries(firstLoad);
+    checkDeliveries();
     offline = false;
     const names = new Set(baseline.projects.map(p => p.project));
     for (const project of projects.keys()) if (!names.has(project)) updateProject({ project, status: "removed" });
@@ -330,10 +340,15 @@ function canAct() {
 
 addEventListener("offline", () => { if (!signedOut) disconnect(); });
 addEventListener("online", connect);
-addEventListener("pagehide", stop);
+function hidePage() {
+  stop();
+  for (const item of deliveries.values()) item.pauseWarning();
+}
+
+addEventListener("pagehide", hidePage);
 addEventListener("pageshow", event => { if (event.persisted) connect(); });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { stop(); draw(); }
+  if (document.hidden) { hidePage(); draw(); }
   else connect();
 });
 connect();

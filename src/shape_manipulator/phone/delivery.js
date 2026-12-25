@@ -40,7 +40,7 @@ function queueDelivery(data) {
   });
 }
 
-function restoreDeliveries() {
+function restoreDeliveries(firstLoad = false) {
   if (!device) return;
   const stem = prefix + device.device_id;
   try {
@@ -55,7 +55,9 @@ function restoreDeliveries() {
       const prior = deliveries.get(data.path);
       if (prior && JSON.stringify(prior.value) === raw) continue;
       prior?.detach();
-      deliveries.set(data.path, new Delivery(key, data));
+      const item = new Delivery(key, data);
+      item.restored = firstLoad && data.waiting;
+      deliveries.set(data.path, item);
     }
   } catch {
     message = "Can’t read saved requests on this phone. Check the mini before trying again.";
@@ -116,7 +118,53 @@ class Delivery {
     return this.value.waiting && this.busySince == null && !(Date.now() < this.deadline);
   }
 
+  get label() {
+    const { project, title } = this.value;
+    return this.isMessage ? "Chief · " + project :
+      [actions[this.data.action]?.[0], project, title].filter(Boolean).join(" · ");
+  }
+
+  pauseWarning() {
+    this.observer?.disconnect();
+    this.observer = null;
+    clearTimeout(this.warningTimer);
+  }
+
+  removeWarning() {
+    this.pauseWarning();
+    this.warning?.remove();
+    this.warning = null;
+  }
+
+  // Keep this row in place across updates and navigation, including entry
+  // into Chief. A second saved action may be below the status area's fold.
+  showWarning() {
+    if (!this.warning) {
+      const current = this.value;
+      const label = this.isMessage ? this.label + " · " + this.data.text : this.label;
+      this.warning = el("div", "delivery restored",
+        el("div", "", el("strong", "", "About to send…"), el("p", "preview", label)),
+        button("retry", () => this.cancel(current, false), "Cancel"));
+      statusLine.append(this.warning);
+    }
+    if (this.observer || document.hidden) return;
+    const observer = this.observer = new IntersectionObserver(entries => {
+      if (this.observer !== observer || document.hidden) return;
+      if (entries.at(-1).intersectionRatio < .99) return;
+      observer.disconnect();
+      this.warningTimer = setTimeout(() => {
+        if (document.hidden || this.observer !== observer) return;
+        this.restored = false;
+        this.removeWarning();
+        this.update();
+        draw();
+      }, 5000);
+    }, { threshold: .99 });
+    observer.observe(this.warning);
+  }
+
   detach() {
+    this.removeWarning();
     clearTimeout(this.timer);
     deliveries.delete(this.value.path);
     if (this.chief && this.chief !== chat) this.chief.close();
@@ -161,6 +209,10 @@ class Delivery {
     if (value.waiting) {
       const view = this.chief;
       const now = Date.now();
+      if (this.restored) {
+        if (this.allowed && !this.overdue && !this.changed) this.showWarning();
+        else this.removeWarning();
+      }
       if (live && view?.phase === "live" && view.busy && !this.changed && !this.overdue) {
         this.busySince ??= now;
         return;
@@ -175,6 +227,7 @@ class Delivery {
         catch { /* Keep the earlier limit if storage filled up. */ }
       }
       if (this.overdue) {
+        this.removeWarning();
         if (view && view !== chat) view.close();
         return;
       }
@@ -187,7 +240,7 @@ class Delivery {
         return;
       }
     }
-    if (!live) return;
+    if (!live || this.restored) return;
     this.posting = true;
     this.lock(value, () => this.deliver()).finally(() => {
       this.posting = false;
@@ -211,7 +264,7 @@ class Delivery {
     const headers = { "X-Sm-Device": this.device };
     if (replay) headers["X-Sm-Replay"] = "1";
     else {
-      if (this.cancelling || this.overdue || (this.isMessage && !this.ready())) return;
+      if (this.restored || this.cancelling || this.overdue || (this.isMessage && !this.ready())) return;
       const data = { ...this.data };
       if (this.isMessage) {
         data.stream = this.chief.log.stream;
@@ -324,10 +377,9 @@ class Delivery {
   }
 
   notice() {
-    const { waiting, title, project } = this.value;
+    const { waiting, project } = this.value;
     const data = this.data;
-    const label = this.isMessage ? "Chief · " + project :
-      [actions[data.action]?.[0], project, title].filter(Boolean).join(" · ");
+    const label = this.label;
     const review = waiting && (this.overdue || this.changed);
     const reason = this.isMessage ? "Chat access required." : "Write access required.";
     const status = this.problem || (!this.allowed ? reason : this.overdue ? "Five minutes passed. Send or discard?" :
@@ -353,6 +405,7 @@ class Delivery {
         controls.append(button("primary", () => this.lock(current, () => {
           if (!this.allowed || here !== this.changed) return;
           this.newAttempt(Date.now() + deliveryWindow, here);
+          this.restored = false;
           this.update();
           draw();
         }), this.changed ? "Send here" : "Send now"));

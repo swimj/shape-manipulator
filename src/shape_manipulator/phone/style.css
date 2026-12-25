@@ -97,6 +97,8 @@ header:empty, footer:empty, #status:empty { display: none; }
 .delivery .primary { padding-inline: 1rem; }
 .delivery .retry { min-width: 4rem; }
 .delivery .preview { white-space: pre-wrap; max-height: 6rem; overflow-y: auto; }
+.restored { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.restored .preview { max-height: min(4.5rem, 15dvh); }
 .retry, a, .readonly { color: var(--action); text-underline-offset: .15em; }
 .heading { justify-content: space-between; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
 .heading h1 { margin: 0; }
@@ -289,6 +291,7 @@ body.talking {
   overflow: hidden;
   overscroll-behavior: none;
 }
+body.talking:has(#status:not(:empty)) { grid-template-rows: auto auto minmax(0, 1fr) auto; }
 .talking header {
   display: grid;
   grid-template-columns: 4rem minmax(0, 1fr) 4rem;
