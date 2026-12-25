@@ -70,6 +70,11 @@ final class ClientUpdates {
     private var observed: ProjectList?
     private var resetting = Set<Connection>()
     private var readAhead: [String: String] = [:]
+    // A partial replay can resume in this process. On relaunch use the
+    // durable checkpoint, which never advances past an unapplied reset.
+    private var replayCursor: String?
+    private var replayResets = Set<String>()
+    private var inlineBaseline = false
     private var backoff = 1
     private var retry: Task<Void, Never>?
     private var throttle = RetryThrottle()
@@ -118,7 +123,10 @@ final class ClientUpdates {
     }
 
     private func loadProjects(_ service: ClientService) async throws -> ProjectList {
-        let data = try await service.get(["projects"])
+        try baseline(try await service.get(["projects"]), from: service)
+    }
+
+    private func baseline(_ data: Data, from service: ClientService) throws -> ProjectList {
         guard let list = try? JSONDecoder().decode(ProjectList.self, from: data) else { throw ClientError.incompatible }
         // Validate the list without publishing it or moving the replay cursor.
         var check = checkpoint
@@ -200,26 +208,52 @@ final class ClientUpdates {
         updated(batch)
     }
 
-    private func connect(_ service: ClientService, reload: Bool) async throws {
-        // Never publish a stale project list from disk or start paging a new
-        // history with the old cursor. Replay through a known live baseline
-        // first, collecting any resets (also works with v1 without history_id).
-        var baseline = try await loadProjects(service)
-        let start = reload ? baseline.cursor : checkpoint.list.cursor
-        var replay = start != baseline.cursor
-        var opened: ContinuousClock.Instant?
-        defer {
-            // A quiet, healthy stream may never receive a changes event.
-            if let opened, opened.duration(to: .now) >= .seconds(10) { backoff = 1 }
+    private func finishReplay(_ target: ProjectList) async throws {
+        var list = target
+        for i in list.projects.indices where replayResets.contains(list.projects[i].project) {
+            list.projects[i].reset = true
         }
-        try await service.updates(after: start, opened: {
-            // A successful project list alone doesn't establish the stream.
+        try await apply(list, baseline: true)
+        replayCursor = nil
+        replayResets.removeAll()
+    }
+
+    private func connect(_ service: ClientService, reload: Bool) async throws {
+        // Bootstrap independently so Work and Chief can start even if the
+        // first stream never delivers. On a warm reconnect the mini can
+        // include that same verified list ahead of replay.
+        var start = replayCursor ?? checkpoint.list.cursor
+        var target: ProjectList?
+        if reload || !inlineBaseline {
+            let list = try await loadProjects(service)
+            inlineBaseline = list.stream_baseline == true
+            target = list
+            if reload { start = list.cursor }
+        }
+        var replay = true
+        try await service.updates(after: start, baseline: target == nil, trace: trace, opened: {
             try Task.checkCancellation()
-            opened = .now
-            self.trace.connected()
-            if !replay { try await self.apply(baseline, baseline: true) }
+            if let target, target.cursor == start {
+                try await self.finishReplay(target)
+                replay = false
+            }
         }) { event in
             if event.name == "reload" { throw Reload() }
+            if target == nil {
+                // A downgrade or a stripped opt-in header needs a separate
+                // list. Never publish a frame before checking the mini.
+                self.inlineBaseline = false
+                guard event.name == "baseline" else { throw ClientError.incompatible }
+                let list = try self.baseline(event.data, from: service)
+                self.inlineBaseline = list.stream_baseline == true
+                target = list
+                if list.cursor == start {
+                    try await self.finishReplay(list)
+                    replay = false
+                    self.delivering()
+                }
+                return
+            }
             if event.name == "access" {
                 try self.transport.permissions(event.data, from: service)
                 if !replay { self.delivering() }
@@ -228,15 +262,19 @@ final class ClientUpdates {
             guard event.name == "changes",
                   let projects = try? JSONDecoder().decode([ProjectPosition].self, from: event.data)
             else { throw ClientError.incompatible }
-            if replay {
+            let changes = ProjectList(cursor: event.id, projects: projects)
+            if replay, let target {
+                guard changes.valid else { throw ClientError.incompatible }
                 for position in projects where position.reset == true {
-                    if let i = baseline.names.firstIndex(of: position.project) { baseline.projects[i].reset = true }
+                    self.replayResets.insert(position.project)
                 }
-                guard event.id == baseline.cursor else { return }
+                self.replayCursor = event.id
+                self.trace.advancedReplay()
+                guard event.id == target.cursor else { return }
+                try await self.finishReplay(target)
                 replay = false
-                try await self.apply(baseline, baseline: true)
             } else {
-                try await self.apply(ProjectList(cursor: event.id, projects: projects), baseline: false)
+                try await self.apply(changes, baseline: false)
             }
             self.delivering()
             self.backoff = 1
@@ -246,7 +284,7 @@ final class ClientUpdates {
     // Cancel only a delay. Never tear down a healthy stream or interrupt a
     // baseline, reset, or reconnect already in progress.
     func retryNow() {
-        guard let retry, throttle.allow() else { return }
+        guard let retry, trace.retryFloor == 0, throttle.allow() else { return }
         retry.cancel()
     }
 
@@ -259,6 +297,7 @@ final class ClientUpdates {
 
     func follow() async {
         defer { trace.close(.cancelled) }
+        inlineBaseline = false
         var reload = checkpoint.list.cursor.isEmpty
         while !Task.isCancelled, transport.active {
             connecting()
@@ -268,6 +307,7 @@ final class ClientUpdates {
                     try await connect(service, reload: reload)
                 } catch is Reload {
                     trace.failed(.reload)
+                    replayCursor = nil
                     reload = true
                     continue
                 } catch let reason as ClientError where reason.stopsService {
@@ -281,6 +321,7 @@ final class ClientUpdates {
                 inbox.stop()
                 contact(false)
                 let reason = ConnectionReason(transport.problem ?? error)
+                if trace.madeProgress { backoff = 1 }
                 trace.failed(reason)
                 if let problem = transport.problem {
                     disconnected(ReadFailure(problem))
@@ -290,13 +331,10 @@ final class ClientUpdates {
                     disconnected(ReadFailure(failure))
                 }
                 guard transport.active else { return }
-                if reason == .silent {
-                    // Already waited for three missed pings.
-                    backoff = 1
-                    continue
-                }
-                let wait = Task { [backoff] in
-                    do { try await Task.sleep(for: .seconds(backoff)) } catch {}
+                if reason == .silent && trace.retryFloor == 0 { continue }
+                let delay = max(backoff, trace.retryFloor)
+                let wait = Task {
+                    do { try await Task.sleep(for: .seconds(delay)) } catch {}
                 }
                 retry = wait
                 await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }

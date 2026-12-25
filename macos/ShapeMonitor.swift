@@ -451,6 +451,22 @@ struct ShapeMonitor: App {
     }
 }
 
+private struct StreamHint: View {
+    @ObservedObject var log: ConnectionLog
+
+    var body: some View {
+        if log.showBufferingHint {
+            HStack {
+                Text("Reads work, but live streams open without sending events. A proxy may be buffering them. Check whether your proxy app passes streaming responses through immediately.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Dismiss") { log.showBufferingHint = false }
+            }
+            .font(.callout).padding(8)
+        }
+    }
+}
+
 private struct Overview: View {
     @ObservedObject var refreshes: SnapshotRefresh
     @ObservedObject private var contact = MiniContact.shared
@@ -529,6 +545,7 @@ private struct Overview: View {
             if let status = windowStatus, !status.inComposer {
                 ConnectionPrompt(status: status, perform: respond).id(status)
             }
+            if service && transport.active { StreamHint(log: transport.connectionLog) }
             // Keep the controls reachable when a pending item leaves the list,
             // the window reopens in another view or the active project changes.
             let elsewhere = transport.pending.filter { change in

@@ -61,7 +61,7 @@ final class ClientChat {
         return status
     }
 
-    func attach(_ intent: Intent, status: ChiefChat.Status?, after: Int,
+    func attach(_ intent: Intent, status: ChiefChat.Status?, after: Int, trace: StreamTrace,
                 receive: @MainActor (ChiefChat.Event) -> Bool) async throws {
         let open: Open
         if intent == .start {
@@ -77,7 +77,7 @@ final class ClientChat {
 
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        try await service.events(request("attach", open)) { frame in
+        try await service.events(request("attach", open), trace: trace) { frame in
             let event = try decoder.decode(ChiefChat.Event.self, from: frame.data)
             guard event.type.rawValue == frame.name, ![.absent, .history, .reset].contains(event.type),
                   open.session == nil || event.session == nil || event.session == open.session else {
