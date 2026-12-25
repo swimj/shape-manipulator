@@ -134,8 +134,9 @@ confer any project access.
    `sm client grant-chat ID` enables Chief chat independently.
    `sm client remove-chat ID` blocks chat and closes the device's chat streams.
    `sm client revoke ID` invalidates that device immediately. The update stream
-   rechecks access every second and between batches, with a three-second
-   deadline for a blocked send. Long-lived streams update last use every minute.
+   rechecks access every second and between batches. Bound a blocked send
+   to six seconds on a native stream and three on the phone. Long-lived
+   streams update last use every minute.
 
 The mini keeps only SHA-256 hashes of the high-entropy codes and tokens in
 `.client/client.db` (0600, directory 0700). The registry, request bindings and bounded
@@ -390,7 +391,9 @@ on temporary failures. Never send private parser or subprocess diagnostics.
 `can_chat` and `receipt_only: true` identify the pairing, its current grants
 and support for receipt lookups. Native `mac_chat: true` advertises Mac path
 display and compact receipt-only chat recovery. Native `mac_delivery: true`
-advertises history-bound, time-limited decisions and reviews. Each project entry has `project` (the instance directory name),
+advertises history-bound, time-limited decisions and reviews.
+Native `stream_baseline: true` offers the same list at the start of a
+resumed update stream. Each project entry has `project` (the instance directory name),
 `status` and `through_seq`. An optional opaque `history_id` follows the project
 in baselines and changes. The observer preserves it across restarts, config
 edits and temporary unavailability. Assign a new one for a new discovery,
@@ -439,6 +442,11 @@ Clients fetch the actual facts from the read API.
   connection and on grant changes. Its `device_id`, `can_write` and `can_chat`
   are independent of the project cursor. Omit the event for native readers
   that didn't opt in.
+* With `Last-Event-ID`, `X-Sm-Access: 1` and `X-Sm-Baseline: 1`, replace the
+  first `access` event with `baseline` containing the full native project
+  list, including the pairing and grants. Its cursor is the replay target.
+  Give this event no SSE ID. Replay still starts after the requested ID.
+  Continue sending `access` for later permission changes.
 * Each `changes` event has an `id` and a JSON array of affected entries.
   For example, one event might carry
   `[{"project":"demo","status":"ready","through_seq":42}]`.
@@ -692,8 +700,8 @@ Each SSE event name equals the JSON data's `type`. Keep complete frames only.
   summaries and history. Preserve local paths as in SSH for a paired Mac
   with chat access. On the phone and other requests without the Mac header,
   replace local paths with `[local path]`. Keep possible sensitive values together
-  across SDK deltas. Use socket backpressure and a three-second HTTP send
-  deadline. Slow devices can reconnect from their cursor.
+  across SDK deltas. Use socket backpressure and the same send deadlines
+  as the update stream. Slow devices can reconnect from their cursor.
 
 **Control the attached chat**
 
@@ -3375,44 +3383,78 @@ missed contact. A 503 with `project_unavailable` remains a project error.
 
 **Service recovery.** Follow the ping interval on each SSE response. The
 update and Chief streams can reconnect on different sides of an upgrade.
-With the three-second interval, check for incoming bytes each second and
-reconnect immediately after nine seconds without progress. Partial frames
-and comments count as progress. Apply only complete events. Allow 30 seconds
-of silence with an older mini that omits the header. Keep ordinary read,
+With the three-second interval, check for incoming bytes each second.
+Allow nine seconds of silence on a quick path. Allow 15 seconds when
+opening took at least 250 ms or the stream has stalled repeatedly. This
+leaves room for a lost ping and a blocked send. Partial frames and
+comments count as bytes. Apply only complete events. Allow 30 seconds of
+silence with an older mini that omits the header. Keep ordinary read,
 upload and connection timeouts independent.
 
 Retry dropped streams, temporary HTTP errors (including 408, 429 and 5xx)
-and bad discovery responses with delays of one to 15 seconds. Preserve the
-pairing, verified identity and last good views. Refuse redirects, stop on
+and bad discovery responses with delays of one to 15 seconds. Retry an
+isolated silent drop immediately. Count stalls separately for each stream,
+including timeouts before the first byte and short, broken connections.
+After the second stall wait at least five seconds, then 15, then 45 on
+each subsequent attempt. Opening and receiving the initial events alone
+cannot clear this delay. Clear it when frames including pings continue
+at least six seconds past the first event. An interrupted replay that
+advanced its cursor can retry promptly on a connection loss. A burst
+of replay followed by silence still counts as a stall.
+
+Preserve the pairing, verified identity and last good views. Refuse redirects, stop on
 revocation or a different mini, and respect explicit version and grant
 refusals. Never infer a command outcome from a gateway response.
 Resume on wake. A usable network path, activation, click or keystroke
-can interrupt a retry delay. Coalesce simultaneous hints. Leave a healthy
+can interrupt an ordinary retry delay. Coalesce simultaneous hints and
+keep the minimum wait after repeated stalls. Leave a healthy
 stream or an attempt in progress alone. Keep Chief's ownership and Stop
-checks on every automatic attempt. Only a visible chat in the foreground
-can automatically resume a stopped host.
+checks on every automatic attempt. A transport retry can rediscover and
+reconnect to a running Chief. It cannot resume a stopped host, take
+control from another device or resend a command.
 
 Before tagging each release, run the [release checks](../AGENTS.md#releasing).
 The Mac must recover both streams after silence, a usable path change, sleep
 and wake, a client service restart and a Chief handover, including a handover
-missed during downtime. With the update stream open and silent across repeated
-connections, ordinary reads must keep Work current. The candidate must
+missed during downtime. Exercise both streams with a 300 ms round trip,
+missed pings and stalled sends under read load. Buffer the whole body
+and separately flush a prefix before buffering. Verify automatic recovery,
+slower retries, continued Work reads and interrupted replay across resets.
+The candidate must
 reopen the latest release’s paired device, grants and saved cursor, catch
 up and receive new live notices. A skipped scenario blocks release.
 
-**Preferences → Copy Connection Log** copies the last 200 connection events
-for both service streams on this Mac. Keep them across launches in
+**Preferences → Copy Connection Log** copies the last 200 events for
+service streams and reads on this Mac. Keep them across launches in
 `Application Support/Shape Manipulator/Connections/history.json` (0600,
 directory 0700). Record time, stream, connect, drop, failed attempt or
 intentional close, a fixed reason and elapsed seconds up or down when
-known. Exclude addresses, identifiers, credentials, request and response
-contents and raw errors from both file and clipboard. Keep the log local.
+known. Distinguish no response bytes, bytes without a complete event and
+events followed by silence. Record ordinary read kind, outcome and elapsed
+milliseconds. Accept saved rows without these fields. Exclude addresses,
+identifiers, credentials, proxy details, request and response contents and
+raw errors from both file and clipboard. Keep the log local.
+
+Offer one dismissible buffering hint across both streams when two
+consecutive silent responses on one stream advertised pings, indicated
+an intermediary with `Via` and delivered no events despite recent reads
+finishing in under two seconds. Check only for the header's presence.
+Suggest checking streaming in the proxy app. Keep the hint out of the
+log, leave routing alone and stay quiet on ambiguous failures. Re-arm
+after the affected streams recover.
 
 In service mode use the [read API](#read-api) for every project and one
 [update stream](#one-resumable-update-stream) even with the window closed.
-Take a project list baseline on connect. Resume with the last saved stream ID
-and collect resets through that baseline before starting the stream's
-catch-up reads. On `reload` take a new baseline.
+Read the project list separately on startup, wake and `reload` so other
+reads and Chief can start even when no stream data arrives. On subsequent
+reconnects request the baseline in the stream when supported. Verify it
+like the independent list before accepting any changes. If the mini no
+longer sends it, retry with a separate list.
+Resume with the last saved stream ID. While replaying to the current
+baseline keep the last complete batch ID and accumulated reset flags in
+memory across interrupted attempts. On `reload` use a fresh baseline and
+retain any known resets. On relaunch replay from the durable checkpoint.
+Start the stream's catch-up reads only after reconciling the baseline.
 Wait for a successful SSE response before announcing
 the connection. Each atomic checkpoint in ReadCache contains
 the opaque cursor, history IDs and the full list of projects to refresh on
@@ -3820,7 +3862,8 @@ Automatic resume requires a stopped status with both UUIDs and
 `deliberate_stop: false`. A Stop on either device survives relaunch. If the
 flag is true or missing or the mini reports `reason="failed"`, explain why
 the chat is paused and show **Resume**. Back off dropped connections from
-one to 15 seconds. While `restarting`, let the mini handle launch attempts.
+one to 15 seconds, observing the longer service retry delays after repeated
+stalls. While `restarting`, let the mini handle launch attempts.
 For idle expiry and older installations allow three automatic client launches
 until the chat has stayed ready for 30 seconds or Justin tries explicitly.
 On exhaustion show the reason and **Resume**. On displacement or an occupied host show
