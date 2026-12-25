@@ -9,6 +9,10 @@ import pytest
 RECOVERY = "tests/test_mac_recovery.py::"
 SCENARIOS = {
     RECOVERY + "test_mac_stream_silence": "Silent update and Chief streams",
+    RECOVERY + "test_mac_slow_loss": "Slow, lossy update and Chief streams under load",
+    RECOVERY + "test_mac_buffered_streams": "Buffered update and Chief streams with Work polling",
+    RECOVERY + "test_mac_no_stream_body": "Update and Chief streams buffered before the first byte",
+    RECOVERY + "test_mac_interrupted_replay": "Interrupted update replay with project resets",
     RECOVERY + "test_mac_work_during_silent_stream": "Work refreshes while the update stream stays silent",
     RECOVERY + "test_mac_network_change": "Network path recovery",
     RECOVERY + "test_mac_sleep_wake": "Sleep and wake",

@@ -12,6 +12,10 @@ let suite = "sm-recovery-test.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suite)!
 defer { defaults.removePersistentDomain(forName: suite) }
 let cache = ReadStore(directory: root.appending(path: "cache"))
+if mode == "retry" {
+    let old = #"[{"time":800000000,"stream":"updates","event":"dropped","reason":"silent","seconds":10}]"#
+    try writePrivate(Data(old.utf8), to: root.appending(path: "Connections/history.json"))
+}
 let transport = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: root.appending(path: "journal")) { _ in
     fatalError("Unexpected verification")
 }
@@ -47,7 +51,7 @@ if mode.hasPrefix("work-") {
         let current: SavedRead<UpdateCheckpoint>? = cache.load(.updates, for: discovery)
         precondition(current?.value.list.cursor == list.cursor)
     }
-    if mode == "work-reset" {
+    if mode == "work-reset" || mode == "work-cuts" {
         await inbox.refresh(project).value
         precondition(inbox.hasSavedRead(project))
         cache.save(SavedRead(try await project.readWiki()), as: .wiki, for: project)
@@ -67,7 +71,29 @@ if mode.hasPrefix("work-") {
     } else {
         try await until { transport.connectionLog.text.contains("updates connected") }
     }
-    if mode == "work-reset" {
+    if mode == "work-cuts" {
+        let limit = ContinuousClock.now + .seconds(36)
+        while !monitor.delivering {
+            precondition(ContinuousClock.now < limit)
+            if transport.histories.isEmpty { assertSavedCursor() }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let other = Connection(host: project.host, instance: "other")
+        precondition(transport.histories[project] == 1 && transport.histories[other] == 1)
+        precondition(cache.load(.wiki, for: project) as SavedRead<WikiSnapshot>? == nil)
+        refresh(manual: true)
+        try await until { !refreshes.loading }
+        let page = snapshots[project]!.value
+        precondition(Set(page.packets.map(\.id)) == ["pkt_first", "pkt_second", "pkt_third", "pkt_fourth"])
+        precondition(deadline() == nil && page.history_id != saved.histories["demo"])
+        signal("caught up")
+        _ = readLine()
+        try await until {
+            let current: SavedRead<UpdateCheckpoint>? = cache.load(.updates, for: discovery)
+            return current?.value.list.projects.first?.through_seq == page.through_seq + 1
+        }
+        signal("live")
+    } else if mode == "work-reset" {
         let original = snapshots[project]!
         signal("reading")
         _ = readLine() // A higher-sequence replacement, with discovery unavailable.
@@ -127,6 +153,7 @@ if mode.hasPrefix("work-") {
         precondition(transport.status(unreachable: MiniContact.shared.unreachable.contains(project)) == nil)
         assertSavedCursor()
         if mode == "work-no-frames" {
+            precondition(!transport.connectionLog.showBufferingHint)
             // A slow automatic refresh plus a burst of requests owes one fresh read.
             func requests() throws -> Int {
                 try String(contentsOf: root.appending(path: "reads"), encoding: .utf8).split(separator: "\n").count
@@ -159,7 +186,62 @@ if mode.hasPrefix("work-") {
     monitor.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     exit(0)
 }
-if mode == "sleep" || mode == "network" {
+if mode == "buffer" {
+    let monitor = NotificationDelegate(host: project.host, inbox: inbox, store: cache)
+    let chat = monitor.chiefs.chat(for: project)
+    let log = transport.connectionLog
+    let refreshes = SnapshotRefresh()
+    var snapshots = LiveSnapshotCache(store: cache)
+    var hints = 0
+    let subscription = log.$showBufferingHint.sink { if $0 { hints += 1 } }
+    defer { subscription.cancel() }
+    monitor.reconnect()
+    chat.activate()
+    try await until { monitor.connected && log.text.contains("chief connected") }
+    precondition(!monitor.delivering && !chat.ready)
+    signal("connected")
+
+    let deadline = ContinuousClock.now + .seconds(52)
+    var polled = false
+    while log.text.components(separatedBy: "dropped silent").count < 7 {
+        precondition(!monitor.delivering && !chat.ready && ContinuousClock.now < deadline)
+        if let due = refreshes.serviceDeadline(delivering: monitor.delivering, needsRead: false,
+                                               work: snapshots[project]), due <= .now {
+            refreshes.runService(manual: false) {
+                let next = try await monitor.serviceSnapshot(project, previous: snapshots[project]?.value, refreshes: refreshes)
+                precondition(snapshots.record(next, for: project))
+            }
+        }
+        if !polled, snapshots[project]?.value.packets.contains(where: { $0.id == "pkt_buffered" }) == true {
+            polled = true
+            signal("polling")
+        }
+        if log.showBufferingHint { log.showBufferingHint = false }
+        // Typing or activating repeatedly cannot defeat the cooldown.
+        monitor.reconnect()
+        chat.retryNow()
+        chat.activate()
+        try await Task.sleep(for: .milliseconds(150))
+    }
+    precondition(polled && hints == 1 && log.text.contains("bytes, no events"))
+    precondition(log.text.contains("read snapshot ok") && log.text.contains(" ms") && !log.text.contains("private-proxy"))
+    try FileManager.default.removeItem(at: root.appending(path: "buffer"))
+    try await Task.sleep(for: .seconds(4))
+    try await until { monitor.delivering && chat.ready }
+    precondition(chat.session == sessionID && hints == 1)
+    @MainActor func highWater() -> Int? {
+        let saved: SavedRead<UpdateCheckpoint>? = cache.load(.updates, for: Connection(host: project.host, instance: ""))
+        return saved?.value.list.projects.first?.through_seq
+    }
+    let through = snapshots[project]!.value.through_seq
+    precondition(highWater() == through)
+    signal("recovered")
+    try await until { highWater() == through + 1 }
+    monitor.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    signal("live")
+    exit(0)
+}
+if mode == "sleep" || mode == "network" || mode == "unflushed" {
     let monitor = NotificationDelegate(host: project.host, inbox: inbox, store: cache)
     let chat = monitor.chiefs.chat(for: project)
     let center = NotificationCenter()
@@ -167,6 +249,21 @@ if mode == "sleep" || mode == "network" {
     let log = transport.connectionLog
     monitor.reconnect()
     chat.activate()
+    if mode == "unflushed" {
+        signal("connected")
+        // URLSession can withhold even the response until a body byte
+        // arrives. The request timeout must back off and recover too.
+        let deadline = ContinuousClock.now + .seconds(45)
+        while !monitor.delivering || !chat.ready {
+            precondition(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        precondition(log.text.components(separatedBy: "(no body bytes)").count == 3)
+        precondition(chat.session == sessionID && !log.showBufferingHint)
+        monitor.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        signal("live")
+        exit(0)
+    }
     try await until { monitor.connected && chat.ready }
     signal("connected")
     if mode == "sleep" {
@@ -200,7 +297,11 @@ let chat = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalE
 let updates = ClientUpdates(host: project.host, inbox: inbox, store: cache, transport: transport)
 var connected = false
 var drops = 0
-updates.updated = { _ in connected = true }
+var liveChanges = 0
+updates.updated = { batch in
+    connected = true
+    if !batch.baseline && batch.changed.contains(project.instance) { liveChanges += 1 }
+}
 updates.disconnected = { _ in connected = false; drops += 1 }
 let live = Task { await updates.follow() }
 chat.activate()
@@ -209,6 +310,26 @@ precondition(chat.session == sessionID)
 let log = transport.connectionLog
 try await until { log.text.contains("updates connected") }
 signal("connected")
+if mode == "host-loss" {
+    try await until { !chat.running }
+    precondition(chat.stateLabel == "Stopped" && chat.session == sessionID && connected)
+    live.cancel()
+    await live.value
+    signal("paused")
+    exit(0)
+}
+if mode == "slow" {
+    try await Task.sleep(for: .seconds(16))
+    try await until { liveChanges > 0 }
+    precondition(drops == 0 && connected && chat.ready && chat.session == sessionID)
+    precondition(!log.text.contains("dropped") && !log.text.contains("failed") && !log.showBufferingHint)
+    chat.detach()
+    live.cancel()
+    await live.value
+    log.flush()
+    signal("live")
+    exit(0)
+}
 if mode == "silence" {
     // Healthy idle streams survive both network hints and missed pings.
     for _ in 0..<20 {
@@ -223,6 +344,7 @@ if mode == "silence" {
     try Data().write(to: root.appending(path: "silent"))
     try await until { log.text.contains("chief dropped silent") && log.text.contains("updates dropped silent") }
     precondition(start.duration(to: .now) <= .seconds(11))
+    precondition(log.text.components(separatedBy: "(received events)").count == 3 && !log.showBufferingHint)
     try await until { connected && chat.ready && log.text.contains("updates connected recovered") }
     precondition(drops == 1 && chat.session == sessionID)
     chat.detach()
@@ -233,6 +355,7 @@ if mode == "silence" {
     exit(0)
 }
 if mode == "retry" {
+    precondition(log.text.contains("updates dropped silent after 10s up"))
     // An ordinary read failure must not disable either live stream.
     for status in [500, 408, 429, 200] {
         try Data(String(status).utf8).write(to: root.appending(path: "fail-snapshot"))
@@ -281,8 +404,27 @@ if mode == "retry" {
     }
     precondition(log.text.contains("s down"))
     precondition(log.text.contains("s up") && log.text.contains("differentMini"))
+    precondition(log.text.contains("read snapshot serverError") && log.text.contains(" ms"))
     try checkLog()
     let trace = StreamTrace(.chief, log: log)
+    log.read(.snapshot, .ok, elapsed: .milliseconds(320))
+    for floor in [0, 5, 15, 45, 45] {
+        trace.requesting()
+        trace.connected(intermediary: true)
+        // An initial event on every attempt cannot hide repeated stalls,
+        // but also isn't evidence of a proxy holding the entire response.
+        trace.received(event: true)
+        trace.advancedReplay()
+        trace.failed(.silent)
+        precondition(trace.retryFloor == floor && !log.showBufferingHint)
+    }
+    trace.requesting()
+    trace.connected(intermediary: false)
+    let now = ContinuousClock.now
+    trace.received(event: true, at: now)
+    trace.received(event: false, at: now + .seconds(6))
+    precondition(trace.retryFloor == 0)
+    trace.close(.cancelled)
     let error = NSError(domain: NSURLErrorDomain, code: URLError.cannotFindHost.rawValue,
                         userInfo: [NSLocalizedDescriptionKey: "raw failure \(address) Authorization \(token) private message"])
     for _ in 0...ConnectionLog.limit { trace.failed(ConnectionReason(error)) }
