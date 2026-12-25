@@ -380,7 +380,8 @@ project codebases ("codelines") and manages the work that flows into them:
   and attached checkouts while desktop activity is uncertain. Respect the attach,
   thread, join and implementer locks. Save a private Git snapshot and branch list
   before removal. Keep snapshot refs out of project pushes. Use `attach` to restore
-  the checkout, branch and trust. Ignored files may need setup again.
+  the checkout and branch. Leave personal Codex settings alone on join.
+  Codex may ask for trust again. Ignored files may need setup again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records. Request a plain-language `blurb` of about 300 characters
   alongside the one-sentence summary. Keep the whole blurb for Merges, accept its
@@ -614,6 +615,7 @@ src/shape_manipulator/
   diagnostic_http.py     # one direct HTTP GET under a wall-clock deadline
   headless_codex.py      # isolated Codex role runs, preflight, tool grants, schema and usage
   codex_permissions.py   # shared settings and checks for workers and interactive research
+  codex_resume.py        # local terminal join options and compatibility check
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
@@ -2066,10 +2068,13 @@ The worker declines pending approvals when a terminal disconnects. The local
 Responses fixture in `tests/test_research_turn.py` exercises live steering, exit
 after the final message and native approval prompts. For an idle or released thread,
 join resumes at the recorded checkout with
-`--no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search`.
+`--no-daemon -c notify=[] -C <checkout> -a on-request --search`.
+Use the verified private layer for `approvals_reviewer = "user"`. Keep
+`-c notify=[]` because the layer alone lets a personal notify hook run.
 When the opening lacks `join_policy`, keep the saved profile and `-a never`
-unless a personal server is allowed. For that join enable only
-`mcp_elicitations` in Codex’s granular approval policy.
+unless a personal server is allowed. For that join add the manual reviewer
+to the verified layer if missing and pass `-c approval_policy=…` with only
+`mcp_elicitations` enabled. The `-a` flag cannot express this policy.
 Use the single-command approval in tests. A prefix rule can approve commands
 in future sessions. See [interactive research](docs/spec.md#interactive-research-threads).
 Its project layer selects
@@ -2116,16 +2121,21 @@ Codex home as dispatch.
 
 ```sh
 codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
-  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' \
-  -c 'model="<model>"' -c 'model_reasoning_effort="<effort>"' -c 'service_tier="<tier>"' <thread-id>
+  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' <thread-id>
 ```
 
 sm resolves both absolute Git directories the same way as dispatch. The common directory
 holds objects and refs. The linked worktree's directory holds its index and HEAD.
-Use the latest `run_started` model, reasoning effort and service tier for every hand-off join
-and the first attached join. If the event has no settings, use effective implementer settings,
-including active overrides. Omit missing keys. Pass `default` for a recorded attached tier
-and omit that value for a hand-off or legacy fallback.
+Codex CLI 0.179.0 refuses `--add-dir` on these resumes. Keep the network and Git
+options. On all joins let Codex resume the thread's model, effort and service tier,
+including `default` and later `/model` choices. With incomplete or missing
+`run_started` settings, use the thread and Codex's defaults for missing values.
+Keep current sm routes and overrides out of terminal joins.
+
+For local packet and research joins check the required `-c` keys before
+handover. Use `codex_resume.local_command` with an isolated non-terminal
+probe. A rejected override stops the join. Report the setting and how to
+retry with compatible versions. Never drop a sandbox or approval requirement.
 
 Check `joined` under the join lock. For a waiting attached plan, keep that lock
 through the [startup check](docs/spec.md#joining-implementation-work). Keep the
@@ -2133,9 +2143,8 @@ database writer free. If the terminal cannot start or Codex refuses startup,
 leave the original stop and notice in place and print the retry command. Otherwise
 record `run_joined` only for the same waiting `blocked_seq`. Keep the join on
 uncertain history or a later error. Release the join lock before waiting for
-the session to end. On attached rejoins omit all three model overrides and
-keep the network and Git options. `tests/test_attached_routes.py` checks the
-retry and a later `/model` change with Codex CLI 0.179.0 and a disposable local provider.
+the session to end. `tests/test_attached_routes.py` checks an archived hand-off,
+an attached retry and a later `/model` change with a disposable local provider.
 
 Guard every return from a shelf through terminal startup. Give the same thread
 the shelf time, original state and Git comparison points. Ask for a read-only
