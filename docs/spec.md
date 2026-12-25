@@ -1564,13 +1564,21 @@ exits as soon as it displays the final message. Forward unsubscribe requests
 for other threads or after the first turn ends.
 
 For idle or released threads, join runs
-`codex resume --no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search <thread-id>`.
-An opening without a recorded join policy retains its saved profile and
-`-a never` unless a personal server is allowed. For that terminal join use
-Codex's granular approval policy with only `mcp_elicitations` enabled and
-manual review. Shell and file escalation stay off.
-Neither path supplies a new prompt.
-The checkout’s project layer both defines and selects the `sm-research` permission profile.
+`codex resume --no-daemon -c notify=[] -C <checkout> -a on-request --search <thread-id>`.
+Keep `-c notify=[]` even when the private layer sets it. On Codex CLI 0.179.0
+the layer alone lets the personal notification hook run. The private layer
+selects the `sm-research` permission profile and sets `approvals_reviewer = "user"`.
+Verify manual review before handing over a thread that can prompt.
+
+An opening without a recorded join policy keeps its saved profile and uses
+`-a never` unless a personal server is allowed. With a grant, set the manual
+reviewer in the verified private layer if missing. Omit `-a` and pass
+`-c 'approval_policy={granular={sandbox_approval=false,rules=false,skill_approval=false,request_permissions=false,mcp_elicitations=true}}'`
+before `-C`. Only MCP prompts are allowed. The dedicated approval flag cannot
+express this restriction. Local joins use the same
+[override check as packet joins](#joining-implementation-work) before refreshing
+the layer. Neither local nor live joins supply a new prompt.
+
 To continue in the desktop or phone app, Justin types `/app` in the terminal
 session and exits terminal Codex. If the first turn is still running, its worker
 retains control until the turn ends. Lookups require the app to resume on
@@ -4251,8 +4259,10 @@ Git removal. On snapshot failure keep the checkout. Report errors in the job or
 CLI output and record packet failures as `worktree_cleanup_failed`.
 
 `sm attach` restores a missing checkout at its original path with the saved
-branch or detached HEAD, restores trust and records `worktree_restored` before
-resuming the thread. Refuse to reset a moved branch or overwrite an occupied
+branch or detached HEAD and records `worktree_restored` before resuming the
+thread. Leave personal Codex trust settings alone, including when finishing
+an interrupted removal. Codex can ask for trust if cleanup removed the entry.
+Refuse to reset a moved branch or overwrite an occupied
 checkout. Unarchiving in the Codex app does not restore a worktree sm removed.
 Read-only questions after merge continue to use their independent checkout.
 
@@ -4264,11 +4274,29 @@ For a Codex hand-off, attach restores the thread with `thread/unarchive` if arch
 
 ```sh
 codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
-  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' \
-  -c 'model="<model>"' -c 'model_reasoning_effort="<effort>"' -c 'service_tier="<tier>"' <thread-id>
+  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' <thread-id>
 ```
 
-For every hand-off join and the first attached join, sm uses the model, reasoning effort and service tier from the latest `run_started`. An attached plan keeps its recorded settings, including a `default` tier, even if the instance or route changes. If the event recorded no settings, sm uses the effective instance settings, including active overrides. It omits missing values and omits the `default` tier for hand-offs and this fallback.
+For both execution modes Codex restores the thread's model, reasoning effort
+and service tier. On first join these are the settings from dispatch recorded
+in `run_started`, including standard speed (`default`). Later joins retain
+in-thread changes such as `/model`. Even if the event lacks some or all
+settings, use the saved Codex thread and Codex's own defaults for anything
+it cannot restore. Never apply the current sm route or instance overrides
+on join. sm leaves the user's Codex `config.toml` alone. Codex itself can
+save first-use preferences and explicit choices in the terminal.
+
+Keep the workspace-write sandbox. Use dispatch's lookup for both absolute
+Git directories so the session can commit, create branches and push.
+Codex CLI 0.179.0 refuses `--add-dir` on resume in a linked worktree and
+has no dedicated network access flag. Keep both sandbox overrides.
+
+Before a local packet or research join, check the required `-c` options with
+`codex resume --no-daemon` in an empty temporary home and directory. Supply
+no terminal, thread ID or prompt. Codex checks the keys before requiring
+a terminal. If it rejects an option, name the setting and suggest updating
+sm or using a compatible CLI. Stop before unarchiving or recording a join.
+Never retry with fewer restrictions.
 
 For a waiting attached plan, sm checks the stop and `joined` flag under the
 packet's join lock. It starts Codex and allows one second for a startup error.
@@ -4287,12 +4315,10 @@ remains available.
 
 On a failed launch sm prints the retry command if that plan is still waiting.
 Work retains the question and join action, status lists the plan and Inbox
-keeps the same request without another notice. The retry uses the planning
-settings. Once the attached run has a `run_joined`, sm passes only the network
-and Git overrides. Codex resumes the thread’s own model, effort and service
-tier, including changes made with `/model`.
+keeps the same request without another notice. The retry resumes the same
+plan with its planning settings.
 
-sm uses dispatch's lookup to supply the two absolute Git directories. This lets the resumed session commit, create branches and push. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
+While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
 To continue a packet in the Codex desktop or phone app, follow these steps.
 

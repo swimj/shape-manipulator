@@ -1554,16 +1554,12 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
     assert store.verify() == []
 
 
-@pytest.mark.parametrize(("recorded", "expected"), [
-    pytest.param({"model": 'run-"model"', "reasoning_effort": "xhigh", "service_tier": "priority"},
-                 ["-c", 'model="run-\\"model\\""', "-c", 'model_reasoning_effort="xhigh"',
-                  "-c", 'service_tier="priority"'], id="recorded"),
-    pytest.param({}, ["-c", 'model="instance-model"', "-c", 'model_reasoning_effort="low"',
-                      "-c", 'service_tier="fast"'], id="legacy-with-active-override"),
-    pytest.param({"model": "", "reasoning_effort": "high", "service_tier": "default"},
-                 ["-c", 'model_reasoning_effort="high"'], id="partial-record-with-default-tier"),
+@pytest.mark.parametrize("recorded", [
+    pytest.param({"model": 'run-"model"', "reasoning_effort": "xhigh", "service_tier": "priority"}, id="recorded"),
+    pytest.param({}, id="legacy-with-active-override"),
+    pytest.param({"model": "", "reasoning_effort": "high", "service_tier": "default"}, id="partial-record"),
 ])
-def test_terminal_attach_uses_latest_run_settings(sm_home, tmp_path, archive_codex, recorded, expected):
+def test_terminal_attach_leaves_settings_to_the_thread(sm_home, tmp_path, archive_codex, recorded):
     from shape_manipulator import config
     from shape_manipulator.store import Store
 
@@ -1586,13 +1582,13 @@ def test_terminal_attach_uses_latest_run_settings(sm_home, tmp_path, archive_cod
     store.append("run_resumed", actor="dispatcher", subject=pid, payload={"run_id": "reply"})
 
     roots = json.dumps([str(repo / ".git")] * 2)
-    for _ in range(2):  # Hand-off rejoins keep the explicit overrides.
+    for _ in range(2):  # First join and hand-off rejoin.
         result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
                                 capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines() == [
             str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-            "-c", f"sandbox_workspace_write.writable_roots={roots}", *expected, "thread",
+            "-c", f"sandbox_workspace_write.writable_roots={roots}", "thread",
         ]
 
 
@@ -1627,12 +1623,10 @@ def test_attached_first_join_and_rejoin_after_replay(sm_home, tmp_path, archive_
     roots = json.dumps([str(repo / ".git")] * 2)
     base = [str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
             "-c", f"sandbox_workspace_write.writable_roots={roots}"]
-    first = (["-c", 'model="instance"', "-c", 'model_reasoning_effort="low"', "-c", 'service_tier="fast"']
-             if legacy else ["-c", 'model="planned"', "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="default"'])
-    for flags in (first, []):
+    for _ in range(2):
         result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
                                 capture_output=True, text=True, check=True)
-        assert result.stdout.splitlines() == [*base, *flags, "thread"]
+        assert result.stdout.splitlines() == [*base, "thread"]
         store.rebuild_index()
     assert len(store.events(kinds=["run_joined"])) == 2
     assert store.verify() == []

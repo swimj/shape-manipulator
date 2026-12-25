@@ -2393,9 +2393,9 @@ def test_routed_kickoff_wait_and_handoff_reply(world, monkeypatch, choice, drift
         assert {k: packet[k] for k in readback} == readback
         resume = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
                                 capture_output=True, text=True, check=True)
-        assert resume.stdout.splitlines()[-7:] == [
-            "-c", f'model="{readback["model"]}"', "-c", 'model_reasoning_effort="low"',
-            "-c", 'service_tier="priority"', "routed"]
+        assert resume.stdout.splitlines()[-1] == "routed"
+        assert "model=" not in resume.stdout and "model_reasoning_effort=" not in resume.stdout
+        assert "service_tier=" not in resume.stdout
         assert core.store.verify() == []
         return
     tension = core.tension_open(SHAPER, "Question", packet_id=pid)["id"]

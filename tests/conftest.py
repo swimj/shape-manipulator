@@ -51,6 +51,10 @@ from pathlib import Path
 root = Path(__file__).parent
 archived = root / "archived"
 if sys.argv[1] == "resume":
+    if (root / "reject").exists():
+        key = (root / "reject").read_text()
+        if any(arg.startswith(key + "=") for arg in sys.argv[2:]):
+            sys.exit(f"Error: unknown configuration field `{key}` for -c/--config. private diagnostic")
     args = iter(sys.argv[2:])
     for arg in args:
         if arg == "-c":
@@ -58,7 +62,7 @@ if sys.argv[1] == "resume":
         elif not arg.startswith("-"):
             break
     else:
-        raise AssertionError("missing thread")
+        sys.exit("Error: stdin is not a terminal")  # Option check before joining.
     assert not (archived / arg).exists(), "resume requires an active thread"
     print(os.getcwd(), *sys.argv[1:], sep="\n")
     sys.exit(0)

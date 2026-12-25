@@ -446,7 +446,8 @@ a hold. Existing deadlines stay fixed.
 The shaper can choose a route for hand-offs and attached work, including items
 labelled `attached`. Ask the chief to change the route or pin a model or effort
 before or at go. Switching to attached at go keeps the choice unless you override it.
-An attached packet uses the same settings for its plan and your first `sm attach`.
+For hand-offs and attached plans, `sm attach` resumes the settings saved in the
+Codex thread, even if the project's route has changed.
 If the terminal fails to open and sm says the plan is still waiting, retry
 with the join command in **Needs you**. The retry uses the planning settings.
 When you rejoin, Codex keeps the thread’s own settings, including changes you made
@@ -723,7 +724,8 @@ nested repositories or Git content filters that sm cannot safely snapshot. Run `
 removal sizes and failure reasons.
 
 Use **`sm -i <project> attach <handle>`** to restore the checkout at the same path
-and resume its thread. Unarchiving in the Codex app alone cannot restore a worktree
+and resume its thread. Codex may ask you to trust the restored checkout again.
+Unarchiving in the Codex app alone cannot restore a worktree
 sm removed. If the branch has moved or is checked out elsewhere, sm stops so you
 can resolve the conflict without losing either version.
 

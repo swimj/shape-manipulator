@@ -1,5 +1,6 @@
-"""Launch and retry attached plans in disposable instances."""
+"""Join packet threads and retry waiting plans in disposable instances."""
 
+import json
 import os
 import pty
 import shutil
@@ -67,10 +68,33 @@ def test_spawn_failure_keeps_the_same_plan_and_retry_settings(instance, waiting_
     core.store.rebuild_index()
     executable.write_text(working)
     retry = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
-    assert retry.stdout.splitlines()[-7:] == [
-        "-c", 'model="planned"', "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="priority"', "thread"]
+    assert retry.stdout.splitlines()[-1] == "thread"
+    assert not any(key in retry.stdout for key in ("model=", "model_reasoning_effort=", "service_tier="))
     assert core._packet(waiting_plan["id"])["joined"]
     assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("key", ["sandbox_workspace_write.network_access", "sandbox_workspace_write.writable_roots"])
+def test_rejected_override_keeps_plan_without_turn_inspection(instance, waiting_plan, archive_codex, key):
+    cfg, core = instance
+    command = [*SM, "attach", waiting_plan["handle"]]
+    rejected = archive_codex / "reject"
+    rejected.write_text(key)
+    master, slave = pty.openpty()
+    try:
+        # Unknown history normally consumes the plan in a terminal. An option
+        # rejection is conclusive even if the app-server can't verify the turn.
+        failed = subprocess.run(command, stdin=slave, stdout=slave, stderr=subprocess.PIPE, text=True, timeout=10)
+    finally:
+        os.close(slave)
+        os.close(master)
+    assert failed.returncode == 2 and key in failed.stderr and "compatible Codex CLI" in failed.stderr
+    assert "private diagnostic" not in failed.stderr
+    assert_waiting(cfg, core, waiting_plan, failed.stderr)
+    rejected.unlink()
+    subprocess.run(command, check=True, capture_output=True, timeout=10)
+    assert core._packet(waiting_plan["id"])["joined"]
+    assert len(core.store.events(kinds=["run_joined"])) == 1 and core.store.verify() == []
 
 
 @pytest.mark.parametrize("latest", ["plan", "continued", None])
@@ -116,11 +140,12 @@ def test_competing_attach_and_late_error_leave_the_live_session_joined(instance,
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as first:
         try:
-            assert 'model="planned"' in first.stdout.readline()
+            initial = first.stdout.readline()
+            assert "sandbox_workspace_write.network_access=true" in initial and "model=" not in initial
             # A second terminal can open before the first exits. It must see
             # the join under the lock and leave the thread settings alone.
             second = subprocess.run(command, input="", capture_output=True, text=True, timeout=10)
-            assert second.returncode == 17 and "model=" not in second.stdout
+            assert second.returncode == 17 and second.stdout == initial
             assert "still waiting" not in second.stderr
             assert first.poll() is None and core._packet(waiting_plan["id"])["joined"]
         finally:
@@ -149,11 +174,61 @@ def test_harvest_during_failed_launch_keeps_its_outcome(instance, waiting_plan, 
 
 
 @CODEX
+def test_archived_handoff_restores_settings_and_git_access(instance, provider, codex_config):
+    _, core = instance
+    requests, progress, release = provider
+    personal = tomlkit.loads(codex_config.read_text())
+    del personal["notify"]
+    # Simulate an initialized CLI. On first use Codex saves its screen reader check.
+    personal["tui"] = {"screen_reader_detection_done": True}
+    personal.update(model="gpt-6.1-terra", model_reasoning_effort="medium", service_tier="default")
+    codex_config.write_text(tomlkit.dumps(personal))
+    with config.edit_config(config.home() / "config.toml") as doc:
+        doc["implementer"]["service_tier"] = "priority"
+    cfg = config.load()
+    pid = propose(core, "handoff")
+    core.packet_decide(CHIEF, pid, "go")
+    progress.set()
+    release.set()
+    dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=FakeGh())
+    started, = core.store.events(kinds=["run_started"])
+    run = started.payload
+    assert (run["model"], run["reasoning_effort"], run["service_tier"]) == ("gpt-6.3-astra", "high", "priority")
+    worktree = Path(run["worktree"])
+    codex_app.set_thread_archived(implementer.app_server_argv(cfg), worktree, run["thread_id"], archived=True)
+    with config.edit_config(cfg.instance_dir / "config.toml") as doc:
+        doc["implementer"] = {"model": "gpt-6.1-terra", "reasoning_effort": "low", "service_tier": "default"}
+
+    before = codex_config.read_bytes()
+    count = len(requests)
+    with terminal(f"sm attach {pid}") as (expect, send):
+        expect(b"Findings789")
+        send(b"Continue123")
+        time.sleep(0.3)
+        send(b"\r")
+        expect(b"state=done")
+    assert codex_config.read_bytes() == before
+    joined = requests[count]
+    assert joined["model"] == run["model"] and joined["reasoning"]["effort"] == run["reasoning_effort"]
+    assert joined["service_tier"] == run["service_tier"]
+    # Inspect the resumed turn even where macOS disallows a nested sandbox.
+    rollout, = (codex_config.parent / "sessions").rglob(f"*{run['thread_id']}*.jsonl")
+    contexts = [r["payload"] for r in map(json.loads, rollout.read_text().splitlines()) if r["type"] == "turn_context"]
+    assert len(contexts) >= 2
+    policy = contexts[-1]["sandbox_policy"]
+    assert policy["type"] == "workspace-write" and policy["network_access"] is True
+    project = dispatch.Project.from_config(cfg, cfg.instance_dir)
+    assert policy["writable_roots"] == project.git_writable_roots(worktree)
+    assert core._packet(pid)["joined"] and core.store.verify() == []
+
+
+@CODEX
 def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, codex_config):
     _, core = instance
     requests, progress, release = provider
     personal = tomlkit.loads(codex_config.read_text())
     del personal["notify"]
+    personal["tui"] = {"screen_reader_detection_done": True}
     defaults = {"model": "gpt-6.1-terra", "model_reasoning_effort": "medium", "service_tier": "priority"}
     personal.update(defaults)
     codex_config.write_text(tomlkit.dumps(personal))
@@ -176,13 +251,16 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     assert requests[0]["model"] == plan["model"] and requests[0]["reasoning"]["effort"] == "high"
 
     waiting = core._packet(pid)
+    before = codex_config.read_bytes()
     failed = subprocess.run([*SM, "attach", pid], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
     assert failed.returncode != 0
+    assert "deprecated" not in failed.stderr
     assert_waiting(cfg, core, waiting, failed.stderr)
     lookup = (implementer.app_server_argv(cfg), Path(waiting["worktree"]), waiting["thread_id"], waiting["blocked_turn_id"])
     assert codex_app.still_at_plan(*lookup)
     with config.edit_config(cfg.instance_dir / "config.toml") as doc:
         del doc["routes"]["complex"]
+        doc["implementer"]["service_tier"] = "priority"
 
     def ask(send, prompt):
         count = len(requests)
@@ -204,6 +282,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
         assert retry["model"] == plan["model"] and retry["reasoning"]["effort"] == "high"
         assert retry.get("service_tier") is None
         expect(b"state=done")
+        assert codex_config.read_bytes() == before
         send(b"/model")
         time.sleep(0.3)
         send(b"\r")
@@ -220,10 +299,12 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     personal = tomlkit.loads(codex_config.read_text())
     personal.update(defaults)
     codex_config.write_text(tomlkit.dumps(personal))
+    before = codex_config.read_bytes()
     with terminal(f"sm attach {pid}") as (expect, send):
         expect(b"Change456")
         later = ask(send, b"Rejoin789")
         assert later["model"] == changed["model"]
         assert later["reasoning"]["effort"] == changed["reasoning"]["effort"]
         expect(b"state=done")
+    assert codex_config.read_bytes() == before
     assert core.store.verify() == []
