@@ -163,7 +163,7 @@ def test_failed_launch_preserves_the_exact_shelf_and_question(world, github, arc
             assert core._packet(pid) == shelf
     executable.write_text(working)
     result = attach(pid)
-    assert ('model="planned"' in result.stdout) is plan
+    assert 'model=' not in result.stdout and 'sandbox_workspace_write.network_access=true' in result.stdout
     resumed = core._packet(pid)
     assert resumed["joined"] and resumed["state"] == before["state"]
     assert bool(chief_events.notice_page(cfg, 0, 20)["needs_you"]) is plan

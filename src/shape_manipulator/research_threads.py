@@ -18,8 +18,8 @@ from typing import Any
 
 import tomlkit
 
-from . import browser_sites, codex_app, codex_permissions, handoff_socket, inspection, research, research_mcp
-from . import research_permissions
+from . import browser_sites, codex_app, codex_permissions, codex_resume, handoff_socket, inspection
+from . import research, research_mcp, research_permissions
 from .adapters import codex
 from .agents import locked, prompt
 from .codex_permissions import PROFILE
@@ -527,6 +527,18 @@ def join(cfg: Config, store: Store, thread_id: str) -> Iterator[tuple[list[str],
                     return
             finish(store, thread_id, LOST)
         active = set(grants)
+        policy = opened.get("join_policy", MCP_ONLY if active else "never")
+        # The project layer alone doesn't suppress a personal notify hook.
+        overrides = ["notify=[]"]
+        if policy == MCP_ONLY:
+            value = tomlkit.inline_table()
+            value.update(policy)
+            overrides.append("approval_policy=" + value.as_string())
+        command = codex_resume.local_command(*overrides)
+        command.extend(["-C", str(cwd)])
+        if policy != MCP_ONLY:
+            command.extend(["-a", policy])
+        command.extend(["--search", thread_id])
         with lock_config_directory(cwd.parent):
             try:
                 verify_resume(cfg, opened, thread_id, cwd, active=active, browser=browser)
@@ -537,18 +549,6 @@ def join(cfg: Config, store: Store, thread_id: str) -> Iterator[tuple[list[str],
                                       "Ask the chief to remove the unavailable server, then rejoin.") from None
                 raise HandleError("Codex could not verify the research thread. "
                                   "Check the MCP configuration and retry.") from None
-        policy = opened.get("join_policy", MCP_ONLY if active else "never")
-        command = ["codex", "resume", "--no-daemon", "-c", "notify=[]"]
-        if policy != "never":
-            command.extend(["-c", 'approvals_reviewer="user"'])
-        command.extend(["-C", str(cwd)])
-        if policy == MCP_ONLY:
-            value = tomlkit.inline_table()
-            value.update(policy)
-            command.extend(["-c", "approval_policy=" + value.as_string()])
-        else:
-            command.extend(["-a", policy])
-        command.extend(["--search", thread_id])
         yield command, lock.f.fileno()
 
 
@@ -582,7 +582,8 @@ def _verified_layer(path: Path, journal: Path, opening_hash: str | None) -> str:
     return text
 
 
-def _refresh_layer(path: Path, journal: Path, text: str, overlay: dict, *, denials: dict | None = None) -> dict:
+def _refresh_layer(path: Path, journal: Path, text: str, overlay: dict, *, denials: dict | None = None,
+                   manual_review: bool = False) -> dict:
     settings = tomllib.loads(text)
     servers = settings.get("mcp_servers", {})
     current = {key: spec for key, spec in servers.items() if key != READ_SERVER}
@@ -592,11 +593,16 @@ def _refresh_layer(path: Path, journal: Path, text: str, overlay: dict, *, denia
     if (browser_sites.SERVER in current
             and _browser_server(path.parents[1])[browser_sites.SERVER] != current[browser_sites.SERVER]):
         raise HandleError("Unexpected app browser definition in the research thread configuration")
-    if current == overlay and not denials:
+    # Legacy threads can lack the reviewer setting. Pin it in the verified
+    # private layer before enabling MCP prompts, even with automatic review at home.
+    add_reviewer = manual_review and settings.get("approvals_reviewer") != "user"
+    if current == overlay and not denials and not add_reviewer:
         return settings
 
     # Preserve the saved sm server verbatim, including its tool grant.
     doc = tomlkit.loads(text)
+    if add_reviewer:
+        settings["approvals_reviewer"] = doc["approvals_reviewer"] = "user"
     if denials:
         settings["permissions"][PROFILE]["filesystem"].update(denials)
         doc["permissions"][PROFILE]["filesystem"].update(denials)
@@ -668,7 +674,8 @@ def verify_resume(cfg: Config, opened: dict, thread_id: str, cwd: Path,
         try:
             overlay, personal = research_mcp.overrides(inherited, active)
             managed = _browser_server(cwd.parent) if browser else {}
-            settings = _refresh_layer(layer, journal, layer_text, {**overlay, **managed}, denials=denials)
+            settings = _refresh_layer(layer, journal, layer_text, {**overlay, **managed}, denials=denials,
+                                      manual_review=policy == MCP_ONLY)
             effective = server.request("config/read", {"cwd": str(cwd)})["config"]
             codex_permissions.check_config(effective, settings, allowed={**allowed, **personal})
             if local:

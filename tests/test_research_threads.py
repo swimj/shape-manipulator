@@ -59,7 +59,7 @@ def inherited():
 
 
 @pytest.fixture
-def codex(monkeypatch, inherited):
+def codex(monkeypatch, inherited, archive_codex):
     requests = []
 
     class Server:
@@ -362,11 +362,26 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
     monkeypatch.setattr(cli, "_interactive", interactive)
     assert cli.main(shlex.split(thread["join_command"])[1:]) == 0
     assert launches == [
-        ["codex", "resume", "--no-daemon", "-c", "notify=[]", "-c", 'approvals_reviewer="user"',
+        ["codex", "resume", "--no-daemon", "-c", "notify=[]",
          "-C", str(code), "-a", "on-request", "--search", thread["thread_id"]]
     ]
+    assert policy["approvals_reviewer"] == "user"
     core.close_research_thread(Caller.for_role("chief"), thread["thread_id"])
     assert not code.parent.exists()
+
+
+def test_research_join_rejects_unsupported_notify_before_handover(instance, codex, archive_codex, capsys):
+    cfg, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "join check", idle=True)["thread_id"]
+    (archive_codex / "reject").write_text("notify")
+    codex.clear()
+    assert cli.main(["research-thread", "join", thread]) == 2
+    error = capsys.readouterr().err
+    assert "notify" in error and "compatible Codex CLI" in error and "retry" in error
+    assert not codex and "private diagnostic" not in error
+    (archive_codex / "reject").unlink()
+    with rt.join(cfg, core.store, thread) as (argv, _):
+        assert "notify=[]" in argv
 
 
 @pytest.mark.parametrize("ref", ["itm_missing", "ten_missing", "no-page.md", "unknown-packet", "q-99", "hin_missing"])
@@ -541,7 +556,7 @@ def test_concurrent_joins_refuse_a_second_writer(instance, codex):
         assert argv[-1] == thread
 
 
-def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
+def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited, archive_codex):
     cfg, core = instance
     root = cfg.instance_dir / "research-threads/session-legacy"
     code = root / "code"
@@ -565,10 +580,18 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
         assert not (root / rt.CONNECTION).exists()
         assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {"outside": {"enabled": False}}
     core.research_thread_allow(Caller.for_role("chief"), "legacy", "outside")
+    (archive_codex / "reject").write_text("approval_policy")
+    with pytest.raises(ValueError, match="approval_policy.*retry"):
+        with rt.join(cfg, core.store, "legacy"):
+            pytest.fail("enabled a server without granular approvals")
+    assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {"outside": {"enabled": False}}
+    (archive_codex / "reject").unlink()
     with rt.join(cfg, core.store, "legacy") as (argv, _):
         option, = [arg for arg in argv if arg.startswith("approval_policy=")]
         assert tomllib.loads(option)["approval_policy"] == rt.MCP_ONLY
         assert "on-request" not in argv and "-a" not in argv
+        assert not any(arg.startswith("approvals_reviewer=") for arg in argv)
+        assert tomllib.loads((root / ".codex/config.toml").read_text())["approvals_reviewer"] == "user"
         assert ("thread/resume", {"threadId": "legacy", "cwd": str(code), "approvalPolicy": rt.MCP_ONLY,
                                   "approvalsReviewer": "user"}) in codex
     core.research_thread_remove(Caller.for_role("chief"), "legacy", "outside")

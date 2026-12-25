@@ -186,6 +186,7 @@ def terminal(command):
 
     try:
         yield expect, lambda text: os.write(master, text)
+        assert b"-c/--config is deprecated" not in transcript
         # Keep draining the PTY while the TUI restores the terminal.
         for _ in range(3):
             os.write(master, b"\x04")
@@ -466,9 +467,10 @@ def joined_turn(core, provider, live):
 
 @CODEX
 @pytest.mark.parametrize("live", [True, False])
-def test_manual_command_prompt(instance, provider, tool_calls, live):
+def test_manual_command_prompt(instance, provider, tool_calls, live, codex_config):
     _, core = instance
     requests, _, _ = provider
+    codex_config.write_text('approvals_reviewer = "auto_review"\n' + codex_config.read_text())
     # Live join must prompt in the same turn, even before any user message.
     tool_calls[2 if live else 3] = network_request()
     with joined_turn(core, provider, live) as (expect, send):

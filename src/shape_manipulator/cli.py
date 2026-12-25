@@ -1824,30 +1824,8 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
-def _codex_resume_settings(cfg: config.Config, store: Store, packet: dict) -> list[str]:
-    from .implementer import recorded_settings
-
-    attached = packet["execution"] == "attached"
-    # The packet was read under the join lock. Retry a waiting plan with its
-    # recorded settings, then leave later /model choices to Codex.
-    if attached and packet["joined"]:
-        return []
-    recorded = recorded_settings(store, packet["id"])
-    settings = recorded or config.ImplementerSettings(cfg.implementer).explicit_values
-    use_recorded_tier = attached and "service_tier" in recorded
-
-    args = []
-    for key in config.IMPLEMENTER_KEYS:
-        value = settings.get(key)
-        if not value or (key == "service_tier" and value == "default" and not use_recorded_tier):
-            continue
-        cli_key = "model_reasoning_effort" if key == "reasoning_effort" else key
-        args.extend(["-c", f"{cli_key}={tomlkit.item(value).as_string()}"])
-    return args
-
-
 def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]:
-    from . import codex_app, implementer
+    from . import codex_app, codex_resume, implementer
     from .dispatch import Project
     from .worktree_cleanup import restore_if_needed
 
@@ -1870,13 +1848,15 @@ def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]
     project = Project.from_config(cfg, instance_dir)
     restore_if_needed(project, store, packet)
     roots = project.git_writable_roots(worktree)
+    # Codex restores the thread's model, effort and tier. CLI 0.179.0
+    # refuses --add-dir on resume, even in the original linked worktree.
+    command = codex_resume.local_command("sandbox_workspace_write.network_access=true",
+                                         f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}")
     os.chdir(worktree)
     if packet["execution"] == "handoff":
         argv = implementer.app_server_argv(cfg)
         codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
-    return ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-            "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}",
-            *_codex_resume_settings(cfg, store, packet), thread_id]
+    return [*command, thread_id]
 
 
 def _plan_startup_failed(cfg: config.Config, packet: dict, client: subprocess.Popen) -> bool:
