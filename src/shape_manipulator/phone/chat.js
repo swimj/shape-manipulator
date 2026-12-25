@@ -600,9 +600,10 @@ class ChiefChat {
     this.log.scroller.hidden = landing;
     this.card.hidden = !landing;
     this.composer.hidden = this.phase === "unavailable";
-    this.tray.hidden = this.composer.hidden && !this.delivery;
+    const delivery = this.delivery && !this.delivery.warning && this.delivery.notice();
+    this.tray.hidden = this.composer.hidden && !delivery;
     if (this.composer.hidden) {
-      this.tray.replaceChildren(...(this.delivery ? [this.delivery.notice()] : []));
+      this.tray.replaceChildren(...(delivery ? [delivery] : []));
       this.card.replaceChildren(logo(), ...gate.filter(Boolean));
       return;
     }
@@ -620,7 +621,7 @@ class ChiefChat {
         interrupt));
     }
     if (live && this.permissions.size) tray.push(this.approval(this.permissions.values().next().value));
-    if (this.delivery) tray.push(this.delivery.notice());
+    if (delivery) tray.push(delivery);
     if (draft.unknown) {
       const what = draft.unknown === "upload" ? "Upload interrupted. " : "";
       tray.push(el("div", "hint", what + "Delivery unconfirmed. Nothing will be resent. Check the conversation before sending again.",

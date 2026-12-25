@@ -377,7 +377,7 @@ def test_review_stays_on_displayed_copy_through_refresh_and_outage(writer):
     expect(page.locator(".state")).to_have_text("Proposed")
     capture(page, "waiting")
     assert not notes.events(kinds=["packet_deferred"])
-    with page.expect_request("**/decision") as send:
+    with page.expect_request("**/decision", timeout=3500) as send:
         page.context.set_offline(False)
     expect(page.locator(".state")).to_have_text("Deferred")
     data = send.value.post_data_json
@@ -407,7 +407,10 @@ def test_cancel_then_reopen_with_a_waiting_review(writer):
     expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
     assert not posts
     page.reload()
-    expect(page.locator("#status")).to_contain_text("Saved · Accepted")
+    expect(page.locator(".delivery")).to_contain_text("Accept · atlas · " + SUMMARY)
+    expect(page.get_by_role("button", name="Cancel")).to_be_enabled()
+    assert not posts
+    expect(page.locator("#status")).to_contain_text("Saved · Accepted", timeout=8000)
     assert len(posts) == 1 and posts[0].url.endswith("/review")
     assert atlas.query_one("SELECT text FROM items")[0] == "Save the captions"
     assert not notes.events(kinds=["packet_go"])
@@ -436,6 +439,7 @@ def test_reopen_go_after_missed_original_and_interrupted_retry(writer):
     tap(page, "Confirm Go")
     expect(page.get_by_text("Reply missing", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name="Cancel")).to_have_count(0)
+    freeze_on_reopen(page)  # Neither receipt lookup should require a timer.
     with page.expect_request(lambda req: req.url.endswith("/decision") and "x-sm-replay" not in req.headers):
         page.reload()
     expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
@@ -537,6 +541,78 @@ def test_deadline_passes_during_receipt_lookup(writer):
     assert posts == [None, "1"] and not notes.events(kinds=["packet_go"])
 
 
+def freeze_on_reopen(page, seconds=0):
+    now = datetime.now(UTC) + timedelta(seconds=seconds)
+    page.clock.install(time=now - timedelta(seconds=10))
+    page.clock.pause_at(now)
+
+
+def check_warning(page, label):
+    notice = page.locator(".delivery")
+    expect(notice).to_contain_text("About to send")
+    expect(notice).to_contain_text(label)
+    expect(notice.get_by_role("button", name="Cancel")).to_be_enabled()
+    expect(notice).to_be_in_viewport(ratio=.99)
+
+
+def hide_during_warning(page, posts):
+    page.clock.fast_forward(4000)
+    assert not posts
+    pause_page(page)
+    page.clock.fast_forward(6000)
+    assert not posts
+    resume_page(page)
+    # Access can arrive before the first intersection observation on return.
+    expect(page.locator(".delivery")).to_be_in_viewport(ratio=.99)
+    page.clock.fast_forward(4000)
+    # The inbox redraws, but the last second must still be the last second.
+    page.get_by_label("Filter by project").select_option(index=0)
+    assert not posts
+
+
+def cancel_across_refresh(page, posts):
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    cancel.hover()
+    page.mouse.down()
+    # Exercise a real redraw between press and release.
+    with page.expect_response("**/projects"):
+        page.evaluate("dispatchEvent(new Event('online'))")
+    expect(page.get_by_text("Live", exact=True)).to_be_visible()
+    page.mouse.up()
+    expect(page.get_by_text("Nothing sent.")).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Live", exact=True)).to_be_visible()
+    page.clock.fast_forward(6000)
+    expect(page.locator(".delivery")).to_have_count(0)
+    assert not posts
+    assert not page.evaluate("Object.keys(localStorage).some(key => key.startsWith('sm.pending.'))")
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_restored_go_cancel_or_expire(writer, expire):
+    page, notes, _, _, _ = writer
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith("/decision") else None)
+    pause_page(page)
+    tap(page, "Go")
+    tap(page, "Confirm Go")
+    expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
+    freeze_on_reopen(page, 298 if expire else 0)
+    page.reload()
+    check_warning(page, "Go · field-notes · " + TITLE)
+    if expire:
+        page.clock.fast_forward(3000)
+        expect(page.get_by_text("Five minutes passed", exact=False)).to_be_visible()
+        page.clock.fast_forward(3000)
+        expect(page.get_by_role("button", name="Send now")).to_be_enabled()
+        tap(page, "Discard")
+        expect(page.get_by_text("Nothing sent.")).to_be_visible()
+    else:
+        page.clock.fast_forward(4000)
+        cancel_across_refresh(page, posts)
+    assert not posts and not notes.events(kinds=["packet_go"])
+
+
 def test_unsent_go_reopens_and_storage_failure_blocks_admission(writer):
     page, notes, _, _, _ = writer
     page.evaluate("""() => {
@@ -557,9 +633,24 @@ def test_unsent_go_reopens_and_storage_failure_blocks_admission(writer):
     expect(page.get_by_text("Sending…", exact=True)).to_be_visible()
     url = page.url
     page.goto("about:blank")
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith("/decision") else None)
     page.context.set_offline(False)
+    freeze_on_reopen(page)
+    # Keep the whole notice out of view through the first access event.
+    page.add_init_script("""document.addEventListener("DOMContentLoaded", () => {
+        document.querySelector("#status").hidden = true;
+    })""")
     page.goto(url)
+    expect(page.get_by_text("Live", exact=True)).to_be_visible()
+    page.clock.fast_forward(5500)
+    assert not posts
+    page.locator("#status").evaluate("node => node.hidden = false")
+    check_warning(page, "Go · field-notes · " + TITLE)
+    hide_during_warning(page, posts)
+    page.clock.fast_forward(1100)
     expect(page.locator("#status")).to_contain_text("Saved · Approved")
+    assert len(posts) == 1
     assert len(notes.events(kinds=["packet_go"])) == 1
     assert page.evaluate("Object.keys(localStorage)") == []
 

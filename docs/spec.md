@@ -217,10 +217,19 @@ Never infer the origin or identity from proxy headers.
   confirmed decision or review and each Chief text message in browser
   storage under the paired device ID. Allow one unfinished change per
   target and one text per project. If saving fails, explain and send nothing.
-  Show **Sending…** until the mini confirms. Leave the displayed project
+  Show **Sending…** while awaiting confirmation. Leave the displayed project
   state to the read API. Retry on connection recovery and reopening.
   Require the live grant for delivery. Clear saved requests and drafts on
   sign-out or device revocation.
+* On the first successful project read after a fresh page load, identify
+  each saved, known-unsent decision, review or Chief text. Show its label,
+  **About to send…** and an enabled **Cancel**. Wait five seconds from
+  when that row comes into view on a visible page before allowing automatic
+  delivery. Restart an unfinished wait on return from the background.
+  Keep the button and timer intact across redraws. The wait gives no extra
+  time on the original deadline. Expiry or a changed conversation requires
+  review. Check uncertain receipts immediately. Add no wait for new
+  confirmations, explicit retries or reconnects on the same page.
 * Count five minutes from confirmation or Send, including time suspended
   or closed. Pause only for a connected, busy Chief turn in the target
   conversation. Check wall time on wake and immediately before each new

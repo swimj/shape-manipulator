@@ -1177,8 +1177,12 @@ nodes. Refresh from a baseline on wake. Keep confirmations usable during
 refresh and disconnect with the last verified write grant. Send the displayed
 sequence and history. Reopen changed proposals for review.
 
-Save confirmed decisions, reviews and Chief texts by device. Show **Sending…**
-until confirmed. Allow cancellation only while known unsent. Before a send
+Save confirmed decisions, reviews and Chief texts by device. Allow cancellation
+only while known unsent. On a fresh load show each restored unsent action
+with **About to send…** and **Cancel** for five seconds once in view.
+Restart an unfinished wait after hiding. Preserve the button and timer
+across redraws. Keep the original deadline and check receipts immediately.
+Show **Sending…** while awaiting confirmation. Before a send
 save the exact receipt lookup. On uncertainty use the same body, ID, device
 and path and the replay-only header. After a reserved miss atomically save a
 new ID with the original deadline. Check five minutes of wall time on wake,

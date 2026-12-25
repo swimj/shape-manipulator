@@ -936,6 +936,11 @@ to confirm it. Tap **Cancel** before it leaves the phone. If the reply gets
 lost, the app checks what happened before trying again. If a proposal
 changed, read the new brief and decide again.
 
+If the app reloads with an unsent decision, hand-in review or Chief text,
+look for **About to send…**. You have five seconds to tap **Cancel** once
+the action comes into view. If you leave during those five seconds, they
+start again when you return. The five-minute limit still applies.
+
 Keep the app open or return within five minutes for automatic delivery.
 Time away counts. After five minutes choose **Send now** to give it another
 five minutes or **Discard**. The same limit applies to Chief text messages.
