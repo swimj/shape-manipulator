@@ -20,7 +20,7 @@ from shape_manipulator.core import HandleError, blocked_without_tension, holds_h
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet, run_cmd
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.merge_stack import merge_stack
-from shape_manipulator.overview import snapshot
+from shape_manipulator.overview import heartbeat, snapshot
 
 from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, Writer, app_world, approve, git, propose, world
 
@@ -366,9 +366,10 @@ def test_github_retarget_does_not_authorize_another_checkout(stack):
     moved = gh.head(pr["headRefName"])
     tick(stack)
     p = core._packet(child)
-    assert p["restack_attention"] and "worktree HEAD" in p["restack_note"]
-    with pytest.raises(CommandError, match="worktree HEAD.*[Rr]eview"):
-        restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
+    assert not p["restack_attention"] and "worktree HEAD" in p["restack_note"]
+    assert p["restack_job"]["stage"] == "conflict"
+    assert p["restack_job"]["lease"] == moved and p["restack_job"]["base_branch"] == "main"
+    assert "already pending" in restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
     assert gh.head(p["branch"]) == moved != p["pr_head"] == original["pr_head"]
     assert not core.store.events(kinds=["pr_restacked"])
 
@@ -419,8 +420,15 @@ def test_unverified_outside_rebase_leaves_both_heads_alone(stack, case, mismatch
     seq = core.store.max_seq()
     tick(stack)
     after = core._packet(child)
-    assert after["restack_attention"] and not after["restack_job"]
-    assert mismatch in after["restack_note"] and action in after["restack_note"]
+    if case in ("joined", "different PR", "fork", "retargeted"):
+        assert after["restack_attention"] and not after["restack_job"]
+        assert mismatch in after["restack_note"] and action in after["restack_note"]
+    else:
+        job = after["restack_job"]
+        assert not after["restack_attention"] and job["stage"] == "conflict"
+        assert mismatch in job["problem"] and action in job["problem"]
+        assert job["lease"] == head and job["base_branch"] == p["base_branch"]
+        assert job["base_commit"] == gh.head(p["base_branch"])
     assert after["pr_url"] == p["pr_url"]
     assert (after["pr_head"], after["base_commit"]) == (p["pr_head"], p["base_commit"])
     assert gh.head(p["branch"]) == git("rev-parse", "HEAD", cwd=wt).strip() == head
@@ -447,7 +455,10 @@ def test_branch_moves_during_outside_rebase_check(stack, moving, when):
 
     harvest_once(cfg, core.store, home, cmd=race, write_completion=Writer())
     after = core._packet(child)
-    assert raced and after["restack_attention"] and "retry" in after["restack_note"]
+    assert raced and not after["restack_attention"]
+    job = after["restack_job"]
+    assert job["stage"] == "conflict" and "verification" in job["problem"]
+    assert job["lease"] == gh.head(p["branch"]) and job["base_commit"] == gh.head(p["base_branch"])
     assert after["pr_head"] == p["pr_head"] and after["base_commit"] == p["base_commit"]
     assert not core.store.events(kinds=["pr_restacked"])
     assert not any("rebase" in call or "push" in call for call in gh.calls)
@@ -598,6 +609,290 @@ def open_handoff(handoffs, name, file=None, *, thread=True):
 
     dispatch_once(cfg, core.store, home, cmd=gh, run_agent=work)
     return pid
+
+
+def resume_rebase(monkeypatch, env, pid, work):
+    cfg, core, home, gh = env
+    p = core._packet(pid)
+    queued = p["restack_job"]
+    assert queued["stage"] == "conflict" and not p["restack_attention"]
+    calls = []
+
+    def resume(plan, **kwargs):
+        assert plan.reply.thread_id == p["thread_id"] and kwargs["network_access"]
+        assert plan.reply.client_id == queued["run_id"] and plan.cwd == Path(p["worktree"])
+        plan.reply.before_send()
+        job = core._packet(pid)["restack_job"]
+        assert job["stage"] == "agent" and job["sending"]
+        assert "already pending" in restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=gh)
+        message = plan.task
+        assert job["problem"].split(" · ")[0] in message
+        assert job["base_branch"] in message and job["base_commit"] in message and p["pr_url"] in message
+        assert f"--force-with-lease=refs/heads/{p['branch']}:{gh.head(p['branch'])}" in message
+        assert "Stop if the lease fails" in message and "Never use plain force" in message
+        assert "Preserve uncommitted work" in message and "commits pushed by others" in message
+        assert "rebase --onto" not in message and "Leave the PR open" in message
+        calls.append(plan.reply.client_id)
+        return RunResult(plan.run_id, 0, work(plan.cwd, job), 1, turn_id="resolution")
+
+    monkeypatch.setattr(codex_app, "latest_completed_turn", lambda *args: "first")
+    monkeypatch.setattr(agents, "execute_app_thread", resume)
+    assert "waiting to verify" in dispatch_once(cfg, core.store, home, cmd=gh)
+    assert calls == [queued["run_id"]]
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    assert core.store.verify() == []
+    return core._packet(pid)
+
+
+@pytest.mark.parametrize("case", ["dirty", "moved", "unverified push", "wrong branch", "operation", "old note"])
+def test_recover_checkout_with_original_agent(handoffs, case, monkeypatch):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    p = core._packet(pid)
+    wt = Path(p["worktree"])
+    commit_file(gh.repo, "base", "new base")
+    git("push", "origin", "main", cwd=gh.repo)
+    if case in ("dirty", "old note"):
+        (wt / "topic").write_text("work in progress")
+        (wt / "untracked").write_text("personal notes")
+    elif case == "wrong branch":
+        git("switch", "-c", "temporary", cwd=wt)
+    elif case == "operation":
+        git("bisect", "start", cwd=wt)
+    elif case == "moved":
+        commit_file(wt, "contributor", "outside update")
+        push_head(p, p["pr_head"])
+    lease = gh.head(p["branch"])
+
+    def command(argv, **kwargs):
+        if case == "unverified push" and argv[:2] == ["git", "push"]:
+            return ""  # No remote update despite a successful exit.
+        return gh(argv, **kwargs)
+
+    if case == "old note":
+        core.store.append("pr_restack_pending", actor="harvester", subject=pid, payload={
+            "attention": True, "job": None, "note": "Restack pending · Packet worktree is dirty"})
+        core.store.rebuild_index()
+        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    else:
+        note = restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=command)
+        assert "agent about to start" in note
+    assert gh.head(p["branch"]) == lease and not gh.prs[0]["comments"]
+
+    def repair(wt, job):
+        assert job["lease"] == lease and job["base_branch"] == "main"
+        if case in ("dirty", "old note"):
+            assert (wt / "topic").read_text() == "work in progress"
+            assert (wt / "untracked").read_text() == "personal notes"
+            git("stash", "push", "-u", cwd=wt)
+        elif case == "operation":
+            git("bisect", "reset", cwd=wt)
+        elif case == "wrong branch":
+            git("switch", p["branch"], cwd=wt)
+        git("rebase", job["base_commit"], cwd=wt)
+        push_head(p, lease)
+        if case in ("dirty", "old note"):
+            git("stash", "pop", cwd=wt)
+        return "Pushed"
+
+    after = resume_rebase(monkeypatch, handoffs, pid, repair)
+    assert not after["restack_attention"] and not after["restack_job"], after["restack_note"]
+    assert after["pr_head"] == gh.head(p["branch"]) != lease
+    assert "(agent)" in gh.prs[0]["comments"][0]["body"]
+    if case in ("dirty", "old note"):
+        assert (wt / "topic").read_text() == "work in progress"
+        assert (wt / "untracked").read_text() == "personal notes"
+        assert git("show", "HEAD:topic", cwd=wt).strip() == "topic"
+    if case == "moved":
+        assert git("show", "HEAD:contributor", cwd=wt).strip() == "outside update"
+
+
+@pytest.mark.parametrize("caller", ["chief", "rebase", "decide"])
+def test_agent_stop_is_stable_until_new_request(handoffs, caller, monkeypatch):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    p = core._packet(pid)
+    wt = Path(p["worktree"])
+    commit_file(gh.repo, "base", "new base")
+    git("push", "origin", "main", cwd=gh.repo)
+    (wt / "local").write_text("draft")
+    core.pr_rebase(CHIEF, pid)
+    after = resume_rebase(monkeypatch, handoffs, pid, lambda *_: "Should the draft be included?")
+    assert after["restack_attention"] and after["restack_job"]["stage"] == "manual"
+    note = after["restack_note"]
+    assert "dirty" in note and "Should the draft be included?" in note and "sm rebase" in note
+    assert not note.strip().endswith("failed:")
+    core.store.rebuild_index()
+    for _ in range(2):
+        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
+        assert core._packet(pid)["restack_note"] == note
+    assert snapshot(cfg)["packets"][0]["app_actions"] == ["rebase"]
+    git("stash", "push", "-u", cwd=wt)
+    commit_file(gh.repo, "later", "a newer target")
+    git("push", "origin", "main", cwd=gh.repo)
+    if caller == "chief":
+        assert "(mechanical)" in core.pr_rebase(CHIEF, pid)["note"]
+    elif caller == "decide":
+        assert cli.main(["decide", p["handle"], "rebase", "--seen-through", str(core.store.max_seq())]) == 0
+    else:
+        assert cli.main(["rebase", p["handle"]]) == 0
+    assert len(core.store.events(kinds=["pr_rebase_requested"])) == 2
+    assert git("rev-parse", "HEAD^", cwd=wt).strip() == gh.head("main")
+    assert not core._packet(pid)["restack_attention"] and core.store.verify() == []
+
+
+def test_auto_rebase_shows_progress_until_the_agent_stops(handoffs, monkeypatch):
+    cfg, core, home, gh = handoffs
+    cfg.project["merge_policy"] = "auto"
+    baseline = heartbeat(cfg)["needs_you"]
+    pid = open_handoff(handoffs, "topic")
+    commit_file(gh.repo, "base", "update")
+    git("push", "origin", "main", cwd=gh.repo)
+    (Path(core._packet(pid)["worktree"]) / "draft").write_text("keep")
+    core.pr_rebase(CHIEF, pid)
+    assert holds_handoff_lane(core.store, pid)
+    assert heartbeat(cfg)["needs_you"] == baseline
+    packet, = snapshot(cfg)["packets"]
+    assert packet["rebase_stage"] == "conflict" and packet["app_actions"] == []
+    board = cli.board(cfg, core.store, home)
+    assert "Rebases in progress" in board and "Needs you · hand-off PR still open" not in board
+    monkeypatch.setattr(codex_app, "latest_completed_turn", lambda *args: "first")
+
+    def stop(plan, **kwargs):
+        plan.reply.before_send()
+        assert "Merge it using" in plan.task
+        return RunResult(plan.run_id, 0, "Need help with the draft", 1)
+
+    monkeypatch.setattr(agents, "execute_app_thread", stop)
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    assert snapshot(cfg)["packets"][0]["rebase_stage"] == "verify"
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    packet, = snapshot(cfg)["packets"]
+    assert "rebase_stage" not in packet and packet["app_actions"] == ["rebase"]
+    assert heartbeat(cfg)["needs_you"] != baseline
+    assert "Need help with the draft" in cli.board(cfg, core.store, home)
+    assert holds_handoff_lane(core.store, pid) and core.store.verify() == []
+
+
+@pytest.mark.parametrize("fail", [["gh", "pr", "view"], ["gh", "repo", "view"], ["git", "fetch"],
+                                  ["git", "ls-remote"], ["git", "push"]])
+def test_remote_outage_retries_without_a_turn(handoffs, fail):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    commit_file(gh.repo, "base", "update")
+    git("push", "origin", "main", cwd=gh.repo)
+
+    def offline(argv, **kwargs):
+        if argv[:len(fail)] == fail:
+            raise CommandError("temporarily unavailable")
+        return gh(argv, **kwargs)
+
+    assert "retry" in restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=offline)
+    p = core._packet(pid)
+    assert not p["restack_attention"] and p["restack_job"]["stage"] in ("requested", "ready")
+    core.store.rebuild_index()
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    assert "(mechanical)" in core._packet(pid)["restack_note"]
+    assert not core._packet(pid)["restack_job"] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("case", ["queued", "before send", "during turn"])
+def test_recovery_follows_parent_landing(stack, case, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    p = core._packet(child)
+    wt = Path(p["worktree"])
+    (wt / "draft").write_text("keep")
+    advance(core, root)
+    tick(stack)
+    queued = core._packet(child)["restack_job"]
+    assert queued["stage"] == "conflict" and queued["base_branch"] == parent["headRefName"]
+
+    def land():
+        gh.squash(parent)
+        pr["baseRefName"] = "main"
+        git("push", "origin", "--delete", parent["headRefName"], cwd=gh.repo)
+
+    if case == "during turn":
+        def repair(wt, job):
+            assert job["base_branch"] == parent["headRefName"]
+            git("rebase", job["base_commit"], cwd=wt)
+            push_head(p, job["lease"])
+            land()
+            return "Pushed on the open parent"
+
+        after = resume_rebase(monkeypatch, stack[:4], child, repair)
+        assert core.store.events(kinds=["pr_restacked"])[0].payload["base_branch"] == parent["headRefName"]
+    else:
+        if case == "queued":
+            land()
+        else:
+            def race(plan, **kwargs):
+                land()
+                plan.reply.before_send()
+                pytest.fail("must not send against a landed parent")
+
+            monkeypatch.setattr(codex_app, "latest_completed_turn", lambda *args: "first")
+            monkeypatch.setattr(agents, "execute_app_thread", race)
+        assert "fresh rebase" in dispatch_once(cfg, core.store, home, cmd=gh)
+        assert not core._packet(child)["restack_job"].get("sending")
+        tick(stack)
+        after = core._packet(child)
+    assert not after["restack_attention"] and (wt / "draft").read_text() == "keep"
+    assert after["restack_job"]["stage"] == "conflict"
+    assert after["restack_job"]["base_branch"] == "main"
+    assert after["restack_job"]["base_commit"] == gh.head("main")
+    assert after["restack_job"]["run_id"] != queued["run_id"] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("progress", [None, {"previous_turn": "first"}, {"previous_turn": "first", "sending": True}])
+def test_old_manual_stop_respects_send_history(pending_conflict, progress, monkeypatch):
+    cfg, core, home, gh, pid = pending_conflict
+    job = core._packet(pid)["restack_job"]
+    original = {k: v for k, v in job.items() if k not in ("problem", "thread_id", "parent_head")}
+    if progress:
+        core.store.append("pr_restack_pending", actor="dispatcher", subject=pid, payload={
+            "job": {**original, "stage": "agent", **progress}})
+    core.store.append("pr_restack_pending", actor="dispatcher", subject=pid, payload={
+        "job": {**original, "stage": "manual"}, "attention": True, "note": "Restack needs you"})
+    core.store.rebuild_index()
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    after = core._packet(pid)
+    if progress:
+        assert after["restack_attention"] and after["restack_job"]["stage"] == "manual"
+        monkeypatch.setattr(codex_app, "latest_turn", lambda *args: {"status": "inProgress"})
+        with pytest.raises(HandleError, match="still be running"):
+            core.pr_rebase(CHIEF, pid)
+    else:
+        assert not after["restack_attention"] and after["restack_job"]["stage"] == "conflict"
+        assert after["restack_job"]["run_id"] != job["run_id"]
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("case", ["origin", "fork", "missing worktree", "thread"])
+def test_recovery_rechecks_safety_before_resuming(pending_conflict, case, monkeypatch):
+    cfg, core, home, gh, pid = pending_conflict
+    p = core._packet(pid)
+    wt = Path(p["worktree"])
+    if case == "origin":
+        git("remote", "set-url", "--push", "origin", str(gh.repo.parent / "other.git"), cwd=wt)
+    elif case == "fork":
+        gh.prs[0]["isCrossRepository"] = True
+    elif case == "missing worktree":
+        git("worktree", "move", str(wt), str(gh.repo.parent / "moved"), cwd=gh.repo)
+    else:
+        def missing(*args, **kwargs):
+            raise codex_app.AppServerError("Thread cannot be restored")
+
+        monkeypatch.setattr(codex_app, "set_thread_archived", missing)
+    monkeypatch.setattr(agents, "execute_app_thread", lambda *a, **kw: pytest.fail("unsafe resume"))
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    after = core._packet(pid)
+    assert after["restack_attention"] and not after["restack_job"].get("sending")
+    assert "sm rebase" in after["restack_note"]
+    assert after["restack_job"]["stage"] == "manual" and gh.head(p["branch"]) == p["pr_head"]
+    assert core.store.verify() == []
 
 
 @pytest.mark.parametrize("case", ["stack", "review", "auto", "missing push", "join before harvest"])
@@ -787,11 +1082,52 @@ def test_conflict_recovers_one_request_across_restart_and_upgrade(pending_confli
     mark.unlink()
     if case == "missing receipt":
         assert "Could not confirm delivery" in run()
-        assert core._packet(pid)["restack_attention"]
+        assert core._packet(pid)["restack_attention"] and core._packet(pid)["restack_job"]["sending"]
+        store.rebuild_index()
+        assert run() == "nothing to dispatch"
+        history[0]["status"] = "inProgress"
+        with pytest.raises(HandleError, match="may still be running"):
+            core.pr_rebase(CHIEF, pid)
+        assert run() == "nothing to dispatch"
+        history[0]["status"] = "completed"
+        assert "agent about to start" in core.pr_rebase(CHIEF, pid)["note"]
+        assert core._packet(pid)["restack_job"]["run_id"] != starts[0]
     else:
         assert "waiting to verify" in run()
         assert core._packet(pid)["restack_job"]["run_id"] == job["run_id"]
     assert starts == [job["run_id"]] and store.verify() == []
+
+
+@pytest.mark.parametrize("case", ["missing target", "old parent", "new parent", "changed branch"])
+def test_recovery_verifies_target_branch_and_both_parent_histories(stack, monkeypatch, case):
+    _, core, _, gh, _, child = stack
+    p = core._packet(child)
+    tip, head = outside_rebase(stack, rewrite=True)
+    gh.squash(gh.prs[0])
+    wt = Path(p["worktree"])
+    (wt / "draft").write_text("local edit")
+    tick(stack)
+
+    def wrong_result(wt, job):
+        assert job["lease"] == head and job["base_commit"] == gh.head("main")
+        assert job["old_base"] == p["base_commit"] and job["parent_head"] == tip
+        if case != "missing target":
+            git("rebase", "--onto", "main", tip, cwd=wt)
+        if case in ("old parent", "new parent"):
+            git("merge", "--no-edit", "-s", "ours", tip if case == "new parent" else p["base_commit"], cwd=wt)
+        commit_file(wt, "more", "result")
+        push_head(p, head)
+        if case == "changed branch":
+            gh.prs[1]["headRefName"] = gh.prs[0]["headRefName"]
+        return "Done"
+
+    after = resume_rebase(monkeypatch, stack[:4], child, wrong_result)
+    assert after["restack_attention"] and after["restack_job"]["stage"] == "manual"
+    reason = {"missing target": "does not contain the target", "changed branch": "PR identity"}.get(
+        case, "old parent's commits")
+    assert reason in after["restack_note"]
+    assert not gh.prs[1]["comments"] and not core.store.events(kinds=["pr_restacked"])
+    assert (wt / "draft").read_text() == "local edit"
 
 
 def test_conflict_reconnects_while_a_handoff_is_still_running(pending_conflict, monkeypatch):
@@ -880,9 +1216,14 @@ def test_conflict_refuses_a_push_after_the_lease_was_pinned(pending_conflict):
     lease = p["restack_job"]["lease"]
     ref = "refs/heads/" + p["branch"]
     git("push", f"--force-with-lease={ref}:{lease}", "origin", f"main:{ref}", cwd=gh.repo)
-    assert "differs from the recorded lease" in dispatch_once(cfg, core.store, home, cmd=gh)
+    assert "waiting for a fresh rebase" in dispatch_once(cfg, core.store, home, cmd=gh)
     assert gh.head(p["branch"]) == gh.head("main") != lease
-    assert core._packet(pid)["restack_attention"] and not core._packet(pid)["restack_job"].get("sending")
+    renewed = core._packet(pid)
+    assert not renewed["restack_attention"] and not renewed["restack_job"].get("sending")
+    assert renewed["restack_job"]["stage"] == "requested" and renewed["restack_job"]["lease"] == lease
+    tick((*pending_conflict[:4], None, pid))
+    assert core._packet(pid)["restack_job"]["lease"] == gh.head("main")
+    assert core._packet(pid)["restack_job"]["stage"] == "conflict"
 
 
 @pytest.mark.parametrize("stop", ["", "conflict", "failed check"])
@@ -1083,7 +1424,7 @@ def test_merge_stack_confirms_landing_during_poll(stack):
 
 
 @pytest.mark.parametrize("outside", [False, True])
-def test_lease_rejects_racing_push_without_replacing_it(stack, outside):
+def test_lease_rejects_racing_push_without_replacing_it(stack, outside, monkeypatch):
     cfg, core, home, gh, root, child = stack
     p = core._packet(child)
     if outside:
@@ -1113,6 +1454,23 @@ def test_lease_rejects_racing_push_without_replacing_it(stack, outside):
     events = core.store.events(kinds=["pr_restacked"])
     assert [e.payload["method"] for e in events] == (["external"] if outside else [])
     assert core._packet(child)["pr_head"] == lease and not gh.prs[1]["comments"]
+
+    def reconcile(checkout, job):
+        assert job["lease"] == contributor
+        assert job["base_branch"] == ("main" if outside else p["base_branch"])
+        assert job["base_commit"] == gh.head(job["base_branch"])
+        # Keep sm's local rebase and bring across the outside commit from the live head.
+        git("cherry-pick", job["lease"], cwd=checkout)
+        push_head(p, job["lease"])
+        return "Included the contributor's edit."
+
+    after = resume_rebase(monkeypatch, stack[:4], child, reconcile)
+    assert not after["restack_attention"] and not after["restack_job"], after["restack_note"]
+    assert after["pr_head"] == gh.head(p["branch"])
+    assert git("show", "HEAD:contributor", cwd=p["worktree"]).strip() == "keep my edit"
+    assert git("rev-parse", "HEAD~2", cwd=p["worktree"]).strip() == after["base_commit"]
+    assert all("--force" not in call for call in gh.calls)
+    assert core.store.events(kinds=["pr_restacked"])[-1].payload["lease"] == contributor
 
 
 def test_legacy_child_branch_never_force_pushed(stack):
@@ -1283,14 +1641,15 @@ def test_request_refusals_and_automatic_attention(handoffs):
     new = core._packet(moved)
     commit_file(Path(new["worktree"]), "outside", "changed by someone else")
     git("push", "origin", new["branch"], cwd=new["worktree"])
-    with pytest.raises(HandleError, match="head moved"):
-        core.pr_rebase(CHIEF, moved)
+    assert "head moved" in core.pr_rebase(CHIEF, moved)["note"]
     with pytest.raises(HandleError, match="no resumable"):
         core.pr_rebase(CHIEF, missing)
     for pr in gh.prs[1:]:
         pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
-    for pid in (moved, missing, joined):
+    assert core._packet(moved)["restack_job"]["lease"] == gh.head(new["branch"])
+    assert core._packet(moved)["restack_job"]["stage"] == "conflict" and not core._packet(moved)["restack_attention"]
+    for pid in (missing, joined):
         assert core._packet(pid)["restack_attention"]
     assert "Needs you · restack pending" in cli.board(cfg, core.store, home)
     assert not core.store.events(kinds=["pr_restacked"])

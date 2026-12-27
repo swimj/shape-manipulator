@@ -144,7 +144,8 @@ def _check_conflict(stack: Restack, p: dict, after_unlock: ExitStack) -> None:
         return
     if job["stage"] == "conflict":
         after_unlock.callback(launchd.kick_dispatcher, stack.home)
-    raise CommandError(f"{p['restack_note']}. Rerun sm merge-stack {p['handle']} once the conflict is resolved.")
+    wait = "once the conflict is resolved" if job.get("problem", "Git conflict") == "Git conflict" else "after the rebase"
+    raise CommandError(f"{p['restack_note']}. Rerun sm merge-stack {p['handle']} {wait}.")
 
 
 def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: float, interval: float,
@@ -257,6 +258,7 @@ def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | N
                 if pr["state"] == "OPEN" and stack.stacked(p) and p["pr_head"] and p["pr_head"] != head:
                     with _harvest_lock(home, report):
                         if note := stack.sync(p["id"], expected_head=head, observe_only=True):
+                            _check_conflict(stack, Core(stack.store)._packet(p["id"]), after_unlock)
                             raise CommandError(note)
         for p, expected in zip(path, heads, strict=True):
             with _progress(p["handle"]) as report:

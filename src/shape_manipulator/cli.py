@@ -327,14 +327,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     responding = [p for p in packets if feedback_stage(p)]
     feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
     check_jobs = [p for p in packets if (p["check_fix"] or {}).get("stage")]
+    rebasing = [p for p in packets if conflicts.rebase_stage(p)]
     check_stopped = [p for p in packets if (p["check_fix"] or {}).get("attention")
                      and p["state"] in ("pr_open", "merge_blocked") and p not in restack_attention + feedback_stopped]
     grouped = stacked.union(p["id"] for p in stopped + restack_attention + responding + feedback_stopped
-                            + check_jobs + check_stopped)
+                            + check_jobs + check_stopped + rebasing)
     single = [p for p in packets if p["id"] not in grouped]
     sections = [("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
                 ("Needs you · PR checks", None, [p for p in check_stopped if p["id"] not in stacked]),
                 ("Check fixes", None, [p for p in check_jobs if p["id"] not in stacked]),
+                ("Rebases in progress", None, [p for p in rebasing if p["id"] not in stacked]),
                 ("PR feedback in progress", None, [p for p in responding if p["id"] not in stacked]),
                 ("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
                 ("Needs you · dependency stopped", None, stopped)]
@@ -380,7 +382,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if feedback_stage(p) == "agent" or (p["check_fix"] or {}).get("stage") == "agent":
                 log = instance_dir / "runs" / f"{p['restack_job']['run_id']}.log"
                 out.append(f"      watch: tail -f {log}")
-            if state == "merge_blocked" and p["id"] in stacked and p not in responding + check_jobs:
+            if state == "merge_blocked" and p["id"] in stacked and p not in responding + check_jobs + rebasing + restack_attention:
                 out.append("      Needs you · hand-off PR still open")
             if p["restack_attention"] and p["id"] in stacked:
                 out.append("      Needs you · restack pending")
@@ -409,7 +411,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append(f"      {p['pr_url']}")
             if p.get("worktree") and state in ("pr_open", "merge_blocked", "failed"):
                 out.append(f"      worktree: {p['worktree']}")
-            if state in ("merge_blocked", "failed") and p.get("failure") and p not in responding:
+            if state in ("merge_blocked", "failed") and p.get("failure") and p not in responding + rebasing + restack_attention:
                 out.append(f"      {p['failure'][:200]}")
         out.append("")
     if not packets:
@@ -2324,7 +2326,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
                      "Queued replies resume first, then open PR feedback, then new hand-offs. "
-                     "Agents can resolve up to three rebase conflicts at once, independently of the lanes. "
+                     "Agents share three slots for rebases and check fixes, independently of the lanes. "
                      "Dispatch eligible approvals in queue order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "
                      "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
@@ -2358,14 +2360,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seen-through", type=int, help="refuse the action if the packet changed since this snapshot sequence")
     p.set_defaults(func=cmd_decide)
 
-    rebase_help = "Rebase an unjoined hand-off PR onto its current base. Its original thread resolves Git conflicts."
+    rebase_help = ("Rebase an unjoined hand-off PR onto its open parent or the project base. "
+                   "Its original thread can help if Git fails. Request again to retry a stopped rebase.")
     p = command("rebase", "one instance", rebase_help)
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_rebase)
 
     stack_help = ("Squash-merge a review PR stack parent first, restacking each child onto the project base. "
-                  "Wait for checks and stop at a conflict or failed check. Rerun after the agent resolves "
-                  "a rebase conflict. Choose a child to select a fork.")
+                  "Wait for checks and stop at a conflict or failed check. Rerun after the agent finishes "
+                  "a rebase. Choose a child to select a fork.")
     p = command("merge-stack", "one instance", "squash-merge a review PR stack parent first", description=stack_help)
     p.add_argument("packet", help="packet handle or full id in the stack")
     p.set_defaults(func=cmd_merge_stack)
