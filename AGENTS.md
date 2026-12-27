@@ -193,8 +193,10 @@ project codebases ("codelines") and manages the work that flows into them:
   When Justin explicitly confirms a failed packet's PR was closed on purpose, the chief
   calls `packet_dismiss` with his reason. The packet enters the terminal `dismissed`
   state. Whole items stay `in_packet`. Split items follow all their deliveries.
-  On his word `packet_prioritize` sets or clears urgency on an approved, unstarted packet
-  or moves it before another approval. The chief reads back the resulting queue.
+  On his word use `packet_prioritize` for approved, unstarted work. “Run next” means
+  `run_next=true` for the front of the ordinary queue. “Urgent” or “right now” means
+  `urgent=true` for a hand-off in its own lane. Use `urgent=false` for Clear urgent
+  and `before` for position only. Read back the queue and any waits.
   On his word it uses `guidance_add` after go for his exact guidance, including changes
   to the approved goal or acceptance. Use `guidance_edit` or `guidance_withdraw` on a
   waiting entry by its original sequence. For an unjoined Codex hand-off PR, `pr_feedback` resumes
@@ -985,9 +987,12 @@ deferred packets and dismiss with a reason on failed packets. An open, unjoined 
 PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
 harvest observed a conflict. Hide the button during pending PR work. Show it again for a stopped
 rebase. Use the optional `rebase_stage` to show active rebases in In progress even under `auto`.
-Work hides Run next on the first approved, unstarted packet in queue order if it is ready.
-When the first approval waits on a parent, Run next stays available on the packets behind it.
-Urgent approvals still show Clear urgent and the Urgent marker.
+Work hides Run next on the first ordinary approval in queue order if it is ready.
+When it waits on a parent or route, Run next stays available behind it.
+Mark urgent packets and offer Clear urgent on unclaimed approvals.
+Keep the v1 Mac action `urgent` for Run next. Map it to `run_next=true` over HTTPS
+and SSH with `--seen-through`, including offline decisions. A plain terminal
+`sm decide <handle> urgent` grants an extra lane.
 The optional snapshot field `app_actions` lists the available buttons. For Land PR
 load the live path and checks, display them, and send the same revision on confirmation.
 Show the optional `landing` stage and reason on the row and packet page.
@@ -1336,22 +1341,29 @@ show `route_wait` in Chief status and Work. Retry automatically. Skip custom com
 Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase.
-Set `policy.handoff_lanes` to a positive integer (default 1).
-Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
-to `auto` or in the same batch. An unjoined hand-off occupies a lane during eligible startup and while running.
+Set `policy.handoff_lanes` to a positive integer (default 1) for ordinary work.
+Multiple ordinary lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
+to `auto` or in the same batch. An ordinary unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
-with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
-replies in reply order, then open PR feedback, then eligible approvals in urgent-first queue order.
+with a recorded PR holds its lane through harvest. Fill ordinary lanes with queued replies
+in reply order, then open PR feedback, then eligible approvals.
+Under either merge policy, every urgent hand-off starts in its own lane as soon as ready.
+Keep ordinary lanes independent at startup, during runs, on reply and feedback turns
+and while awaiting merge. Use `NEEDS_HANDOFF_LANE` for ordinary capacity checks.
+Keep parent, model route and upgrade waits visible. Preserve worktree locks and recover
+existing claims, including urgent ones, without repeating the kickoff.
 Dispatch rebase turns and automatic check fixes independently, up to three
 combined per instance. Take rebases first after existing claims. A review PR
 uses no lane for these turns. An auto PR keeps its existing lane.
 The queue starts in go order. Among ordinary hand-offs, the child of a parent with a run start,
 open PR or merge comes first as soon as it is eligible. Competing chains use the parents’
 queue positions. Status, Work and `packet_prioritize` show waiting children in their expected
-positions. Run next or a `before` move after the parent starts can interrupt the chain.
-`sm decide <handle> before <other>` moves the packet immediately before its target and
-adopts the target’s urgency.
-Use `urgent` or `not-urgent` to change only urgency. These decisions preserve approval history.
+positions. `sm decide <handle> run-next` moves to the front of ordinary approvals,
+even ahead of a started parent's waiting children. `before <other>` can interrupt a chain
+after the parent starts. It changes only position. Use `urgent` or `not-urgent` to change
+only urgency. Preserve approval history. Record the action on `packet_reprioritized`.
+Replay ambiguous priority flags as ordinary front positions in their original order.
+Only fast-lane proposals and explicit urgent actions grant independent starts.
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
 thread reads the code and stops with its plan and questions. Record the route,
 request and effective settings through the same kickoff path as a hand-off. Keep

@@ -649,17 +649,23 @@ of at least 30, then run `sm -i <project> install-launchd`.
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
 - **`review` (default)** — The agent opens its PR for your review. Merge it yourself or approve a background landing. Recording the PR frees its lane.
-- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an unjoined hand-off holds the lane until harvest records the merge or closure.
+- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an ordinary unjoined hand-off holds the lane until harvest records the merge or closure.
 
-Run `sm -i <project> config policy.handoff_lanes 3` to allow three concurrent review hand-offs.
+Run `sm -i <project> config policy.handoff_lanes 3` to allow three concurrent ordinary review hand-offs.
 The count defaults to 1 and must be a positive integer. Set it to 1 before switching to `auto`.
 
-Under either policy, a hand-off that stops for a question frees its lane. When the shaper
-queues Justin’s reply, the dispatcher resumes the existing thread as soon as a lane is free.
-Replies run in the order they were queued, ahead of fresh hand-offs including urgent ones.
+Each **urgent** hand-off runs in its own lane under either policy. Several can run at once,
+alongside all the ordinary work. A cleared fast-lane packet gets this treatment automatically.
+Urgency lasts through startup, answers, PR feedback and the wait for an auto merge.
+An unfinished dependency, unavailable model route or pending sm upgrade still holds up a start.
+
+An ordinary hand-off that stops for a question frees its lane. When the shaper queues
+Justin’s reply, the dispatcher resumes the existing thread as soon as a lane is free.
+Ordinary replies run in the order they were queued, ahead of new ordinary approvals.
 As soon as Justin answers, `sm status` and the Mac Work view show the hand-off under
 **Queued** as “Answered · being passed on”. Once the shaper queues the reply, it reads
-“Answered · waiting for lane”. If the shaper defers the reply or a pass that saw the
+“Answered · waiting for lane” or, for urgent work, “Answered · ready to resume”.
+If the shaper defers the reply or a pass that saw the
 answer fails or leaves it unhandled, **Needs you** shows the reason.
 
 If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
@@ -779,9 +785,9 @@ and search files. It can't run commands, change code or push. If it finds a gap,
 the chief explains it and offers to file intake. Only your explicit agreement
 creates an item. The packet stays merged and dependent work can start.
 
-**While the PR is open**, the implementer can also make changes. Open PR feedback uses
+**While the PR is open**, the implementer can also make changes. Ordinary PR feedback uses
 a hand-off lane, after queued replies and before new approvals. An `auto` PR uses the lane
-it already holds.
+it already holds. Urgent feedback runs independently of ordinary lanes.
 
 - Ask why and the implementer explains without changing anything.
 - Ask “Does Apply work with the keyboard?” and it checks. It explains how the shortcut
@@ -813,7 +819,7 @@ automatically repeats a message whose delivery is uncertain.
 Rebases take priority over automatic check fixes in three shared slots per project.
 During the rebase, Work shows the PR in **In progress**. Under `review`, the fix uses
 no hand-off lane and the PR stays open for review. Under `auto`, the PR keeps
-its single lane and the agent merges after checks pass. A mechanical rebase leaves the merge
+its own lane and the agent merges after checks pass. A mechanical rebase leaves the merge
 to the existing flow. A PR comment records the base and who resolved the rebase.
 
 ### Approve a landing
@@ -1424,11 +1430,14 @@ On the packet page, choose **Go**, **No-go** or **Defer** on a proposal or discu
 
 An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden during a pending PR job and returns after a rebase stops for you. To update a clean PR, use `sm rebase <handle>`.
 
-For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button when the first approval in the queue is ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
+For an approved packet waiting to start, choose how soon you need it.
+
+- Choose **Run next**, ask the Chief to “run hx next” or use `sm -i csa decide hx run-next` to put it first among ordinary approvals. It still waits for a free lane. Work hides the button on the first ordinary approval when it’s ready.
+- Ask the Chief to make hx **urgent** or run it **right now**, or use `sm -i csa decide hx urgent`. The hand-off starts in its own lane as soon as it’s ready. Work and `sm status` mark it **Urgent**. Before dispatch claims it, choose **Clear urgent**, ask the Chief to clear urgency or use `sm -i csa decide hx not-urgent` to return it to the ordinary queue.
 
 Over SSH the app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next catch-up or status check and flags any conflict with your conversation.
 
-To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency.
+To move one approval before another, ask the Chief to “run hx before yg” or use `sm -i csa decide hx before yg`. This changes queue position only. Urgent hand-offs still start independently.
 
 Once a parent starts, its hand-off children run ahead of unrelated ordinary hand-offs as soon as they are ready. Work and `sm status` show waiting children in their expected queue positions and name the parent. To interrupt a chain, use **Run next** or move another approval before the child after the parent starts.
 
