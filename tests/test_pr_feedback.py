@@ -113,14 +113,18 @@ class FeedbackServer:
         return msg
 
 
+@pytest.mark.parametrize("urgent", [False, True])
 @pytest.mark.parametrize(("policy", "push", "disconnect"), [
     ("review", True, None), ("auto", True, None), ("review", False, None),
     ("review", True, "mid-turn"), ("review", False, "lost ack"),
 ])
-def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disconnect):
+def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disconnect, urgent):
     cfg, core, home, gh = handoffs
     cfg.project["merge_policy"] = policy
-    pid = open_handoff(handoffs, "topic")
+    pid = open_handoff(handoffs, "topic", urgent=urgent)
+    if urgent:
+        busy = approve(core)
+        core.store.append("run_started", actor="dispatcher", subject=busy)
     packet = core._packet(pid)
     message = '  Change the label to "Apply".\n\nKeep the shortcut.  '
     assert cli.main(["feedback", packet["handle"], message]) == 0
@@ -137,7 +141,8 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
     assert view()["feedback_stage"] == "queued" and "activity" not in view()
     assert snapshot(cfg)["events"][0]["detail"] == "Justin via chief · PR feedback requested"
     assert "PR feedback in progress" in cli.board(cfg, core.store, home)
-    assert holds_handoff_lane(core.store, pid) == (policy == "auto")
+    assert holds_handoff_lane(core.store, pid) == (policy == "auto" and not urgent)
+    ordinary = approve(core)
     advance = approve(core, urgent=True)
     reply = "The old label was unclear. Pushed Apply." if push else "Should the shortcut also work in the dialog?"
     outcome = "fixed" if push else "needs_decision"
@@ -157,7 +162,9 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
         assert "--force-with-lease=refs/heads/" + packet["branch"] + ":" + packet["pr_head"] in prompt
         assert ("Only after you push a fix in this turn, merge" in prompt) == (policy == "auto")
         assert ("Leave the PR open" in prompt) == (policy == "review")
-        assert holds_handoff_lane(core.store, pid) and next_packet(core.store) is None
+        assert holds_handoff_lane(core.store, pid) == (not urgent)
+        assert next_packet(core.store)["id"] == advance
+        assert next_packet(core.store, active={advance}) is None
         active = view()
         assert active["feedback_stage"] == "agent" and active["run_id"] == server.receipt
         assert active["run_started_at"] and active["activity"] == []
@@ -207,6 +214,8 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
     if policy == "review":
         assert not holds_handoff_lane(core.store, pid)
         assert next_packet(core.store)["id"] == advance
+        if not urgent:
+            assert next_packet(core.store, active={advance})["id"] == ordinary
 
     texts = []
     def write(p, prs):

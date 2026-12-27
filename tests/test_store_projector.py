@@ -74,7 +74,9 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "item_completed": st.fixed_dictionaries({"reason": text, "merge_seq": st.integers(1, 60)}),
         "packet_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_reprioritized": st.one_of(st.fixed_dictionaries({"urgent": st.booleans()}),
-                                          st.fixed_dictionaries({"before": st.sampled_from(PACKETS)})),
+                                          st.fixed_dictionaries({"before": st.sampled_from(PACKETS)},
+                                                                optional={"action": st.just("before")}),
+                                          st.fixed_dictionaries({"action": st.sampled_from(["urgent", "not-urgent", "run-next"])})),
         "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_dismissed": st.fixed_dictionaries({"note": text}),
@@ -406,6 +408,50 @@ def test_competing_chains_follow_parent_rank_across_replay(tmp_path):
     record("packet_queued", "left_child")
     assert next_packet(store)["id"] == "left_child"
     assert store.verify() == []
+
+
+def test_upgrade_keeps_legacy_run_next_order_but_only_fast_lane_can_bypass(tmp_path):
+    from shape_manipulator.config import Config
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.dispatch import next_packet
+    from shape_manipulator.overview import snapshot
+
+    cfg = Config(db_path=tmp_path / "queue.db")
+    store = Store(cfg.db_path)
+    for pid in ("busy", "ordinary", "app", "chief", "moved", "cleared", "fast", "cancelled"):
+        fast = pid in ("fast", "cancelled")
+        store.append("packet_proposed", actor="chief" if fast else "shaper", subject=pid,
+                     payload={"urgent": fast, "go_on_clear": fast})
+        store.append("packet_cleared" if fast else "packet_go", actor="test", subject=pid)
+    store.append("run_started", actor="dispatcher", subject="busy")
+    for pid in ("chief", "app", "cleared"):
+        store.append("packet_reprioritized", actor=f"human:{pid}", subject=pid, payload={"urgent": True})
+    for pid in ("cleared", "cancelled"):
+        store.append("packet_reprioritized", actor="human:app", subject=pid, payload={"urgent": False})
+    store.append("packet_reprioritized", actor="human:chief", subject="moved", payload={"before": "chief"})
+    high = store.max_seq()
+    store.conn.execute("ALTER TABLE packets DROP COLUMN queue_front")
+    store.conn.execute("PRAGMA user_version=54")
+    store.close()
+    assert len(snapshot(cfg)["packets"]) == 8  # read-only client before the first writer
+
+    store = Store(cfg.db_path)
+    assert store.max_seq() == high and store.verify() == []
+    assert next_packet(store)["id"] == "fast"
+    store.append("run_started", actor="dispatcher", subject="fast")
+    assert next_packet(store) is None
+    approvals = [p for p in snapshot(cfg)["packets"] if p["state"] == "approved"]
+    assert [p["id"] for p in approvals] == ["app", "moved", "chief", "ordinary", "cleared", "cancelled"]
+    assert all(not p["urgent"] for p in approvals)
+    core, chief = Core(store), Caller.for_role("chief")
+    core.packet_prioritize(chief, "ordinary", run_next=True)
+    core.packet_prioritize(chief, "chief", urgent=True)
+    store.rebuild_index()
+    assert next_packet(store)["id"] == "chief"
+    core.packet_prioritize(chief, "chief", urgent=False)
+    assert next_packet(store) is None
+    store.append("run_blocked", actor="dispatcher", subject="busy")
+    assert next_packet(store)["id"] == "ordinary" and store.verify() == []
 
 
 def test_old_index_version_rebuilds_on_open(tmp_path):

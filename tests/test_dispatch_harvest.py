@@ -977,7 +977,7 @@ def test_before_moves_position_without_copying_or_clearing_urgency(world):
     assert core.store.verify() == []
 
 
-@pytest.mark.parametrize("override", [None, "urgent", "before", "before_start"])
+@pytest.mark.parametrize("override", [None, "urgent", "run-next", "before", "before_start"])
 def test_auto_merge_continues_chain_unless_interrupted(world, override):
     cfg, core, instance, _ = world
     cfg.project["merge_policy"] = "auto"
@@ -994,10 +994,15 @@ def test_auto_merge_continues_chain_unless_interrupted(world, override):
         core.packet_prioritize(CHIEF, other, before=child)
     elif override == "urgent":
         core.packet_prioritize(CHIEF, other, urgent=True)
+    elif override == "run-next":
+        core.packet_prioritize(CHIEF, other, run_next=True)
     store.append("pr_opened", actor="dispatcher", subject=parent,
                  payload={"branch": pr["headRefName"], "pr_url": pr["url"]})
-    expected = [other, child] if override in ("urgent", "before") else [child, other]
-    assert next_packet(store) is None
+    expected = [other, child] if override in ("urgent", "before", "run-next") else [child, other]
+    if override == "urgent":
+        assert next_packet(store)["id"] == other
+    else:
+        assert next_packet(store) is None and not core._packet(other)["urgent"]
     assert [p["id"] for p in snapshot(cfg)["packets"]] == [parent, *expected]
     pr["state"] = "MERGED"
     harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
@@ -1049,7 +1054,7 @@ def test_chain_priority_only_reorders_ordinary_handoffs(world):
         attached, child, plan, other]
     assert next_packet(core.store)["id"] == attached
     assert next_packet(core.store, active={attached})["id"] == child
-    assert next_packet(core.store, active={attached}, attached_only=True)["id"] == plan
+    assert next_packet(core.store, active={attached}, independent_only=True)["id"] == plan
 
 
 def test_prioritized_child_waits_for_its_parent(world):
@@ -1065,6 +1070,37 @@ def test_prioritized_child_waits_for_its_parent(world):
     assert next_packet(core.store)["id"] == parent
     core.store.append("packet_merged", actor="harvester", subject=parent)
     assert next_packet(core.store)["id"] == child
+
+
+def test_urgent_child_wakes_when_ready_even_with_a_busy_lane_and_respects_upgrade(world, monkeypatch):
+    cfg, core, home, _ = world
+    store, gh = core.store, FakeGh()
+    busy, parent = approve(core), approve(core, urgent=True)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    core.packet_prioritize(CHIEF, child, urgent=True)
+    for pid in (busy, parent):
+        store.append("run_started", actor="dispatcher", subject=pid)
+    assert next_packet(store) is None
+    handle = core._packet(parent)["handle"]
+    status = core.status(CHIEF)
+    assert status["waiting_on_parent"][0]["waiting_on"] == handle
+    assert next(p for p in status["in_flight"] if p["id"] == child)["waiting_on"] == handle
+    assert f"waiting on {handle}" in cli.board(cfg, store, home)
+    packet = next(p for p in snapshot(cfg)["packets"] if p["id"] == child)
+    assert packet["urgent"] and packet["waiting_on"] == handle and packet["app_actions"] == ["not-urgent"]
+    gh.open("feature/parent", body=parent)["state"] = "MERGED"
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    harvest_once(cfg, store, home, cmd=gh, write_completion=Writer())
+    assert kicks == [home]
+    mark = upgrade_pending.mark(home)
+    assert core.packet_prioritize(CHIEF, child, urgent=True)["upgrade_pending"]
+    assert dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail) == upgrade_pending.PAUSED
+    assert core.status(CHIEF)["upgrade_pending"]
+    assert next(p for p in snapshot(cfg)["packets"] if p["id"] == child)["dispatch_wait"] == upgrade_pending.PAUSED
+    mark.unlink()
+    assert next_packet(store)["id"] == child
 
 
 def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
@@ -1557,7 +1593,7 @@ def test_answer_on_free_lane_wakes_dispatch_and_resumes_in_place(world, monkeypa
 
 
 @pytest.mark.parametrize("answer_during", ["startup", "turn"])
-def test_answer_waits_for_active_handoff_then_runs_before_urgent_go(world, answer_during):
+def test_urgent_starts_during_ordinary_turn_while_answer_waits_ahead_of_run_next(world, answer_during):
     from shape_manipulator.overview import heartbeat
 
     cfg, core, instance, _ = app_world(world)
@@ -1566,13 +1602,14 @@ def test_answer_waits_for_active_handoff_then_runs_before_urgent_go(world, answe
     empty = heartbeat(cfg)["needs_you"]
     dispatch_once(cfg, store, instance, cmd=gh, run_agent=ask_format)
     second = approve(core)
-    handoff_turn, attached_started = Lock(), Event()
+    handoff_turn, attached_started, urgent_started = Lock(), Event(), Event()
     turns = []
-    urgent = attached = None
+    urgent = attached = ordinary = None
 
     def answer():
-        nonlocal urgent, attached
-        urgent = approve(core, urgent=True)
+        nonlocal urgent, attached, ordinary
+        ordinary = approve(core)
+        core.packet_prioritize(CHIEF, ordinary, run_next=True)
         queue_answer(core, first)
         assert dispatch.pending_reply(store) is None
         assert heartbeat(cfg)["needs_you"] == empty
@@ -1581,11 +1618,13 @@ def test_answer_waits_for_active_handoff_then_runs_before_urgent_go(world, answe
         digest = core.status(CHIEF)
         assert [p["id"] for p in digest["awaiting_resume"]] == [first] and not digest["blocked"]
         assert next(p for p in snapshot(cfg)["packets"] if p["id"] == first)["reply_queued"] == 1
+        urgent = approve(core, urgent=True)
         attached = propose(core, "attached")
         core.packet_decide(CHIEF, attached, "go")
 
     def cmd(argv, **kwargs):
-        if answer_during == "startup" and "fetch" in argv and core._packet(second)["state"] == "queued":
+        if answer_during == "startup" and urgent is None and "fetch" in argv:
+            assert core._packet(second)["state"] == "queued"
             answer()
         return gh(argv, **kwargs)
 
@@ -1595,21 +1634,25 @@ def test_answer_waits_for_active_handoff_then_runs_before_urgent_go(world, answe
             assert core._packet(first)["state"] == "blocked"
             attached_started.set()
             return agents.RunResult(plan.run_id, 0, "Plan ready", 1)
-        assert handoff_turn.acquire(blocking=False), "unjoined hand-off turns overlapped"
+        if plan.subject == urgent:
+            assert core._packet(second)["state"] in ("queued", "running")
+            urgent_started.set()
+            return agents.RunResult(plan.run_id, 0, "Question?", 1)
+        assert handoff_turn.acquire(blocking=False), "ordinary hand-off turns overlapped"
         try:
             turns.append(plan.subject)
             if plan.subject == second:
                 if answer_during == "turn":
                     answer()
-                assert attached_started.wait(10)
+                assert attached_started.wait(10) and urgent_started.wait(10)
             if plan.subject == first:
-                assert plan.reply and plan.task == "CSV" and core._packet(urgent)["state"] == "approved"
+                assert plan.reply and plan.task == "CSV" and core._packet(ordinary)["state"] == "approved"
             return agents.RunResult(plan.run_id, 0, "Question?", 1)
         finally:
             handoff_turn.release()
 
     dispatch_once(cfg, store, instance, cmd=cmd, run_agent=run, drain=True)
-    assert turns == [second, first, urgent] and store.verify() == []
+    assert turns == [second, first, ordinary] and store.verify() == []
 
 
 def test_auto_merge_block_holds_answer_until_harvest_wakes_it(world, monkeypatch):
@@ -1651,12 +1694,15 @@ def test_replies_keep_their_order_while_harvest_inspects_worktrees(world):
     store.rebuild_index()
     with agents.locked(instance, "harvester"):
         attached = approve(core, "attached")
+        ordinary = approve(core)
+        run()
+        assert core._packet(urgent)["state"] == "blocked"
         run()
         assert core._packet(attached)["stop_reason"] == "plan_ready"
         assert run() == "nothing to dispatch"
-        assert core._packet(urgent)["state"] == "approved" and not store.events(kinds=["run_resumed"])
+        assert core._packet(ordinary)["state"] == "approved" and not store.events(kinds=["run_resumed"])
     run(drain=True)
-    assert [e.subject for e in store.events(kinds=["run_resumed", "packet_queued"])][-3:] == [second, first, urgent]
+    assert [e.subject for e in store.events(kinds=["run_resumed", "packet_queued"])][-3:] == [second, first, ordinary]
     assert store.verify() == []
 
 
@@ -3394,6 +3440,8 @@ def test_unavailable_route_yields_lane_and_retries(world, monkeypatch, pin):
     monkeypatch.setattr(codex_app, "AppServer", lambda *args, **kwargs: server)
     waiting = propose(core)
     core.packet_decide(CHIEF, waiting, "go", **({"implementer": pin} if pin else {"route": "light"}))
+    if pin:
+        core.packet_prioritize(CHIEF, waiting, urgent=True)
     other = approve(core)
     model = pin.get("model", "gpt-6.3-astra") if pin else "gpt-6.2-sol"
     if pin and "reasoning_effort" in pin:
@@ -3415,6 +3463,13 @@ def test_unavailable_route_yields_lane_and_retries(world, monkeypatch, pin):
     packet = core.packet_get(CHIEF, waiting, view="current")
     assert packet["state"] == "approved" and model in packet["route_wait"]
     assert ("pinned" if pin else "light") in packet["route_wait"]
+    if pin:
+        for packets in (core.status(CHIEF)["in_flight"], snapshot(cfg)["packets"]):
+            p = next(p for p in packets if p["id"] == waiting)
+            assert p["urgent"] and p["route_wait"] == packet["route_wait"]
+    else:
+        queue = core.packet_prioritize(CHIEF, waiting, urgent=True)["queue"]
+        assert queue[0]["urgent"] and queue[0]["route_wait"] == packet["route_wait"]
     assert dispatch_once(cfg, core.store, home, cmd=FakeGh()) == "nothing to dispatch"
     assert len(core.store.events(kinds=["packet_route_waiting"])) == 1
     if pin:

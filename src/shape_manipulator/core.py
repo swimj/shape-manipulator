@@ -37,12 +37,14 @@ ALL_ROLES = (*ROLES, "research", "implementer", "sync")
 DIRECTION_PAGE = "direction.md"
 DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
-STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
+# Only these packets compete for policy.handoff_lanes, from claim through harvest.
+NEEDS_HANDOFF_LANE = "execution = 'handoff' AND joined = 0 AND urgent = 0"
+STARTED_HANDOFF_LANE = f"""{NEEDS_HANDOFF_LANE} AND (
     state IN ('running', 'merge_blocked') OR
     (state = 'pr_open' AND (merge_policy = 'auto' OR
         (json_extract(restack_job,'$.kind') = 'feedback' AND json_extract(restack_job,'$.stage') = 'agent'))))"""
 HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
-    (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
+    ({NEEDS_HANDOFF_LANE} AND state = 'queued' AND waiting_on IS NULL))"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "saved", "held", "in_packet", "subsumed", "dropped")
 HANDIN_SUMMARY_CHARS = 280

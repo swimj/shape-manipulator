@@ -595,9 +595,9 @@ def handoffs(world, monkeypatch):
     return cfg, core, home, gh
 
 
-def open_handoff(handoffs, name, file=None, *, thread=True):
+def open_handoff(handoffs, name, file=None, *, thread=True, urgent=False):
     cfg, core, home, gh = handoffs
-    pid = approve(core)
+    pid = approve(core, urgent=urgent)
     branch = f"feature/{name}"
 
     def work(_, plan):
@@ -631,7 +631,8 @@ def resume_rebase(monkeypatch, env, pid, work):
         assert f"--force-with-lease=refs/heads/{p['branch']}:{gh.head(p['branch'])}" in message
         assert "Stop if the lease fails" in message and "Never use plain force" in message
         assert "Preserve uncommitted work" in message and "commits pushed by others" in message
-        assert "rebase --onto" not in message and "Leave the PR open" in message
+        instruction = "Merge it using" if p["merge_policy"] == "auto" else "Leave the PR open"
+        assert "rebase --onto" not in message and instruction in message
         calls.append(plan.reply.client_id)
         return RunResult(plan.run_id, 0, work(plan.cwd, job), 1, turn_id="resolution")
 
@@ -642,6 +643,37 @@ def resume_rebase(monkeypatch, env, pid, work):
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core.store.verify() == []
     return core._packet(pid)
+
+
+def test_auto_merge_rebases_conflicting_urgent_pr_in_its_own_checkout(handoffs, monkeypatch):
+    cfg, core, home, gh = handoffs
+    cfg.project["merge_policy"] = "auto"
+    first = open_handoff(handoffs, "ordinary", file="shared")
+    urgent = open_handoff(handoffs, "urgent", file="shared", urgent=True)
+    ordinary_pr, urgent_pr = gh.prs
+    gh.squash(ordinary_pr)
+    urgent_pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    assert core._packet(first)["state"] == "merged"
+    busy = approve(core)
+    assert next_packet(core.store)["id"] == busy
+    core.store.append("run_started", actor="dispatcher", subject=busy)
+
+    def resolve(wt, job):
+        assert holds_handoff_lane(core.store, busy) and not holds_handoff_lane(core.store, urgent)
+        with pytest.raises(CommandError):
+            run_cmd(["git", "rebase", "--onto", job["base_commit"], job["old_base"]], cwd=wt)
+        (wt / "shared").write_text("ordinary and urgent\n")
+        git("add", "shared", cwd=wt)
+        git("-c", "core.editor=true", "rebase", "--continue", cwd=wt)
+        push_head(core._packet(urgent), job["lease"])
+        gh.squash(urgent_pr)
+        return "Resolved and merged."
+
+    result = resume_rebase(monkeypatch, handoffs, urgent, resolve)
+    assert result["state"] == "merged" and result["pr_url"] == urgent_pr["url"]
+    assert (gh.repo / "shared").read_text() == "ordinary and urgent\n"
+    assert (Path(core._packet(first)["worktree"]) / "shared").read_text() == "ordinary\n"
 
 
 @pytest.mark.parametrize("case", ["dirty", "moved", "unverified push", "wrong branch", "operation", "old note"])

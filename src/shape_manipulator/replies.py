@@ -2,7 +2,8 @@
 
 import sqlite3
 
-LABELS = {"passing": "Answered · being passed on", "lane": "Answered · waiting for lane"}
+LABELS = {"passing": "Answered · being passed on", "lane": "Answered · waiting for lane",
+          "urgent": "Answered · ready to resume"}
 ISSUES = {
     "failed": "The shaper run failed before acting on your answer.",
     "skipped": "The shaper finished without acting on your answer.",
@@ -32,7 +33,8 @@ def stage_sql(reader: sqlite3.Connection | None = None) -> str:
     return f"""CASE
         WHEN p.state != 'blocked' OR p.execution != 'handoff' THEN ''
         WHEN EXISTS (SELECT 1 FROM packet_amendments a
-                     WHERE a.blocked_seq=p.blocked_seq AND a.packet_id=p.id) THEN 'lane'
+                     WHERE a.blocked_seq=p.blocked_seq AND a.packet_id=p.id)
+            THEN CASE WHEN p.urgent THEN 'urgent' ELSE 'lane' END
         WHEN p.reply_deferred IS NOT NULL THEN 'deferred'
         ELSE coalesce((
             SELECT coalesce(({run}),
