@@ -828,7 +828,11 @@ If the agent already rebased and pushed the child, harvest checks the clean pack
 
 sm leaves attached and joined work to you. A different PR, fork, changed push destination, missing branch ownership, missing checkout or unavailable thread needs your attention. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
 
-Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. If a rebase needs the agent, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the rebase finishes. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
+Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. Before the first merge, sm lists failed checks by PR and stops if it finds any. Use `sm -i <project> merge-stack --allow-failed-checks <handle>` to accept those failures. GitHub branch protection still applies.
+
+sm squash-merges each PR as soon as GitHub allows it, confirms the commit on the project base, then rebases the next child. It waits for required checks that block a merge and stops if one fails. Other checks can still be running when the code lands. sm reports failures it sees during landing and lists PRs merged with unfinished checks at the end. It doesn't monitor checks after merging, so a failure can leave the base broken.
+
+Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. If a rebase needs the agent, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the rebase finishes. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
 
 ## Private client service
 
