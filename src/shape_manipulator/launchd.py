@@ -70,12 +70,16 @@ def job_installed(home: Path, role: str) -> bool:
 
 def kick_dispatcher(home: Path) -> None:
     """Wake the installed dispatcher if available. A running job keeps its lock."""
-    target = f"gui/{os.getuid()}/{job_label(home, 'dispatcher')}"
+    kick_worker(home, "dispatcher")
+
+
+def kick_worker(home: Path, role: str) -> None:
+    target = f"gui/{os.getuid()}/{job_label(home, role)}"
     try:
         subprocess.run(["launchctl", "kickstart", target], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        pass  # The five-minute timer also checks for work.
+        pass  # The scheduled job also checks for work.
 
 
 def kick_chief(home: Path) -> None:

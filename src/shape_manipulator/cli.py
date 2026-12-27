@@ -327,13 +327,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     responding = [p for p in packets if feedback_stage(p)]
     feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
     check_jobs = [p for p in packets if (p["check_fix"] or {}).get("stage")]
-    rebasing = [p for p in packets if conflicts.rebase_stage(p)]
+    landings = [p for p in packets if p["landing"]]
+    rebasing = [p for p in packets if conflicts.rebase_stage(p) and not p["landing"]]
     check_stopped = [p for p in packets if (p["check_fix"] or {}).get("attention")
                      and p["state"] in ("pr_open", "merge_blocked") and p not in restack_attention + feedback_stopped]
     grouped = stacked.union(p["id"] for p in stopped + restack_attention + responding + feedback_stopped
-                            + check_jobs + check_stopped + rebasing)
+                            + check_jobs + check_stopped + rebasing + landings)
     single = [p for p in packets if p["id"] not in grouped]
-    sections = [("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
+    sections = [("Needs you · landing", None, [p for p in landings if p["id"] not in stacked and p["landing"]["stage"] == "needs_you"]),
+                ("Landing PRs", None, [p for p in landings if p["id"] not in stacked and p["landing"]["stage"] != "needs_you"]),
+                ("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
                 ("Needs you · PR checks", None, [p for p in check_stopped if p["id"] not in stacked]),
                 ("Check fixes", None, [p for p in check_jobs if p["id"] not in stacked]),
                 ("Rebases in progress", None, [p for p in rebasing if p["id"] not in stacked]),
@@ -378,6 +381,11 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 if p["parent_state"] == "shelved":
                     reason = " · parent shelved"
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
+            if p["landing"]:
+                from .landing import LABELS
+
+                item = p["landing"]
+                out.append(f"      {LABELS[item['stage']]}" + (" · " + item["reason"] if item["reason"] else ""))
             show_feedback(p, in_stack=p["id"] in stacked)
             if feedback_stage(p) == "agent" or (p["check_fix"] or {}).get("stage") == "agent":
                 log = instance_dir / "runs" / f"{p['restack_job']['run_id']}.log"
@@ -608,7 +616,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
             {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard, "onFailure": "block"}]},
-            {"matcher": "^(Read|Grep|Glob|mcp__sm__status|mcp__sm__pr_read|mcp__sm__service_.*)$",
+            {"matcher": "^(Read|Grep|Glob|mcp__sm__status|mcp__sm__pr_read|mcp__sm__pr_land.*|mcp__sm__service_.*)$",
              "hooks": [{"type": "command", "command": read_guard, "onFailure": "block"}]},
         ]},
     }
@@ -1063,18 +1071,52 @@ def cmd_decide(args: argparse.Namespace) -> int:
     from .agents import call_and_wake
 
     try:
-        name, kwargs = app_actions.decision(args.packet, args.action, args.seen_through, args.note, args.other)
+        name, kwargs = app_actions.decision(args.packet, args.action, args.seen_through, args.note, args.other, args.revision)
     except ValueError as exc:
         return _failure(args, 2, str(exc))
     cfg = config.load()
     core = _core(cfg)
     with closing(core.store):
-        _print(call_and_wake(core, cfg, app_actions.CALLER, name, kwargs))
+        result = call_and_wake(core, cfg, app_actions.CALLER, name, kwargs)
+        if name == "pr_land_cancel" and result["state"] != "cancelled":
+            raise HandleError(f"Merge {result['state']}. Check Work for remaining PRs.")
+        _print(result)
     return 0
 
 
 def cmd_rebase(args: argparse.Namespace) -> int:
     return _invoke(args, config.load(), "chief", "pr_rebase", {"id": args.packet})
+
+
+def cmd_land(args: argparse.Namespace) -> int:
+    from .agents import call_and_wake
+
+    cfg = config.load()
+    core = _core(cfg)
+    caller = Caller("chief", "human:land")
+    with closing(core.store):
+        if args.cancel:
+            _print(core.pr_land_cancel(caller, args.packet))
+            return 0
+        plan = core.pr_land_preview(caller, args.packet)
+        if args.preview:
+            _print(plan)
+            return 0
+        for pr in plan["prs"]:
+            print(f"{pr['handle']} · {pr['pr_url']} · {pr['head']}")
+            if pr["failed"]:
+                print("  Failed checks · " + ", ".join(pr["failed"]))
+        print("sm will squash in this order without waiting for optional checks. Verified rebases continue automatically.")
+        try:
+            answer = input("Approve background landing? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("No landing approved.")
+            return 0
+        call_and_wake(core, cfg, caller, "pr_land", {"id": args.packet, "revision": plan["revision"]})
+        print(f"Waiting to land. Cancel with sm -i {cfg.name} land {args.packet} --cancel")
+        return 0
 
 
 def cmd_merge_stack(args: argparse.Namespace) -> int:
@@ -2359,7 +2401,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("other", nargs="?", help="target packet handle or full id for before")
     p.add_argument("--note", help="reason for dismiss, or an optional note for no-go and defer")
     p.add_argument("--seen-through", type=int, help="refuse the action if the packet changed since this snapshot sequence")
+    p.add_argument("--revision", help="confirmed landing preview revision")
     p.set_defaults(func=cmd_decide)
+
+    p = command("land", "one instance", "approve a review PR and its open ancestors for background landing")
+    p.add_argument("packet", help="packet handle or full id")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="print the live PRs, heads and failures as JSON")
+    mode.add_argument("--cancel", action="store_true", help="withdraw the unsubmitted part of this landing")
+    p.set_defaults(func=cmd_land)
 
     rebase_help = ("Rebase an unjoined hand-off PR onto its open parent or the project base. "
                    "Its original thread can help if Git fails. Request again to retry a stopped rebase.")

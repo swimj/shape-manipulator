@@ -1253,6 +1253,7 @@ private struct DecisionConfirmation: View {
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var note = ""
+    @ViewState private var preview: LandingPreview?
     @ViewState private var submitting = false
     @ViewState private var error: String?
     @ObservedObject private var transport = ReadTransport.shared
@@ -1263,6 +1264,31 @@ private struct DecisionConfirmation: View {
             Text(decision.action.label).font(.title2)
             Text(verbatim: "\(decision.packet.handle ?? decision.packet.id)  \(decision.packet.title)").font(.headline)
             Text(verbatim: decision.action.confirmation(for: decision.packet))
+            if decision.action == .land {
+                if let preview {
+                    Text(verbatim: "Landing on " + preview.base).font(.headline)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(preview.prs) { pr in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: pr.handle + " · " + pr.pr_url)
+                                    Text(verbatim: pr.head).font(.caption.monospaced())
+                                    if !pr.failed.isEmpty {
+                                        Text(verbatim: "Failed checks · " + pr.failed.joined(separator: ", "))
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }.frame(maxHeight: 200)
+                } else if error == nil {
+                    ProgressView("Checking PR heads and failed checks…").controlSize(.small)
+                }
+            } else if decision.action == .cancelLanding, let landing = decision.packet.landing {
+                ScrollView {
+                    Text(verbatim: landing.prs.joined(separator: "\n")).textSelection(.enabled)
+                }.frame(maxHeight: 120)
+            }
             if decision.action.takesNote {
                 let label = decision.action == .dismiss ? "Reason (required)" : "Note (optional)"
                 TextField(label, text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
@@ -1283,21 +1309,29 @@ private struct DecisionConfirmation: View {
                     Text("The project changed. Reopen the packet to review it.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(error == nil ? "Cancel" : "Close") { dismiss() }
+                Button(error == nil ? (decision.action == .cancelLanding ? "Keep landing" : "Cancel") : "Close") { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(submitting)
                 if error == nil {
                     Button(decision.action.label, action: submit)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(blocked != nil || !canSubmit() || submitting || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(blocked != nil || !canSubmit() || submitting || (decision.action == .land && preview == nil) || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
-        .padding(24).frame(width: 420)
+        .padding(24).frame(width: 440)
         .interactiveDismissDisabled(submitting)
+        .task(id: decision.id) {
+            guard decision.action == .land else { return }
+            do {
+                preview = try await decision.connection.landingPreview(decision.packet.id)
+            } catch {
+                self.error = "Couldn’t confirm this review PR and its open parents. Refresh Work and check for pending jobs before retrying."
+            }
+        }
     }
 
     private func submit() {
-        guard !submitting, blocked == nil else { return }
+        guard !submitting, blocked == nil, decision.action != .land || preview != nil else { return }
         guard canSubmit() else {
             error = "Refresh the packet and review it before confirming."
             return
@@ -1307,7 +1341,7 @@ private struct DecisionConfirmation: View {
             do {
                 try await decision.connection.decide(decision.action, packetID: decision.packet.id, note: note,
                                                      through: decision.through, history: decision.history,
-                                                     title: decision.packet.title)
+                                                     title: decision.packet.title, revision: preview?.revision)
                 dismiss()
             } catch {
                 self.error = error is TransportFailure
@@ -1737,6 +1771,11 @@ private struct PacketDetail: View {
                 }
             }
         }
+        if let landing = packet.landing {
+            Text(verbatim: landing.summary)
+                .foregroundStyle(landing.stage == "needs_you" ? Color.orange : Color.primary)
+                .textSelection(.enabled)
+        }
         if let checks = packet.check_fix {
             Text(verbatim: checks.label).font(.headline)
             if !checks.failed.isEmpty {
@@ -1959,7 +1998,7 @@ struct WorkView: View {
                     PacketTitle(packet: packet).lineLimit(1)
                     let feedback = packet.feedback_stage == nil ? packet.feedbackLabel : "PR feedback in progress"
                     let details = packet.shelved_at == nil
-                        ? [packet.reply_issue, packet.check_fix?.label, packet.statusLabel, feedback,
+                        ? [packet.reply_issue, packet.statusLabel, packet.check_fix?.label, feedback,
                            packet.routeSummary, packet.dependencyNote]
                         : [packet.shelvedLabel, packet.shelve_reason]
                     let summary = details

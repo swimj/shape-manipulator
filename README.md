@@ -648,7 +648,7 @@ of at least 30, then run `sm -i <project> install-launchd`.
 `sm -i <project> config project.merge_policy auto` or `review`. The setting lives under
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
-- **`review` (default)** — The agent opens its PR for human review and merge. Recording the PR frees its lane.
+- **`review` (default)** — The agent opens its PR for your review. Merge it yourself or approve a background landing. Recording the PR frees its lane.
 - **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an unjoined hand-off holds the lane until harvest records the merge or closure.
 
 Run `sm -i <project> config policy.handoff_lanes 3` to allow three concurrent review hand-offs.
@@ -815,6 +815,30 @@ During the rebase, Work shows the PR in **In progress**. Under `review`, the fix
 no hand-off lane and the PR stays open for review. Under `auto`, the PR keeps
 its single lane and the agent merges after checks pass. A mechanical rebase leaves the merge
 to the existing flow. A PR comment records the base and who resolved the rebase.
+
+### Approve a landing
+
+For an open, unjoined `review` hand-off, ask the Chief to land it, choose **Land PR**
+on its Mac Work page, or run `sm -i <project> land <handle>`. Check the list of PRs,
+heads and failed checks before confirming. For `k7 → m2 → q9`, approving `m2` lands
+`k7` then `m2`. Harvest rebases `q9` and leaves it open. You can close the terminal.
+
+sm works in approval order. It squash-merges as soon as GitHub allows, even with
+failed or unfinished optional checks. This can break the base. sm leaves branch
+protection in place and does not watch checks after merge. An unsent automatic fix
+yields to approval. If one is already running, review the result before approving.
+
+Follow **Waiting to land**, **Landing**, **Resolving a conflict** and **Needs you**
+in Work or ask the Chief. Required checks show by name. A failed required check
+or an unexpected push stops the landing for review. A verified rebase continues
+automatically. The original agent handles conflicts while other approvals can
+land. The merge summary mentions the resolution.
+
+To withdraw the remaining approval, ask the Chief, choose **Cancel landing** in Work
+or run `sm -i <project> land <handle> --cancel`. New PR feedback and joining the thread
+also cancel unsubmitted work. A request already sent to GitHub can still merge.
+Use the Mac or Terminal for these decisions. Landing is unavailable on the phone.
+Cancel pending landings before using `sm merge-stack` on the same path.
 
 ### Packet dependencies
 

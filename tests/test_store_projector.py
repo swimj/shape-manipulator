@@ -95,6 +95,16 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "packet_amended": st.fixed_dictionaries({"blocked_seq": st.integers(1, 60), "tension_id": text,
                                                  "run_id": text, "answer": text, "reply": text}),
         "pr_opened": st.fixed_dictionaries({"pr_url": text, "branch": st.one_of(st.none(), text)}),
+        "pr_landing_approved": st.fixed_dictionaries({
+            "base": st.just("main"),
+            "prs": st.lists(st.fixed_dictionaries({"id": st.sampled_from(PACKETS), "pr_url": text,
+                                                    "head": text, "branch": text}), max_size=3),
+        }),
+        "pr_landing_progress": st.fixed_dictionaries({
+            "approval_seq": st.integers(1, 60), "reason": text,
+            "stage": st.sampled_from(["waiting", "landing", "submitted", "confirmed", "resolving", "needs_you"]),
+        }),
+        "pr_landing_cancelled": st.fixed_dictionaries({"approval_seq": st.integers(1, 60)}),
         "pr_checks_changed": st.fixed_dictionaries({"head": text, "failed": st.lists(text, max_size=2),
                                                     "pending": st.booleans(), "passed": st.booleans()}),
         "pr_check_fix_requested": st.fixed_dictionaries({"job": st.fixed_dictionaries({"kind": st.just("check_fix")})}),
@@ -189,6 +199,22 @@ def test_rebuild_midway_then_continue(first, second):
     fill(b, second)
     assert projector.snapshot(a.conn) == projector.snapshot(b.conn)
     assert b.verify() == []
+
+
+def test_incomplete_landing_events_do_not_authorize_part_of_a_stack():
+    store = Store(":memory:")
+    parent = {"id": "parent", "pr_url": "https://gh/o/p/pull/1", "branch": "topic", "head": "a" * 40}
+    fill(store, [
+        ("packet_proposed", "parent", {}),
+        ("packet_proposed", "child", {"builds_on": "parent"}),
+        ("pr_landing_approved", "child", {}),
+        ("pr_landing_approved", "child", {"base": "main", "prs": [parent, {"id": "child"}]}),
+        ("pr_landing_approved", "missing", {"base": "main", "prs": [parent, {**parent, "id": "missing"}]}),
+        ("pr_landing_progress", "parent", {}),
+        ("pr_landing_cancelled", "child", {}),
+    ])
+    assert not store.query("SELECT id FROM packets WHERE landing IS NOT NULL")
+    assert store.verify() == []
 
 
 def test_every_kind_has_a_projector_handler():

@@ -144,6 +144,12 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
         return settings_view.catalog_view(cfg, home)
     if view == "settings/research-catalog":
         return settings_view.research_catalog(cfg)
+    if match := re.fullmatch(r"packets/(pkt_[\w-]{1,128})/landing", view):
+        from . import landing
+        from .store import Store
+
+        with closing(Store(cfg.db_path.resolve(), initialize=False)) as store:
+            return landing.preview(cfg, store, home, match[1])
     if match := re.fullmatch(r"handins/(hin_[\w-]{1,128})", view):
         return handins.app_detail(cfg, match[1])
     return None
@@ -356,7 +362,7 @@ def application(bind: Settings) -> Router:
                     or not re.fullmatch("[1-9][0-9]{0,18}", values[0])):
                 return _error(400, "invalid_request")
             deadline = int(values[0])
-        bridge = client_chat.Chat(store, digest, project, mac=mac)
+        bridge = client_chat.Chat(store, digest, project, mac=mac, phone=phone)
         await bridge.authorize()
         if not action:
             body = await run_in_threadpool(bridge.status)

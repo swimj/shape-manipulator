@@ -85,6 +85,8 @@ def stopped_rebase(p: dict) -> bool:
 
 
 def _existing_request(p: dict) -> str | None:
+    if p.get("landing") and p["landing"]["stage"] != "needs_you":
+        raise CommandError("A landing is pending. Cancel it before requesting a rebase.")
     if reason := rebase_refusal(p):
         raise CommandError(reason)
     if p["restack_job"]:
@@ -166,7 +168,7 @@ class Restack:
     def request(self, p: dict, head: str | None = None) -> None:
         prior = p["restack_job"] or {}
         job = {"stage": "requested", "pr_url": p["pr_url"], "branch": p["branch"],
-               "lease": p["pr_head"] or head}
+               "lease": head if p["landing"] and head else p["pr_head"] or head}
         if prior and not prior.get("kind"):
             # A new attempt discards the plan, never the identity it protected.
             for key in IDENTITY:
@@ -178,10 +180,12 @@ class Restack:
                           payload={"job": job, "note": "Rebase requested"})
 
     def sync(self, pid: str, *, expected_head: str | None = None, observe_only: bool = False) -> str | None:
-        """Caller holds the harvester lock. Serialize worktree changes with interactive joins."""
+        """Serialize worktree changes with interactive joins and other PR workers."""
         try:
             with implementer.join_lock(self.home, pid, wait=False), agents.locked(self.home, f"implementer-{pid}"):
                 p = Core(self.store)._packet(pid)
+                if p["landing"] and self.actor != "system:landing" and p["landing"]["stage"] != "needs_you":
+                    return "Waiting for the approved landing"
                 if p["state"] not in OPEN_PR_STATES:
                     return None
                 if self.stacked(p):
@@ -388,7 +392,8 @@ class Restack:
             if job:
                 raise CommandError("This packet has no open PR")
             return None
-        if expected_head and pr["headRefOid"] != expected_head:
+        if (expected_head and pr["headRefOid"] != expected_head
+                and not (job and job["stage"] == "ready" and job.get("result") == pr["headRefOid"])):
             raise CommandError("Child head changed since the stack merge started · review the push and retry")
         if pr.get("isCrossRepository") is not False:
             raise CommandError("The recorded PR is not in the project repository · check the PR and its origin")
@@ -610,6 +615,8 @@ class Restack:
         if not target:
             return p["restack_note"]
         job = self.rebase_inputs(p, pr, target)
+        if p["landing"] and p["landing"]["stage"] != "needs_you" and p["landing"]["head"] != job["lease"]:
+            raise CommandError("PR head changed after approval. Review the new head and approve again.")
         if p["harness"] != "codex" or not p["thread_id"]:
             raise CommandError(f"{problem} · no resumable Codex thread")
         self.confirm_lease(p, job)
@@ -740,7 +747,7 @@ class Restack:
         return note
 
     def post_comments(self, pid: str | None = None) -> list[str]:
-        """Caller holds the harvester lock. Retry delivery even if the child has since merged."""
+        """Retry delivery even if the child has since merged."""
         where, args = (" AND packet_id=?", (pid,)) if pid else ("", ())
         errors = []
         for row in self.store.query(f"""SELECT * FROM restack_comments

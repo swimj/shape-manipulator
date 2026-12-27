@@ -128,8 +128,9 @@ class Devices:
             if frame.keys() != {"type", "key", "stream"} or not _key(key):
                 raise ValueError
             return {"outcome": self.receipts.get(key, UNKNOWN) if frame["stream"] == host.stream else UNKNOWN}
+        phone = frame.pop("phone", False)
         item = frame.get("request")
-        if (frame.keys() != {"type", "stream", "grant", "lease", "key", "request"}
+        if (type(phone) is not bool or frame.keys() != {"type", "stream", "grant", "lease", "key", "request"}
                 or not isinstance(item, dict) or not valid_command(item)):
             raise ValueError
         kind = item["type"]
@@ -169,7 +170,7 @@ class Devices:
             result = "not_ready"
         else:
             try:
-                result = await host.chat.request(host.client, item, echo_user=True, upload=upload)
+                result = await host.chat.request(host.client, item, echo_user=True, upload=upload, phone=phone)
             except Exception:
                 host.stop("Claude failed to accept a request.")
                 result = UNKNOWN

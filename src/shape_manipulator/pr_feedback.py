@@ -46,9 +46,15 @@ def _check_available(p: dict) -> None:
 
 def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor: str, *, cmd: Cmd = run_cmd) -> dict:
     from .restack import Restack
+    from .landing import cancel
 
     core = Core(store)
-    p = core._packet(ref)
+    with store.transaction():
+        p = core._packet(ref)
+        if p["landing"]:
+            result = cancel(core, actor, ref, reason="New PR feedback")
+            if result["state"] != "cancelled":
+                raise CommandError("Merge already submitted. Wait for harvest before asking about the merge.")
     _check_available(p)
     pid = p["id"]
     if p["state"] == "merged":
@@ -84,7 +90,10 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
         if local_head != head and not follow_up:
             raise CommandError("Worktree HEAD differs from the observed PR head")
         job.update(worktree_head=local_head, allow_edits=follow_up)
-        event = store.append("pr_feedback_requested", actor=actor, subject=pid, payload={"message": message, "job": job})
+        with store.transaction():
+            if core._packet(pid)["landing"]:
+                cancel(core, actor, ref, reason="New PR feedback")
+            event = store.append("pr_feedback_requested", actor=actor, subject=pid, payload={"message": message, "job": job})
     launchd.kick_dispatcher(home)
     return {"id": pid, "seq": event.seq, "status": "queued"}
 

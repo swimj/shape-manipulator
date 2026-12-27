@@ -43,9 +43,10 @@ from .store import Store, now_iso
 
 
 class CommandError(RuntimeError):
-    def __init__(self, message: str, *, returncode: int | None = None):
+    def __init__(self, message: str, *, returncode: int | None = None, stdout: str = ""):
         super().__init__(message)
         self.returncode = returncode
+        self.stdout = stdout
 
 
 class _QueueClaimLost(Exception):
@@ -66,7 +67,7 @@ def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None, 
     proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout)
     if proc.returncode != 0:
         raise CommandError(f"{' '.join(argv[:4])}… failed: {proc.stderr.strip() or proc.stdout.strip()}",
-                           returncode=proc.returncode)
+                           returncode=proc.returncode, stdout=proc.stdout)
     return proc.stdout
 
 

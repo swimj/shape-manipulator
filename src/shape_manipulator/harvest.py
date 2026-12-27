@@ -66,7 +66,10 @@ def _link_concerns(store: Store, packet: dict, actor: str, record: dict) -> bool
 def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict, lanes: int) -> tuple[bool, bool]:
     """Return whether we recorded the PR outcome and whether this change can wake waiting work."""
     with store.transaction():
-        current = store.query_one("SELECT 1 FROM packets WHERE id = ? AND state = ?",
+        # An approval may have arrived while ordinary harvest was reading
+        # GitHub. Let its worker reconcile the head and merge first.
+        current = store.query_one("""SELECT 1 FROM packets WHERE id = ? AND state = ?
+                                  AND (landing IS NULL OR json_extract(landing,'$.stage') IN ('needs_you','confirmed'))""",
                                   (packet["id"], packet["state"]))
         if current is None:
             return False, False  # abandoned, joined or otherwise moved on during lookup
@@ -148,6 +151,10 @@ def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> 
 
 def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd,
                  write_completion: completion_mod.Write | None = None) -> list[str]:
+    # A short landing pass runs outside the harvest lock.
+    from . import landing
+
+    landing.run_once(cfg, store, instance_dir, cmd=None if cmd is run_cmd else cmd)
     with locked(instance_dir, "harvester"):
         notes, wake_dispatcher, finished = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
         if cfg.project.get("repo_path"):
@@ -181,7 +188,7 @@ def _check_conflicts(stack: Restack, joined_conflicts: set[str]) -> list[str]:
         "SELECT p.*, coalesce(c.last_seq,0) AS deferred FROM packets p"
         " LEFT JOIN cursors c ON c.role = 'rebase-check:' || p.id"
         " WHERE p.state IN ('pr_open','merge_blocked') AND p.execution='handoff' AND p.restack_job IS NULL"
-        " AND p.feedback_question IS NULL"
+        " AND p.feedback_question IS NULL AND p.landing IS NULL"
         " AND (? OR c.last_seq > 0) ORDER BY p.created_seq", (sweep,)))
     for p in candidates:
         cursor = f"rebase-check:{p['id']}"
@@ -197,7 +204,10 @@ def _check_conflicts(stack: Restack, joined_conflicts: set[str]) -> list[str]:
                 if pr["state"] != "OPEN":
                     pending(store, p, stack.actor, None, "This packet has no open PR", attention=True)
                 elif _pr_conflicts(pr):
-                    stack.request(p, pr.get("headRefOid"))
+                    with store.transaction():
+                        current = Core(store)._packet(p["id"])
+                        if not current["landing"] and not current["restack_job"]:
+                            stack.request(current, pr.get("headRefOid"))
                 elif pr.get("mergeable") != "MERGEABLE" or pr.get("mergeStateStatus") == "UNKNOWN":
                     retry = True
             except PRIdentityChanged as exc:
@@ -252,6 +262,10 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         stage = job.get("stage")
         feedback = job.get("kind") == "feedback"
         structured = feedback or job.get("kind") == "check_fix"
+        if packet["landing"] and packet["landing"]["stage"] not in ("needs_you", "confirmed"):
+            # The worker owns the approval until it has verified the merge on
+            # the fetched base, including a restart during push verification.
+            continue
         if stage == "agent" and not packet["joined"]:
             continue  # The turn can merge its own PR. Verify its push before harvesting the merge.
         if (stage == "verify" and not packet["joined"]) or (structured and packet["joined"]):
@@ -307,7 +321,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 continue  # Keep its original head until the queued turn validates it.
             same_pr = first["url"] == packet["pr_url"] and first["headRefName"] == packet["branch"]
             if (not same_pr and packet["state"] == "pr_open" and packet["pr_url"] and not packet["joined"]
-                    and packet["execution"] == "handoff" and (job or packet["restack_attention"]
+                    and packet["execution"] == "handoff" and (job or packet["landing"] or packet["restack_attention"]
                     or (packet["merge_policy"] == "review" and stacks.stacked(packet)))):
                 # A branch listing must not replace the identity or head that
                 # the stack pass below verifies against the recorded PR.
@@ -340,6 +354,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 "prs": [pr["url"] for pr in merged],
                 "closed_unmerged": [pr["url"] for pr, st in zip(prs, states) if st == "CLOSED"],
             }
+            if store.query_one("""SELECT 1 FROM events WHERE subject=? AND kind='pr_restacked'
+                    AND json_extract(payload,'$.method')='agent'
+                    AND coalesce(json_extract(payload,'$.problem'),'Git conflict')='Git conflict'
+                    AND json_extract(payload,'$.pr_url')=?""", (pid, packet["pr_url"])):
+                record["summary"] += " The original agent resolved a rebase conflict and sm verified the push."
             if "concerns" in c:
                 record["concerns"] = c["concerns"]
                 record["attention_reason"] = " ".join(item["summary"] for item in c["concerns"])
@@ -395,6 +414,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 notes.append(f"{p['handle']}: could not check closed parent: {exc}")
     jobs = store.query(
         "SELECT id,builds_on FROM packets WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'"
+        " AND (landing IS NULL OR (json_extract(landing,'$.stage')='needs_you' AND restack_job IS NOT NULL))"
         " AND coalesce(json_extract(restack_job,'$.kind'),'') != 'feedback'"
         " AND (joined=1 OR coalesce(json_extract(restack_job,'$.stage'),'') != 'verify')"
         " AND (restack_job IS NOT NULL OR (joined=0 AND restack_attention=1) OR (merge_policy='review' AND builds_on IS NOT NULL"

@@ -171,6 +171,12 @@ enum ChangeReply {
         switch target {
         case .packet:
             guard let state = result.state, let applied = result.applied else { return .lost }
+            if state == "already merged" { return .refused("This PR already merged.") }
+            if state == "already submitted" {
+                return .refused("GitHub already received a merge request. Check Work for the result.")
+            }
+            if applied && state == "waiting" { return .success("Waiting to land. Follow progress in Work.") }
+            if applied && state == "cancelled" { return .success("Landing cancelled.") }
             if !applied && state == "pending" { return .success("A rebase is already pending.") }
             guard applied else { return .lost }
             return .success(state == "requested" ? "Rebase requested. Check Work for progress." : "Packet decision recorded.")

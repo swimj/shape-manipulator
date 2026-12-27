@@ -7,7 +7,7 @@ import re
 import time
 from contextlib import closing, nullcontext, suppress
 
-from . import agents, app_actions, config, dispatch, inspection, launchd, projector, restack
+from . import agents, app_actions, config, dispatch, inspection, landing, launchd, projector, restack
 from .client_store import ClientStore, WriteRefused, WriteRequest
 from .core import Core, HandleError, HandinReviewed, PacketChanged
 from .store import Store
@@ -36,6 +36,10 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
     if packet:
         seen = data.get("seen_through")
         _require(type(seen) is int and 0 <= seen < 2**63)
+        if action == "land":
+            _require(fields == {"action", "seen_through", "revision"})
+            _require(isinstance(data["revision"], str) and bool(re.fullmatch("[0-9a-f]{64}", data["revision"])))
+            return app_actions.decision(packet, action, seen, revision=data["revision"])
         _require(action in app_actions.PACKET_ACTIONS and fields <= {"action", "note", "seen_through"})
         _require(isinstance(data.get("note", ""), str))
         try:
@@ -84,6 +88,14 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
         with closing(Store(cfg.db_path.resolve(), initialize=False, timeout=2)) as store:
             store.conn.execute("PRAGMA synchronous=FULL")
             core = Core(store, policy=cfg.policy, project=cfg.project, instance_dir=home)
+            # A receipt must remain readable even when the PR has since merged.
+            # Re-check the live confirmation outside both writers for new requests.
+            plan = None
+            if name == "pr_land" and not replay_only and not registry.request(digest, req):
+                try:
+                    plan = core.pr_land_preview(app_actions.CALLER, kwargs["id"])
+                except (HandleError, ValueError):
+                    pass  # Record a stale confirmation unless another request won the race.
             with store.transaction() as db:
                 if db.execute("PRAGMA user_version").fetchone()[0] != projector.INDEX_VERSION:
                     raise WriteRefused(503, "project_unavailable")
@@ -113,7 +125,7 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
                         return 409, result
 
                 db.execute("SAVEPOINT action")
-                status, result, stack = _apply(core, cfg, name, kwargs)
+                status, result, stack = _apply(core, cfg, name, kwargs, plan)
                 if status != 200:
                     db.execute("ROLLBACK TO action")
                 db.execute("RELEASE action")
@@ -140,7 +152,7 @@ def _command(*args, **kwargs) -> str:
         raise dispatch.CommandError("Git or GitHub command failed", returncode=getattr(exc, "returncode", None)) from None
 
 
-def _apply(core: Core, cfg: config.Config, name: str, kwargs: dict) -> tuple[int, dict, restack.Restack | None]:
+def _apply(core: Core, cfg: config.Config, name: str, kwargs: dict, plan: dict | None = None) -> tuple[int, dict, restack.Restack | None]:
     """Produce a minimal public result. Never replay titles, notes or provider diagnostics."""
     try:
         if kwargs.get("seen_through", 0) > core.store.max_seq():
@@ -152,7 +164,14 @@ def _apply(core: Core, cfg: config.Config, name: str, kwargs: dict) -> tuple[int
                 return 200, {"state": "pending", "applied": False}, None
             return 200, {"state": "requested", "applied": True, "seq": core.store.max_seq()}, stack
 
-        raw = core.call(app_actions.CALLER, name, **kwargs)
+        if name == "pr_land":
+            if not plan:
+                return 409, {"error": "stale_packet"}, None
+            raw = landing.approve(core, app_actions.CALLER.actor, plan, kwargs["revision"], kwargs["seen_through"])
+        else:
+            raw = core.call(app_actions.CALLER, name, **kwargs)
+        if name == "pr_land_cancel" and raw["state"] != "cancelled":
+            return 200, {"state": raw["state"], "applied": "seq" in raw}, None
         if name == "handin_accept":
             # Acceptance can also copy the submitted summary, refs and labels.
             event, = core.store.events(after=raw["seq"] - 1, through=raw["seq"])

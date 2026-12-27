@@ -108,8 +108,8 @@ def start(args, builder) -> int:
     return 1
 
 
-def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
-    from claude_agent_sdk import ClaudeAgentOptions
+def options(launch: ChiefLaunch, permission, landing_guard=None) -> ClaudeAgentOptions:
+    from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
     binary = shutil.which("claude")
     if not binary:
@@ -119,6 +119,8 @@ def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
         prompt["snapshot"] = False
     return ClaudeAgentOptions(
         cli_path=binary, cwd=launch.cwd, system_prompt=prompt,
+        hooks={"PreToolUse": [HookMatcher(matcher="^mcp__sm__pr_land(_cancel)?$", hooks=[landing_guard])]}
+        if landing_guard else None,
         session_id=None if launch.session.resume_arg else launch.session.id, resume=launch.session.resume_arg,
         setting_sources=[], strict_mcp_config=True, mcp_servers=launch.mcp_path,
         settings=json.dumps(launch.settings), tools=launch.tools, allowed_tools=launch.allowed,
@@ -154,6 +156,7 @@ class Conversation:
         self.pending: dict[str, asyncio.Future] = {}
         self.initialized = asyncio.Event()
         self.busy = False
+        self.phone_turn = False
         self.interrupted = False
         self.partial = False
         self.tail = ""
@@ -226,13 +229,21 @@ class Conversation:
             if not answer.done():
                 answer.set_result(False)
 
-    async def request(self, client, item, *, echo_user=False, upload: bytes | None = None) -> str:
+    async def landing_guard(self, event, tool_use_id, context):
+        # Keep the origin of the initiating message across device takeovers.
+        if self.phone_turn:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                            "permissionDecisionReason": "Use the Mac app or terminal for landing."}}
+        return {}
+
+    async def request(self, client, item, *, echo_user=False, upload: bytes | None = None, phone=False) -> str:
         kind = item["type"]
         if kind == "message":
             if self.busy:
                 self.emit("error", text="Wait for this turn to finish or interrupt it.", busy=True)
                 return "busy"
             self.busy = True
+            self.phone_turn = phone
             display = prompt = item["text"]
             refs = item.get("attachments")
             if refs or upload is not None:
@@ -330,7 +341,7 @@ async def serve(launch: ChiefLaunch, conversation: Conversation, inputs):
         conversation.upload_session = launch.session.id
     async with AsyncExitStack() as stack:
         with conversation.timings.measure("claude_start"):
-            client = await stack.enter_async_context(ClaudeSDKClient(options=options(launch, conversation.permission)))
+            client = await stack.enter_async_context(ClaudeSDKClient(options=options(launch, conversation.permission, conversation.landing_guard)))
         with conversation.timings.measure("subscription_check"):
             info = await client.get_server_info()
             account = (info or {}).get("account") or {}
