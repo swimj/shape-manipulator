@@ -58,6 +58,13 @@ def observe(cfg: Config, stack: Restack, pid: str, pr: dict) -> None:
                 or p["branch"] in (pr["baseRefName"], stack.project.base)
                 or (p["pr_head"] and p["pr_head"] != head)):
             return
+        # Stack reservations are acquired under the same harvest lock. Keep recording
+        # observations, but leave these heads alone through merge confirmation.
+        try:
+            with agents.locked(stack.home, f"merge-stack-{pid}"):
+                pass
+        except agents.LockBusy:
+            return
         if p["pr_conflicting"]:
             stack.request(p, head)
             return
