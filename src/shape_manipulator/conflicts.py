@@ -1,6 +1,14 @@
-"""Shared admission for rebase conflicts and automatic check fixes."""
+"""Shared admission for rebase turns and automatic check fixes."""
 
 LIMIT = 3
+
+
+def rebase_stage(packet: dict) -> str | None:
+    job = packet.get("restack_job") or {}
+    if (not job.get("kind") and not packet.get("joined") and not packet.get("restack_attention")
+            and packet["state"] in ("pr_open", "merge_blocked") and job.get("stage") != "manual"):
+        return job.get("stage")
+    return None
 
 
 def slots(query) -> list[str]:
@@ -23,11 +31,13 @@ def slots(query) -> list[str]:
     """, (LIMIT,))]
 
 
-def queued_note(query, packet_id: str, branch: str | None) -> str:
+def queued_note(query, packet_id: str, branch: str | None, problem: str | None = None) -> str:
     ready = slots(query)
     status = (f"conflict limit reached ({LIMIT} at once)" if len(ready) == LIMIT and packet_id not in ready
               else "agent about to start")
     target = f" onto {branch}" if branch else ""
+    if problem and problem != "Git conflict":
+        return f"Rebase{target} · {problem.split(' · ')[0]} · {status}"
     return f"Restack conflict{target} · {status}"
 
 
@@ -39,7 +49,7 @@ def restack_note(query, packet: dict) -> str | None:
         if packet["state"] not in ("pr_open", "merge_blocked"):
             return None
         if packet["joined"]:
-            return "Restack conflict · you joined this packet"
+            return "Rebase paused because you joined this packet. Continue manually in the thread."
         if job["stage"] == "conflict":
-            return queued_note(query, packet["id"], job.get("base_branch"))
+            return queued_note(query, packet["id"], job.get("base_branch"), job.get("problem"))
     return packet.get("restack_note")

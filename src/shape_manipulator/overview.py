@@ -13,7 +13,7 @@ from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
 from .core import DECISIONS, LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET
-from .restack import rebase_refusal
+from .restack import rebase_refusal, stopped_rebase
 from .steering import PACKET_GUIDANCE, RECENT_STEERS
 from .store import open_reader
 
@@ -71,8 +71,8 @@ def heartbeat(cfg: Config) -> dict:
         if version >= 7:  # packet amendments identify the stop they answer
             needing_you += f" AND NOT ({replies.queued_sql(db)})"
         if version >= 25:
-            needing_you += """ AND NOT (state='merge_blocked' AND joined=0 AND
-                                coalesce(json_extract(restack_job,'$.kind'),'') IN ('feedback','check_fix'))"""
+            needing_you += """ AND NOT (state='merge_blocked' AND joined=0 AND restack_job IS NOT NULL
+                                AND restack_attention=0 AND json_extract(restack_job,'$.stage') IS NOT 'manual')"""
             needing_you += " UNION SELECT id,state FROM packets WHERE state='pr_open' AND feedback_question IS NOT NULL"
         if version >= 46:
             needing_you += """ UNION SELECT id,state FROM packets
@@ -181,7 +181,8 @@ def _app_actions(packet: dict, *, is_queue_front: bool) -> list[str]:
     if state == "failed":
         return ["dismiss"]
     needs_rebase = state == "merge_blocked" or packet.get("restack_attention") or packet.get("pr_conflicting")
-    if needs_rebase and "pr_state" in packet and not packet.get("restack_job") and rebase_refusal(packet) is None:
+    if (needs_rebase and "pr_state" in packet and (not packet.get("restack_job") or stopped_rebase(packet))
+            and rebase_refusal(packet) is None):
         return ["rebase"]
     return [action.replace("_", "-") for action in ("go", "no_go", "defer") if state in DECISIONS[action][1]]
 
@@ -327,6 +328,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             stage = feedback_stage(packet)
             if "restack_note" in packet:
                 packet["restack_note"] = conflicts.restack_note(db.execute, packet)
+            if rebase := conflicts.rebase_stage(packet):
+                packet["rebase_stage"] = rebase
             job = packet.pop("restack_job", None)
             if stage:
                 packet["feedback_stage"] = stage

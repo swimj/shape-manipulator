@@ -561,7 +561,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                     job.setdefault("started_at", now_iso())
                     note = "PR feedback · working on Justin's message"
                 else:
-                    note = f"Agent is resolving the restack conflict onto {job['base_branch']}"
+                    note = f"Agent is resolving the rebase onto {job['base_branch']}"
                 pending(store, pr_turn, actor, job, note)
                 return DispatchClaim(pr_turn, proj, pr_turn=True)
         packet = next_packet(store, active, lanes=lanes, attached_only=bool(amendment or feedback), skipped=skipped)

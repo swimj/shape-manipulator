@@ -628,7 +628,7 @@ src/shape_manipulator/
   pr_checks.py           # project-scoped check and failed Actions log reader
   merged_feedback.py     # private checkout, read-only inspection, verification and cleanup
   feedback_reply.py      # structured replies, outcome labels, history and rework queries
-  restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
+  restack.py             # hand-off PR rebase, leased push, recovery turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # publish the fetched base and pin scratch and shaper checkouts
   chief_events.py        # shared live chief and paged Mac Inbox notice selection
@@ -982,7 +982,8 @@ All snapshot reads skip the CLI command log.
 Work packet pages accept confirmed go, no-go and defer on proposals and discussions, undefer on
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
 PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
-harvest observed a conflict. A pending PR job hides the button.
+harvest observed a conflict. Hide the button during pending PR work. Show it again for a stopped
+rebase. Use the optional `rebase_stage` to show active rebases in In progress even under `auto`.
 Work hides Run next on the first approved, unstarted packet in queue order if it is ready.
 When the first approval waits on a parent, Run next stays available on the packets behind it.
 Urgent approvals still show Clear urgent and the Urgent marker.
@@ -1331,15 +1332,15 @@ On failure record `packet_route_waiting`, keep the packet approved without a lan
 show `route_wait` in Chief status and Work. Retry automatically. Skip custom commands.
 Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
-This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase conflict.
+This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase.
 Set `policy.handoff_lanes` to a positive integer (default 1).
 Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
 to `auto` or in the same batch. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
 replies in reply order, then open PR feedback, then eligible approvals in urgent-first queue order.
-Dispatch rebase conflicts and automatic check fixes independently, up to three
-combined per instance. Take conflicts first after existing claims. A review PR
+Dispatch rebase turns and automatic check fixes independently, up to three
+combined per instance. Take rebases first after existing claims. A review PR
 uses no lane for these turns. An auto PR keeps its existing lane.
 The queue starts in go order. Among ordinary hand-offs, the child of a parent with a run start,
 open PR or merge comes first as soon as it is eligible. Competing chains use the parents’
@@ -1385,19 +1386,18 @@ Waiting children hold no lane. An open review PR supplies the child's worktree b
 target. An auto parent must merge first. Once the parent merges, the child uses the fetched project
 base. A failed, rejected, abandoned or dismissed parent surfaces the child under Needs you. Work and `sm status`
 group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
-child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
-or squash-merges. Before refusing a moved stacked head, use `Restack.recognize_rebase`
+child branch on origin. Before replaying a child, check the inherited boundary against its
+history even if it moved before sm first saw the PR. Use `Restack.recognize_rebase`
 in harvest, rebase requests, merge-stack preflight and new feedback requests. Verify the
 PRs, branch ownership, clean worktree and live heads. Require the current parent head
 in the child and exclude all replaced parent commits. Record `pr_restacked` with method
 `external`, the verified head as both lease and result and no comment. When the parent
 lands, replay from its verified final head even if its branch is gone. Check children
-before restacking their parents. Refuse moved heads on ordinary PRs and
-preserve the leases of active jobs. Use `Restack.landing` for restacks, stack merges
+before restacking their parents. Preserve the leases of active jobs. Use `Restack.landing` for restacks, stack merges
 and feedback. GitHub can keep the parent branch name on a merged PR.
 Check that its merge commit is on the fetched
 project base. Retry missing evidence. Restack open siblings even when GitHub has already
-retargeted them or an earlier attempt needs attention. Push with a lease pinned to the
+retargeted them. Respect the stop after a recovery turn. Push with a lease pinned to the
 observed child head. Joined packets and managed stack branches without an ownership record
 need Justin. A closed parent goes through a shaper question. Justin can run
 `sm merge-stack <handle>` to squash a review path in order, one PR per packet. It prints
@@ -1405,21 +1405,33 @@ each step live and each merged handle with its PR URL. A timeout names the packe
 The harvest lock wait is limited to two minutes and each git or gh call to three minutes.
 If only the retargeted child remains, the command explains that it can be merged normally.
 Selecting a merged packet reports its merge.
-On a rebase conflict, stop, release the locks, wake dispatch and tell Justin to rerun
-`merge-stack` with the affected handle once the conflict is resolved.
+When a rebase queues the agent, stop, release the locks, wake dispatch and tell Justin to rerun
+`merge-stack` with the affected handle once the rebase finishes.
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
 After a harvest pass records merges, it checks the other open, unjoined hand-off PRs for
 conflicts under either merge policy. Unknown mergeability carries over to the next pass.
-The chief’s `pr_rebase(id)` and `sm rebase <handle>` also bring a cleanly mergeable PR up to
-date on request. Ordinary PRs use their current base. A mechanical rebase in the packet
-worktree uses a SHA-pinned lease on its recorded branch. A real conflict wakes dispatch
-to resume the original Codex thread and push with that lease. Claim under the harvester lock.
-Count unjoined conflict and check-fix jobs at stage `agent` through reconnects. Keep the packet locks,
-check the saved client message ID before delivery and never resend an ambiguous request.
-Retry with a delay while other work runs. Honor pending upgrades at claim and before sending. Harvest verifies
-the head and target and delivers the PR comment. The turn follows the run’s merge policy.
+The Chief’s `pr_rebase(id)`, Rebase PR in Work and `sm rebase <handle>` start a fresh
+attempt after a stop. Report a pending turn without duplicating it. Fetch the project base
+unless the parent is still open, in which case use the parent branch. Recalculate saved
+plans and recover existing attention notes. Try Git first. Retry unavailable remote evidence
+without a turn. Abort only sm's own conflicting rebase. Use the same `conflict` queue for
+conflicts, moved heads, dirty or misplaced worktrees, unfinished operations, stale boundaries
+and unverified pushes. Check the project worktree, PR identity, branch ownership and push
+destination before handing off. A fork, changed identity or destination, missing checkout
+or unavailable thread needs Justin.
+
+Give the original Codex thread one turn per attempt. Include the failure, live head and
+target. Preserve local work and outside commits. Let the agent choose the replay boundary.
+Pin every rewrite to the inspected SHA with an explicit lease and stop on rejection.
+Claim under the harvester lock. Keep the packet locks and count `agent` jobs through
+reconnects. Honor pending upgrades at claim and before sending. Check the client message
+receipt first, then revalidate unsent work. Never repeat an ambiguous send automatically.
+Require an idle thread before an explicit retry after uncertain delivery. Verify the PR,
+branch, pushed head, target ancestry and absence of superseded parent commits. Follow the
+original merge policy. Record the comment on success. On failure or a decision, explain
+what happened, what was tried and what to do next. Leave the stop for Justin.
 
 Harvest reports failed checks on open PRs. Once checks finish, queue `check_fix` on an
 idle, unjoined Codex hand-off. Recheck the PR before and after collecting bounded,
@@ -1798,7 +1810,7 @@ sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, 
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
-sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
+sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a stop
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
 sm -i <project> call sync_schedule at=2027-01-08T10:00:00-05:00  # set or move the next sync

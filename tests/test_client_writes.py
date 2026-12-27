@@ -133,20 +133,27 @@ def test_packet_actions_and_lost_reply_over_loopback(mini, tmp_path, monkeypatch
         assert db.max_seq() == high
 
 
-def test_rebase_replays_the_request_after_real_git_push(handoffs, tmp_path, monkeypatch):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_rebase_replays_the_request_after_real_git_push(handoffs, tmp_path, monkeypatch, stopped):
     cfg, core, home, gh = handoffs
     pid = open_handoff(handoffs, "topic")
     commit_file(gh.repo, "base", "update")
     git("push", "origin", "main", cwd=gh.repo)
+    if stopped:
+        core.store.append("pr_restack_pending", actor="dispatcher", subject=pid, payload={
+            "attention": True, "note": "Could not resume", "job": {"stage": "manual", "lease": "stale"}})
     monkeypatch.setenv("SM_ROOT", str(home.parent))
     monkeypatch.setenv("PATH", f"{tmp_path}:" + os.environ["PATH"])
     fake = tmp_path / "gh"
     fake.write_text(f"""#!{sys.executable}
-import sys
+import json, subprocess, sys
 if sys.argv[1:3] == ["repo", "view"]:
     print("https://gh/o/demo")
 elif sys.argv[1:3] == ["pr", "view"]:
-    print({json.dumps(gh.prs[0])!r})
+    pr = json.loads({json.dumps(gh.prs[0])!r})
+    pr["headRefOid"] = subprocess.check_output(
+        ["git", "ls-remote", "--refs", "origin", "refs/heads/" + pr["headRefName"]], text=True).split()[0]
+    print(json.dumps(pr))
 elif sys.argv[1:3] == ["pr", "comment"]:
     with open({str(tmp_path / "comments")!r}, "a") as log:
         print("comment", file=log)
