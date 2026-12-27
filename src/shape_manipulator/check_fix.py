@@ -52,7 +52,7 @@ def observe(cfg: Config, stack: Restack, pid: str, pr: dict) -> None:
                 job["lease"] != head or not failed or observed["pending"] or p["pr_conflicting"]):
             cancel(stack, p, "PR head, checks or conflict status changed before delivery")
             job = {}
-        if (not failed or job or p["joined"] or p["execution"] != "handoff" or p["harness"] != "codex"
+        if (not failed or job or p["landing"] or p["joined"] or p["execution"] != "handoff" or p["harness"] != "codex"
                 or not p["thread_id"] or not p["worktree"] or p["feedback_question"] or p["restack_attention"]
                 or pr.get("isCrossRepository") is not False or not pr.get("baseRefName")
                 or p["branch"] in (pr["baseRefName"], stack.project.base)

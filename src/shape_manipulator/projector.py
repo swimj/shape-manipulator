@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS packets (
     builds_on     TEXT,                  -- parent packet id
     owned_branch  TEXT,                  -- remote PR branch created by dispatch
     owned_remote  TEXT,                  -- fingerprint of the single origin push URL
+    landing       TEXT,                  -- JSON, reviewed path member and durable merge progress
     restack_job   TEXT,                  -- JSON, pinned lease, target and progress
     restack_note  TEXT,
     feedback_outcome TEXT,               -- answered | fixed | needs_decision | gap
@@ -374,7 +375,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 53
+INDEX_VERSION = 54
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -451,6 +452,8 @@ def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
         # A failure releases immediately. Later cleanup of that failure cannot release twice.
         conn.execute(f"""UPDATE project_arc SET opening_seq=? WHERE EXISTS (
             SELECT 1 FROM packets WHERE id=? AND {arcs.PACED_PACKET})""", (e.seq, e.subject))
+    if "state" in cols and cols["state"] != "pr_open":
+        cols["landing"] = None
     terminal = cols.get("state") in ("failed", "merged", "abandoned", "dismissed")
     if "check_fix" not in cols and (terminal or cols.get("pr_head")):
         # Findings describe one open head. Keep the diagnosis across later
@@ -977,6 +980,11 @@ def _shelf_moved(conn: sqlite3.Connection, e: Event) -> None:
 def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE packets SET restack_job=NULL WHERE id=? AND json_extract(restack_job,'$.kind')='check_fix'"
                  " AND json_extract(restack_job,'$.sending') IS NULL", (e.subject,))
+    # Joining withdraws the unsubmitted part of this approval, including
+    # other members of the same stack. An outstanding submission still needs reconciliation.
+    conn.execute("""UPDATE packets SET landing=NULL, updated_seq=?
+        WHERE json_extract(landing,'$.seq')=(SELECT json_extract(landing,'$.seq') FROM packets WHERE id=?)
+          AND json_extract(landing,'$.stage') NOT IN ('submitted','confirmed')""", (e.seq, e.subject))
     _set_packet(conn, e, joined=1, awaiting_turn=0)
     _end_pending_steers(conn, e, "Justin joined the thread before delivery")
     # A return starts with a recap. Keep even the exact waiting stop until
@@ -1337,6 +1345,30 @@ def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
                 feedback_question=question, feedback_outcome=outcome, feedback_reply=reply, **push)
 
 
+@_on("pr_landing_approved")
+def _landing_approved(conn: sqlite3.Connection, e: Event) -> None:
+    for position, pr in enumerate(e.payload["prs"]):
+        landing = {"seq": e.seq, "position": position, "selected": e.subject, "base": e.payload["base"],
+                   "pr_url": pr["pr_url"], "branch": pr["branch"], "head": pr["head"],
+                   "stage": "waiting", "reason": ""}
+        conn.execute("UPDATE packets SET landing=?,updated_seq=? WHERE id=?", (_json(landing), e.seq, pr["id"]))
+
+
+@_on("pr_landing_cancelled")
+def _landing_cancelled(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("""UPDATE packets SET landing=NULL, updated_seq=?
+        WHERE json_extract(landing,'$.seq')=? AND json_extract(landing,'$.stage') NOT IN ('submitted','confirmed')""",
+                 (e.seq, e.payload["approval_seq"]))
+
+
+@_on("pr_landing_progress")
+def _landing_progress(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("""UPDATE packets SET updated_seq=?,
+        landing=json_set(landing,'$.stage',?,'$.reason',?,'$.progress_seq',?)
+        WHERE id=? AND json_extract(landing,'$.seq')=?""",
+                 (e.seq, e.payload["stage"], e.payload["reason"], e.seq, e.subject, e.payload["approval_seq"]))
+
+
 @_on("pr_rebase_requested", "pr_restack_pending", "pr_feedback_progress")
 def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
     job = e.payload.get("job")
@@ -1352,6 +1384,13 @@ def _restacked(conn: sqlite3.Connection, e: Event) -> None:
     boundary = {} if e.payload.get("stacked") is False else {"base_commit": _str(e.payload.get("base_commit"))}
     _set_packet(conn, e, **boundary, pr_head=_str(e.payload.get("result")) or None, pr_conflicting=0,
                 base_branch=_str(e.payload.get("base_branch")), restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
+    # Only a verified push from the exact approved lease transfers approval.
+    if e.payload.get("method") in ("mechanical", "agent"):
+        conn.execute("""UPDATE packets SET landing=json_set(landing,'$.head',?)
+            WHERE id=? AND json_extract(landing,'$.head')=? AND json_extract(landing,'$.pr_url')=?
+            AND json_extract(landing,'$.branch')=?""",
+                     (e.payload.get("result"), e.subject, e.payload.get("lease"),
+                      e.payload.get("pr_url"), e.payload.get("branch")))
     if _str(e.payload.get("comment")):
         conn.execute("INSERT INTO restack_comments(seq,packet_id,pr_url,body) VALUES (?,?,?,?)",
                      (e.seq, e.subject, _str(e.payload.get("pr_url")), e.payload["comment"]))
