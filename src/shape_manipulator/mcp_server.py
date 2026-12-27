@@ -714,11 +714,12 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def packet_prioritize(ctx: Context, id: str, urgent: bool | None = None,
-                                before: str | None = None) -> dict[str, Any]:
-        """Change an approved, unstarted packet's priority on Justin's explicit word. Supply one of
-        urgent (true or false) or before (another approved packet's handle or id). A move takes the
-        target's urgency. Read back the returned queue's handles, titles and waiting parents. [chief]"""
-        return await call(ctx, "packet_prioritize", id=id, urgent=urgent, before=before)
+                                before: str | None = None, run_next: bool | None = None) -> dict[str, Any]:
+        """On Justin's explicit word, change an approved, unstarted packet. Supply exactly one option.
+        For “run next” use run_next=true for first place in the ordinary queue. For “urgent” or “right now”
+        use urgent=true to start a ready hand-off in its own lane, or urgent=false to clear urgency.
+        Use before with another approved handle or ID for position only. Read back the queue and waits. [chief]"""
+        return await call(ctx, "packet_prioritize", id=id, urgent=urgent, before=before, run_next=run_next)
 
     @registry.add_tool
     async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
@@ -751,7 +752,7 @@ def registered_tools() -> list[Tool]:
     ) -> dict[str, Any]:
         """Fast lane, only when Justin explicitly asks for something now: records his idea and your
         drafted packet as urgent, with his go conditional on the shaper's review, and triggers a
-        shaper run. [chief]"""
+        shaper run. A cleared hand-off starts in its own lane when ready. [chief]"""
         return await call(
             ctx, "fast_track", text=text, title=title, size=size, body_md=body_md, execution=execution
         )

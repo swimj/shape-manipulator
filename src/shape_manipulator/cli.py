@@ -164,7 +164,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from . import conflicts, replies
-    from .core import LESSONS_BY_STATE, _rows, feedback_stage
+    from .core import LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
     from .dependencies import ordered_packets, pr_stacks
     from .projector import OPEN_PACKET
     from .research_threads import list_threads
@@ -189,7 +189,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             title += " (revised)"
         elif p["revision_kept_go"]:
             title += " (revised by shaper after go)"
-        if p["state"] == "approved" and p["urgent"]:
+        if p["urgent"]:
             title += " (urgent)"
         return title
 
@@ -356,6 +356,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
+            if p["urgent"] and can_prioritize(p):
+                out.append(f"      Clear urgent with `sm -i {name} decide {p['handle']} not-urgent`")
             if state in ("proposed", "discuss", "deferred", "approved", "queued"):
                 route = config.packet_route_name(p, route_settings)
                 if route not in ("default", "pinned"):
@@ -480,8 +482,6 @@ def cmd_status(args: argparse.Namespace) -> int:
             # Keep app actions, PR replies, research answers and due holds pending for the chief.
             if not command_log.from_chief():
                 core.store.set_cursor("chief:status", status["through_seq"])
-        if upgrade_pending.is_pending(home):
-            status["upgrade_pending"] = True
         _print(status)
     else:
         print(board(cfg, _store(cfg), home), end="")
@@ -2367,10 +2367,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_notices)
     command("heartbeat", "one instance", "latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
-    dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
-                     "Queued replies resume first, then open PR feedback, then new hand-offs. "
+    dispatch_help = ("Start urgent hand-offs in their own lanes and fill the configured ordinary lanes. "
+                     "A blocked hand-off frees its lane. "
+                     "Ordinary lanes take queued replies first, then open PR feedback, then new approvals. "
                      "Agents share three slots for rebases and check fixes, independently of the lanes. "
-                     "Dispatch eligible approvals in queue order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "
                      "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
     p = command("dispatch", "one instance", "dispatch eligible hand-offs and queued replies", description=dispatch_help)
@@ -2395,12 +2395,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="accept and dismiss read a JSON string from stdin (empty for default wording or no reason)")
     p.set_defaults(func=cmd_handin)
 
-    p = command("decide", "one instance", "Record a confirmed Mac app packet action as human:app.")
+    p = command("decide", "one instance", "Record a packet decision or change queue priority.")
     p.add_argument("packet", help="packet handle or full id")
-    p.add_argument("action", choices=(*app_actions.PACKET_ACTIONS, "before"))
+    p.add_argument("action", choices=(*app_actions.PACKET_ACTIONS, "before"),
+                   help="run-next moves to the front of the ordinary queue. urgent starts a ready hand-off in its "
+                        "own lane. not-urgent clears urgency. before moves without changing urgency.")
     p.add_argument("other", nargs="?", help="target packet handle or full id for before")
     p.add_argument("--note", help="reason for dismiss, or an optional note for no-go and defer")
-    p.add_argument("--seen-through", type=int, help="refuse the action if the packet changed since this snapshot sequence")
+    p.add_argument("--seen-through", type=int,
+                   help="reject changes since this Mac snapshot sequence. With this option urgent means Run next")
     p.add_argument("--revision", help="confirmed landing preview revision")
     p.set_defaults(func=cmd_decide)
 

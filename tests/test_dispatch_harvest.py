@@ -950,7 +950,7 @@ def test_dispatch_claims_newly_urgent_approval_first(world):
     assert next_packet(core.store)["id"] == earlier
 
 
-def test_before_moves_across_priority_bands_and_preserves_approval_history(world):
+def test_before_moves_position_without_copying_or_clearing_urgency(world):
     _, core, _, _ = world
     first, fast, third, fourth = approve(core), approve(core, urgent=True), approve(core), approve(core)
     approvals = dict(core.store.query("SELECT id, approved_seq FROM packets"))
@@ -960,15 +960,16 @@ def test_before_moves_across_priority_bands_and_preserves_approval_history(world
         queue = core.packet_prioritize(CHIEF, handles[pid], before=handles[target])["queue"]
         assert [row["handle"] for row in queue] == [handles[p] for p in expected]
 
-    move(fourth, fast, [fourth, fast, first, third])
-    assert core._packet(fourth)["urgent"] == 1
-    move(third, fast, [fourth, third, fast, first])
-    move(fourth, first, [third, fast, fourth, first])
+    move(fourth, fast, [fast, first, fourth, third])
     assert core._packet(fourth)["urgent"] == 0
+    move(fast, first, [fast, first, fourth, third])
+    assert core._packet(fast)["urgent"] == 1
+    move(third, fourth, [fast, first, third, fourth])
+    move(fourth, first, [fast, fourth, first, third])
     core.packet_revise(SHAPER, fourth, "Clarified brief", "Same scope", minor=True)
     last = approve(core)
     core.store.rebuild_index()
-    for pid in (third, fast, fourth, first, last):
+    for pid in (fast, fourth, first, third, last):
         assert next_packet(core.store)["id"] == pid
         if pid in approvals:
             assert core._packet(pid)["approved_seq"] == approvals[pid]

@@ -27,6 +27,10 @@ let stamp = warm[project]!.fetchedAt
 var launch = LiveSnapshotCache(store: store)
 for key in [project, second, elsewhere] { launch.restore(key) }
 precondition(launch[project]?.value.workUnits.first?.packets.first?.body_md == "Read me")
+let offlinePacket = launch[project]!.value.packets[0]
+precondition(offlinePacket.actions == [.go, .runNext])
+precondition(PacketAction.runNext.label == "Run next" && PacketAction.runNext.rawValue == "urgent")
+precondition(PacketAction.runNext.confirmation(for: offlinePacket).contains("ordinary queue"))
 precondition(launch[project]?.value.backlog?.first?.text == "Details")
 precondition(launch[second]?.value.through_seq == 41 && launch[elsewhere] == nil)
 precondition(!launch.isLive(project, through: 42))

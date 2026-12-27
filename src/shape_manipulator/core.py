@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from . import (
     arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
-    pr_checks, project_context, release_visions, replies,
+    pr_checks, project_context, release_visions, replies, upgrade_pending,
 )
 from .chief_events import APP_ACTION_BY_EVENT
 from .config import BUILTIN_ROUTES, ROUTE_ERROR, DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
@@ -198,6 +198,7 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = dict(row)
+    out.pop("queue_front", None)
     out.pop("shelf_due_seq", None)
     if "shelved_at" in out and out["shelved_at"] is None:
         for key in (*SHELF_FIELDS, "shelved_seq"):
@@ -469,6 +470,7 @@ def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None
                                   CASE e.kind WHEN 'item_added' THEN json_extract(e.payload, '$.text')
                                               WHEN 'handin_dismissed' THEN json_extract(e.payload, '$.reason')
                                               ELSE json_extract(e.payload, '$.note') END AS note,
+                                  json_extract(e.payload, '$.action') AS priority,
                                   json_extract(e.payload, '$.urgent') AS urgent, target.handle AS before_handle
                            FROM events e LEFT JOIN packets p ON p.id = e.subject
                            {handins.APP_REVIEW_JOIN}
@@ -484,7 +486,7 @@ def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None
             if row["before_handle"]:
                 action = f"before {row['before_handle']}"
             else:
-                action = "urgent" if row["urgent"] else "not-urgent"
+                action = row["priority"] or ("run-next" if row["urgent"] else "not-urgent")
         else:
             action = APP_ACTION_BY_EVENT[row["kind"]]
         entry = {"action": action, "note": row["note"], "ts": row["ts"]}
@@ -1576,6 +1578,8 @@ class Core:
             result = self._notice(caller, notice_seq)
         else:
             result = self._digest(caller, settings, peek, full, since_seq)
+            if upgrade_pending.is_pending(self.instance_dir):
+                result["upgrade_pending"] = True
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
@@ -1667,6 +1671,15 @@ class Core:
         in_flight = _rows(ordered_packets(
             self.store.query, "p.*", f"state IN ({_placeholders(IN_FLIGHT_STATES)})", IN_FLIGHT_STATES
         ))
+
+        def flight_summary(p: dict) -> dict:
+            entry = summary(p)
+            if p["waiting_on"]:
+                entry["waiting_on"] = p["waiting_on"]
+            if p["urgent"] and can_prioritize(p):
+                entry["can_clear_urgent"] = True
+            return entry
+
         result = {
             "waiting_on_parent": dependencies,
             "pr_stacks": pr_stacks(self._packets(("pr_open", "merge_blocked"))),
@@ -1684,7 +1697,7 @@ class Core:
             "in_discussion": [summary(p) for p in discussions if p["discussion_owner"] == "human"],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
             "held_items": held_items,
-            "in_flight": [summary(p) for p in in_flight],
+            "in_flight": [flight_summary(p) for p in in_flight],
             "merge_blocked": [summary(p) for p in self._packets(("merge_blocked",))],
             "failed": [summary(p) for p in self._packets(("failed",))],
             "blocked": [
@@ -1886,9 +1899,11 @@ class Core:
 
     @handle("chief", writes=True)
     def packet_prioritize(self, caller: Caller, id: str, urgent: bool | None = None, before: str | None = None,
-                          *, seen_through: int | None = None) -> dict[str, Any]:
-        _require((urgent is None) != (before is None), "supply exactly one of urgent or before")
+                          *, run_next: bool | None = None, seen_through: int | None = None) -> dict[str, Any]:
+        _require(sum(value is not None for value in (urgent, before, run_next)) == 1,
+                 "supply exactly one of urgent, before or run_next")
         _require(urgent is None or type(urgent) is bool, "urgent must be true or false")
+        _require(run_next is None or run_next is True, "run_next must be true")
 
         def approved(ref: str) -> dict:
             p = self._packet(ref, seen_through=seen_through)
@@ -1901,15 +1916,21 @@ class Core:
             if before is not None:
                 target = approved(before)
                 _require(p["id"] != target["id"], "cannot move a packet before itself")
-                payload = {"before": target["id"]}
+                payload = {"action": "before", "before": target["id"]}
+            elif run_next:
+                _require(not p["urgent"], "already urgent. Clear urgent to return to the ordinary queue first")
+                payload = {"action": "run-next"}
             else:
-                payload = {"urgent": urgent}
+                payload = {"action": "urgent" if urgent else "not-urgent"}
             ev = self.store.append("packet_reprioritized", actor=caller.actor, subject=p["id"], payload=payload)
-            rows = ordered_packets(self.store.query, "id, handle, title, urgent, waiting_on, builds_on, execution, state",
-                                   "state = 'approved' AND run_started_at IS NULL")
-            queue = [{k: row[k] for k in ("handle", "title", "urgent", "waiting_on")} for row in rows]
-        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "approved", "seq": ev.seq,
-                "queue": queue}
+            fields = "id, handle, title, urgent, queue_front, waiting_on, route_wait, builds_on, execution, state"
+            rows = ordered_packets(self.store.query, fields, "state = 'approved' AND run_started_at IS NULL")
+            queue = [{k: row[k] for k in ("handle", "title", "urgent", "waiting_on", "route_wait")} for row in rows]
+        result = {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "approved", "seq": ev.seq,
+                  "queue": queue}
+        if upgrade_pending.is_pending(self.instance_dir):
+            result["upgrade_pending"] = True
+        return result
 
     @handle("chief", writes=True)
     def packet_dismiss(self, caller: Caller, id: str, note: str, *, seen_through: int | None = None) -> dict[str, Any]:

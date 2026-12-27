@@ -176,7 +176,7 @@ struct Packet: Codable, Identifiable {
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
     let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
-    let stop_reason, attach_command, restack_note, rebase_stage, route_wait: String?
+    let stop_reason, attach_command, restack_note, rebase_stage, route_wait, dispatch_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
     let landing: Landing?
@@ -286,6 +286,7 @@ struct Packet: Codable, Identifiable {
     }
 
     var dependencyNote: String? {
+        if let dispatch_wait { return dispatch_wait }
         if let route_wait { return route_wait }
         guard let waiting_on else { return nil }
         if parent_state == "shelved" { return "Waiting on shelved parent " + waiting_on }
@@ -320,7 +321,9 @@ struct Packet: Codable, Identifiable {
 
 enum PacketAction: String {
     case land, cancelLanding = "cancel-landing"
-    case go, noGo = "no-go", `defer`, undefer, dismiss, rebase, urgent, notUrgent = "not-urgent"
+    case go, noGo = "no-go", `defer`, undefer, dismiss, rebase
+    // Snapshot v1 and offline decisions use "urgent" for the Run next button.
+    case runNext = "urgent", notUrgent = "not-urgent"
 
     var label: String {
         switch self {
@@ -332,7 +335,7 @@ enum PacketAction: String {
         case .land: return "Land PR"
         case .cancelLanding: return "Cancel landing"
         case .rebase: return "Rebase PR"
-        case .urgent: return "Run next"
+        case .runNext: return "Run next"
         case .notUrgent: return "Clear urgent"
         }
     }
@@ -349,8 +352,10 @@ enum PacketAction: String {
         case .land: return "Squash these PRs in order as soon as GitHub allows. Optional checks can still fail. Verified rebases continue automatically."
         case .cancelLanding: return "Withdraw approval for all remaining PRs below. A merge already submitted to GitHub can still finish."
         case .rebase: return "Request a rebase of the open hand-off PR onto its current target branch."
-        case .urgent: return "Mark this packet urgent. When eligible, it runs ahead of approved packets with normal priority."
-        case .notUrgent: return "Return this packet to normal priority in the dispatch queue."
+        case .runNext:
+            return "Move to the front of the ordinary queue. Hand-offs still wait for a free lane. For a separate lane, ask the Chief to mark the hand-off urgent."
+        case .notUrgent:
+            return "Return to the ordinary queue. Hand-offs wait for a free lane."
         }
     }
 

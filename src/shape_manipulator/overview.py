@@ -7,11 +7,11 @@ from contextlib import closing
 from math import inf
 from typing import Literal
 
-from . import conflicts, replies
+from . import conflicts, replies, upgrade_pending
 from .activity import recent_activity
 from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
 from .core import DECISIONS, LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
-from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks
+from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks, queue_front_field
 from .projector import NEEDS_YOU, OPEN_PACKET
 from .restack import rebase_refusal, stopped_rebase
 from .steering import PACKET_GUIDANCE, RECENT_STEERS
@@ -177,6 +177,7 @@ def _app_actions(packet: dict, *, is_queue_front: bool) -> list[str]:
     if can_prioritize(packet):
         if packet["urgent"]:
             return ["not-urgent"]
+        # Keep the v1 action name for Run next on released Macs (see app_actions).
         return [] if is_queue_front else ["urgent"]
     if state == "deferred":
         return ["undefer"]
@@ -299,14 +300,16 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
         if index_version >= 30:
-            packets = _rows(ordered_packets(db.execute, fields, OPEN_PACKET))
+            packets = _rows(ordered_packets(db.execute, fields + "," + queue_front_field(index_version), OPEN_PACKET))
         else:
             packets = _rows(db.execute(f"SELECT {fields} FROM {source} p WHERE {OPEN_PACKET} ORDER BY urgent DESC, created_seq"))
         # A waiting chain can take the next lane when its parent merges.
         # Keep Run next available on the ready approval behind it.
-        front = next((p for p in packets if can_prioritize(p)), None)
+        front = next((p for p in packets if can_prioritize(p) and not p["urgent"]), None)
         queue_front_id = front["id"] if front and not (front.get("waiting_on") or front.get("route_wait")) else None
-        runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
+        home = cfg.instance_dir or cfg.db_path.parent
+        paused = upgrade_pending.is_pending(home)
+        runs_dir = home / "runs"
         routes = cfg.route_settings
         for packet in packets:
             if index_version >= 7:
@@ -358,6 +361,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                 packet["feedback_stage"] = stage
             elif packet.get("check_fix"):
                 stage = packet["check_fix"].get("stage")
+            if paused and (packet["state"] in ("approved", "queued") or packet.get("reply_queued") or stage == "queued"):
+                packet["dispatch_wait"] = upgrade_pending.PAUSED
             if stage == "agent":
                 packet.update(run_id=job["run_id"], run_started_at=job["started_at"])
             running = packet["state"] == "running" or stage == "agent"

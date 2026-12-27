@@ -32,7 +32,8 @@ LIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "
 COVERAGE_ENDINGS = {"packet_merged", "packet_no_go", "packet_abandoned", "packet_dismissed", "run_failed"}
 QUEUE_KEY = "COALESCE(queue_seq, approved_seq, created_seq)"
 PACKET_ORDER = f"""state = 'approved', state = 'queued' DESC, CASE WHEN state = 'queued' THEN updated_seq END,
-    urgent DESC, CASE WHEN state = 'approved' THEN {QUEUE_KEY} ELSE created_seq END, created_seq"""
+    urgent DESC, CASE WHEN state = 'approved' THEN queue_front END DESC,
+    CASE WHEN state = 'approved' THEN {QUEUE_KEY} ELSE created_seq END, created_seq"""
 
 # Index a packet's own reasons for appearing in Needs you. Dependency reasons use packets_parent.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
@@ -210,6 +211,7 @@ CREATE TABLE IF NOT EXISTS packets (
     revised_seq   INTEGER,               -- most recent revision to the brief
     revision_kept_go INTEGER NOT NULL DEFAULT 0,
     approved_seq  INTEGER,
+    queue_front   INTEGER NOT NULL DEFAULT 0, -- ahead of dependency chains, still needs a lane
     queue_seq     INTEGER,               -- overrides the approval sequence for dispatch order
     updated_seq   INTEGER NOT NULL
 );
@@ -375,7 +377,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 54
+INDEX_VERSION = 55
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -825,7 +827,7 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
             _str(p.get("supersedes")) or None,
             _str(p.get("builds_on")) or None,
             _execution(p.get("execution")),
-            1 if p.get("urgent") is True else 0,
+            1 if p.get("urgent") is True and p.get("go_on_clear") is True else 0,
             1 if p.get("go_on_clear") is True else 0,
             e.seq,
             e.seq,
@@ -1066,7 +1068,7 @@ def _item_subsumed(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_go")
 def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
     _packet_route(conn, e)
-    _set_packet(conn, e, state="approved", approved_seq=e.seq, queue_seq=None,
+    _set_packet(conn, e, state="approved", approved_seq=e.seq, queue_seq=None, queue_front=0,
                 decision_note=_str(e.payload.get("note")) or None)
     if e.payload.get("execution") in EXECUTIONS:
         _set_packet(conn, e, execution=e.payload["execution"], hands_on=0)
@@ -1085,21 +1087,39 @@ def _packet_cleared(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_reprioritized")
 def _packet_reprioritized(conn: sqlite3.Connection, e: Event) -> None:
-    if "before" in e.payload:
-        target = conn.execute(f"SELECT {QUEUE_KEY}, urgent FROM packets WHERE id = ?"
+    action = e.payload.get("action")
+    if action in ("urgent", "not-urgent"):
+        _set_packet(conn, e, urgent=int(action == "urgent"))
+    elif action == "run-next":
+        # Each new front slot precedes even earlier Run next decisions.
+        _set_packet(conn, e, queue_front=1, queue_seq=-e.seq)
+    elif "before" in e.payload:
+        target = conn.execute(f"SELECT {QUEUE_KEY}, queue_front, urgent FROM packets WHERE id = ?"
                               " AND EXISTS (SELECT 1 FROM packets WHERE id = ?)",
                               (_str(e.payload["before"]), e.subject)).fetchone()
         if target is None:
             return
-        position, urgent = target
+        position, front, urgent = target
         # Make an integer slot. A move advances existing keys by at most one,
         # so the next approval event always sorts after the current keys.
         # Include startup claims since a minor revision can return one to approved.
         conn.execute(f"UPDATE packets SET queue_seq = {QUEUE_KEY} + 1"
                      f" WHERE state IN ('approved', 'queued') AND {QUEUE_KEY} >= ?", (position,))
-        _set_packet(conn, e, queue_seq=position, urgent=urgent)
+        if action == "before":
+            _set_packet(conn, e, queue_seq=position, queue_front=front)
+        else:
+            # Old moves copied the target's priority, including an implicit clear.
+            _legacy_priority(conn, e, bool(front or urgent), queue_seq=position)
     elif type(e.payload.get("urgent")) is bool:
-        _set_packet(conn, e, urgent=int(e.payload["urgent"]))
+        _legacy_priority(conn, e, e.payload["urgent"])
+
+
+def _legacy_priority(conn: sqlite3.Connection, e: Event, front: bool, **position: int) -> None:
+    # A bare urgent flag could mean Run next. Keep that group's original
+    # queue keys, but only a fast-lane proposal can already own an extra lane.
+    if not front:
+        position["urgent"] = 0
+    _set_packet(conn, e, queue_front=int(front), **position)
 
 
 @_on("packet_flagged")
@@ -1305,7 +1325,7 @@ def _feedback_requested(conn: sqlite3.Connection, e: Event) -> None:
                      " '$.attention','$.attention_seq','$.limited')"
                      " WHERE id=? AND check_fix IS NOT NULL", (e.subject,))
         _set_packet(conn, e, restack_job=_json({**job, "request_seq": e.seq}),
-                    restack_note="PR feedback · waiting for a lane", restack_attention=0,
+                    restack_note="PR feedback · queued", restack_attention=0,
                     feedback_question=None, feedback_outcome=None, feedback_reply=None)
 
 
