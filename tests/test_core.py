@@ -957,6 +957,8 @@ def test_priority_requires_unclaimed_approval_for_both_packets(core, event):
     with pytest.raises(HandleError, match="requires an approved packet"):
         core.packet_prioritize(CHIEF, "cd", urgent=True)
     with pytest.raises(HandleError, match="requires an approved packet"):
+        core.packet_prioritize(CHIEF, "cd", run_next=True)
+    with pytest.raises(HandleError, match="requires an approved packet"):
         core.packet_prioritize(CHIEF, "ab", before="cd")
     assert store.max_seq() == before
 
@@ -976,6 +978,10 @@ def test_priority_refuses_invalid_or_stale_moves_without_writing(core):
         ("ab", {}, "exactly one"),
         ("ab", {"urgent": False, "before": "cd"}, "exactly one"),
         ("ab", {"urgent": "false"}, "true or false"),
+        ("ab", {"run_next": True}, "already urgent"),
+        ("cd", {"run_next": 1}, "must be true"),
+        ("cd", {"run_next": True, "before": "ab"}, "exactly one"),
+        ("cd", {"run_next": True, "urgent": False}, "exactly one"),
     ]:
         with pytest.raises(HandleError, match=message):
             core.packet_prioritize(CHIEF, ref, **args)

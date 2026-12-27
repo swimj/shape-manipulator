@@ -1252,8 +1252,12 @@ def test_chief_prioritizes_approval_and_reads_back_queue(server, monkeypatch):
     assert [(p["handle"], p["title"]) for p in queue] == [("yg", "Rebuild index"), ("hx", "Fix export")]
     event, = core.store.events(kinds=["packet_reprioritized"])
     assert (event.ledger, event.actor, event.subject, event.payload) == (
-        "decision", "human:chief", "pkt_yg", {"before": "pkt_hx"})
-    assert wakes == [cfg.instance_dir]
+        "decision", "human:chief", "pkt_yg", {"action": "before", "before": "pkt_hx"})
+    queue = payload(call(cfg, "chief", "packet_prioritize", {"id": "hx", "run_next": True}))["queue"]
+    assert [(p["handle"], p["urgent"]) for p in queue] == [("hx", 0), ("yg", 0)]
+    queue = payload(call(cfg, "chief", "packet_prioritize", {"id": "yg", "urgent": True}))["queue"]
+    assert [(p["handle"], p["urgent"]) for p in queue] == [("yg", 1), ("hx", 0)]
+    assert wakes == [cfg.instance_dir] * 3
 
 
 def test_shaper_splits_intake_in_one_pass(server):

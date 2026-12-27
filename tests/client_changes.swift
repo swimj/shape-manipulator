@@ -159,7 +159,7 @@ if first {
     precondition(latest.packets.contains { $0.id == "pkt_open" && $0.state == "deferred" })
     try await decide(.undefer)
     try await decide(.go)
-    try await decide(.urgent)
+    try await decide(.runNext)
     try await decide(.notUrgent)
     try await decide(.noGo, id: "pkt_other", note: "private-words")
     try await decide(.dismiss, id: "pkt_failed", note: "closed deliberately")

@@ -96,12 +96,13 @@ def test_packet_actions_and_lost_reply_over_loopback(mini, tmp_path, monkeypatch
             with ThreadPoolExecutor(2) as pool:
                 responses = list(pool.map(lambda _: client.post(DECIDE, json=payload, headers=auth), range(2)))
             assert responses[0].status_code == 200 and responses[0].content == responses[1].content
-            assert db.events()[-1].payload == {"urgent": urgent}
+            assert db.events()[-1].payload == {"action": "run-next" if urgent else "not-urgent"}
+            assert not db.query_one("SELECT urgent FROM packets WHERE id='pkt_open'")[0]
         assert len(kicks.read_text().splitlines()) == 3
         db.append("run_failed", actor="dispatcher", subject="pkt_open")
         dismissed = decision(db.max_seq(), "dismiss", note="Deliberately closed")
         assert client.post(DECIDE, json=dismissed, headers=auth).json()["state"] == "dismissed"
-        assert [a["action"] for a in unseen_app_actions(db)] == ["go", "urgent", "not-urgent", "dismiss"]
+        assert [a["action"] for a in unseen_app_actions(db)] == ["go", "run-next", "not-urgent", "dismiss"]
         assert db.verify() == []
         high = db.rebuild_index()
         assert high == db.max_seq()
@@ -416,6 +417,31 @@ def test_stale_writes_replay_and_a_failed_receipt_rolls_back_the_action(mini, ap
         assert app.post(DECIDE, json=decision(before + 1, request_id="fresh")).json()["state"] == "approved"
         assert app.post(DECIDE, json=decision(before, request_id=str(before))).json() == {"error": "stale_packet"}
         assert db.verify() == []
+
+
+def test_offline_mac_run_next_reorders_without_an_extra_lane(mini, app):
+    from shape_manipulator.dispatch import next_packet
+
+    cfg, _ = mini
+    app.headers["X-Sm-History"] = "1"
+    with closing(Store(cfg.db_path)) as db:
+        db.append("packet_proposed", actor="shaper", subject="running")
+        db.append("run_started", actor="dispatcher", subject="running")
+        db.append("packet_proposed", actor="shaper", subject="first")
+        for pid in ("first", "pkt_open"):
+            db.append("packet_go", actor="chief", subject=pid)
+        snap = app.get("projects/alpha/snapshot").json()
+        saved = decision(snap["through_seq"], "urgent", device_id=app.device, history_id=snap["history_id"],
+                         mini_id=app.get("projects").json()["mini_id"], deliver_by=int(time.time() * 1000) + 300_000)
+        db.rebuild_index()
+        response = app.post(DECIDE, json=saved)
+        assert response.status_code == 200
+        assert response.json() == app.post(DECIDE, json=saved).json()
+        assert next_packet(db) is None
+        db.append("run_blocked", actor="dispatcher", subject="running")
+        packet = next_packet(db)
+        assert packet["id"] == "pkt_open" and not packet["urgent"]
+        assert len(db.events(kinds=["packet_reprioritized"])) == 1 and db.verify() == []
 
 
 def test_mac_delivery_bound_to_device_deadline_and_history(mini, app):

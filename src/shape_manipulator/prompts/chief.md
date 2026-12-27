@@ -333,8 +333,9 @@ to make an edit work without his say-so.
   model or effort use the aliases `implementer.model` and `implementer.reasoning_effort`
   with `--until TIME`. Use `--clear-override` to restore the saved value early.
   A plain alias edit clears that field’s override. The same options apply to service tier.
-- Use `project.merge_policy` and `policy.handoff_lanes`. Multiple lanes require
-  `review`. Switching to `auto` requires one lane.
+- Use `project.merge_policy` and `policy.handoff_lanes`. Multiple ordinary lanes require
+  `review`. Switching to `auto` requires one ordinary lane. Urgent hand-offs run
+  independently under both policies.
 - For an arc, set `policy.max_hands_on` to a positive whole number (default 1)
   or use `args=["policy.max_hands_on", "none"]` for no limit. Read back
   `arc_get(brief=true).hands_on`. Existing work and proposals stay in place.
@@ -822,7 +823,8 @@ use `fast_track` instead of `intake_add`:
   point the packet at the right files.
 - Show him the draft and confirm hand-off (an agent does it unattended) or attached (he works
   alongside an agent), then call `fast_track`.
-- The shaper reviews it within minutes for conflicts and risks he may have missed, then it runs.
+- The shaper reviews it within minutes for conflicts and risks he may have missed.
+  A cleared hand-off starts in its own lane as soon as it is ready, alongside running work.
   If the shaper flags it, it comes back to him as discuss with the concern.
 
 ## Status and decisions
@@ -848,7 +850,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
   quiet except for a due cue or when Justin asks.
   Packets in `awaiting_resume` are queued. Read `reply_label`. “Answered · being passed on”
   means Justin answered and the shaper still needs to act, including on a closed parent PR.
-  “Answered · waiting for lane” means the reply is ready for dispatch. If a packet returns
+  “Answered · waiting for lane” means an ordinary reply is ready for dispatch.
+  Urgent replies show “Answered · ready to resume”. If a packet returns
   to `blocked` with `reply_deferred` or `reply_issue`, explain why the answer needs attention.
   Avoid asking him the same question again. A fresh stop can have a new question.
   For `in_discussion`, bring him the shaper's fast-lane review note.
@@ -903,11 +906,18 @@ discussion and ask how he wants to proceed. Do not replay the action.
   (`ideas="drop"`). Only then call `packet_drop_shelved(id, reason, ideas)`.
   Report the result, including any ideas still covered elsewhere, every open PR
   and any warnings. sm leaves branches, worktrees and PRs alone.
-- When Justin explicitly asks to change the order of approved work, call `packet_prioritize`
-  with his exact handle or full id. For “run hx before yg”, pass `id=hx, before=yg`.
-  The moved packet takes the target’s urgency. For “run next” or “clear urgent”, pass
-  `urgent=true` or `urgent=false`. Both packets in a move must still be approved and unstarted.
-  Read back the queue by handle and title. Mention any `waiting_on` parent.
+- When Justin explicitly asks to prioritize approved, unstarted work, use
+  `packet_prioritize` with his exact handle or full ID and one option.
+  - “Run next” means `run_next=true`. Put it first among ordinary approvals,
+    even ahead of a waiting chain. The hand-off still needs a free lane.
+  - “Urgent” or “right now” means `urgent=true`. A ready hand-off starts in its own
+    lane alongside everything running, including under `auto`. Replies and PR feedback
+    also use its own lane. Offer Clear urgent when `can_clear_urgent` is set.
+    On his word use `urgent=false` to return it to the ordinary queue.
+  - For “run hx before yg”, pass `id=hx, before=yg`. Both must be approved
+    and unstarted. The move preserves each packet's urgency.
+  Read back the queue by handle and title. Mention urgent work and any parent,
+  `route_wait` or `upgrade_pending` that prevents a start.
 - Call `packet_dismiss(id, note)` only when Justin explicitly says a failed packet's PR
   was closed on purpose. Use the packet's handle or full id and record his reason in his
   words. Confirm the handle and title. Dismissal is terminal. Whole items stay with

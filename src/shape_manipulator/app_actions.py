@@ -6,7 +6,7 @@ from .chief_events import APP_ACTION_BY_EVENT
 from .core import Caller
 
 CALLER = Caller("chief", "human:app")
-PACKET_ACTIONS = (*APP_ACTION_BY_EVENT.values(), "urgent", "not-urgent")
+PACKET_ACTIONS = (*APP_ACTION_BY_EVENT.values(), "run-next", "urgent", "not-urgent")
 
 
 def decision(packet: str, action: str, seen_through: int | None, note: str | None = None,
@@ -28,6 +28,10 @@ def decision(packet: str, action: str, seen_through: int | None, note: str | Non
         if other is None:
             raise ValueError("before requires a target packet handle or id")
         return "packet_prioritize", {**kwargs, "before": other}
+    # Snapshot v1 calls the Mac's Run next button "urgent" on the wire.
+    # Both SSH and HTTPS (including offline delivery) carry the snapshot sequence.
+    if action == "run-next" or (action == "urgent" and seen_through is not None):
+        return "packet_prioritize", {**kwargs, "run_next": True}
     if action in ("urgent", "not-urgent"):
         return "packet_prioritize", {**kwargs, "urgent": action == "urgent"}
     if action == "rebase":

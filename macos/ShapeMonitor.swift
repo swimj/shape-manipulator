@@ -1588,8 +1588,9 @@ private struct PacketTitle: View {
                     .accessibilityLabel("Size \(size)")
             }
             Markdown.inline(packet.title)
-            if packet.state == "approved", packet.urgent == 1 {
+            if packet.urgent == 1 {
                 Text("Urgent").font(.caption).foregroundStyle(.secondary).fixedSize()
+                    .help("Urgent hand-offs start in their own lane as soon as they are ready.")
             }
             if packet.state == "proposed", packet.revised_seq != nil {
                 Text("Revised").font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -1738,6 +1739,9 @@ private struct PacketDetail: View {
             if let parent = packet.parentLabel(in: snapshot) {
                 Text(verbatim: "Builds on " + parent)
             }
+            if let reason = packet.dispatch_wait {
+                Text(verbatim: reason).foregroundStyle(.orange)
+            }
             if let reason = packet.route_wait {
                 Text(verbatim: reason).foregroundStyle(.orange)
             }
@@ -1858,6 +1862,7 @@ private struct PacketDetail: View {
                     HStack(spacing: 8) {
                         ForEach(packet.actions, id: \.self) { action in
                             Button(action.label) { confirm(packet, action) }
+                                .help(action.confirmation(for: packet))
                         }
                     }
                 }

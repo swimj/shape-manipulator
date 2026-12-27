@@ -1,7 +1,7 @@
 """The dispatcher: approved packet -> implementer -> pull request(s).
 
-Blocked hand-offs free the lane. Queued replies claim the next free lane before
-fresh hand-offs, including urgent ones. The implementer gets a self-contained brief.
+Urgent hand-offs run independently. Ordinary hand-offs free their lane when blocked.
+Their queued replies get the next free lane before new work.
 The codeline's own guidance covers project context and governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
 other harnesses make their own, found by comparing `git worktree list`), and finds
@@ -35,7 +35,7 @@ from . import agents, config, conflicts, implementer, launchd, project_context, 
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import Config
-from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
+from .core import HOLDS_HANDOFF_LANE, NEEDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets
 from .ids import new_id
 from .steering import STEERS_WITH_ACTOR, Kickoff, Steering
@@ -175,7 +175,7 @@ def dispatch_waiting(store: Store, *, lane_freed: bool, parent: str | None = Non
     if lane_freed and (pending_reply(store, lanes=lanes) or _pending_feedback(store, (), _free_lanes(store, lanes))):
         return True
     return store.query_one(
-        f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {READY} AND (execution='attached' OR ?)"
+        f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {READY} AND (NOT ({NEEDS_HANDOFF_LANE}) OR ?)"
         " AND ((? AND execution='handoff') OR builds_on=?) LIMIT 1",
         (_started_handoffs(store) < lanes, lane_freed, parent)
     ) is not None
@@ -187,18 +187,18 @@ def nudge_if_waiting(store: Store, instance_dir: Path) -> None:
         launchd.kick_dispatcher(instance_dir)
 
 
-def next_packet(store: Store, active: Collection[str] = (), *, attached_only: bool = False,
+def next_packet(store: Store, active: Collection[str] = (), *, independent_only: bool = False,
                 lanes: int = 1, skipped: Collection[str] = ()) -> dict[str, Any] | None:
-    queue = ordered_packets(store.query, "p.*", "state IN ('approved', 'queued')")
+    queue = ordered_packets(store.query, f"p.*, ({NEEDS_HANDOFF_LANE}) AS needs_lane", "state IN ('approved', 'queued')")
     ready = [p for p in queue if p["waiting_on"] is None and p["id"] not in skipped]
     # Running turns and active startups already have workers. Recover the other
     # eligible queued claims within the current limit, even after a limit reduction.
     starting = {p["id"] for p in ready
-                if p["state"] == "queued" and p["execution"] == "handoff" and p["id"] in active}
+                if p["state"] == "queued" and p["needs_lane"] and p["id"] in active}
     available = lanes - _started_handoffs(store) - len(starting)
     for packet in ready:
-        if packet["execution"] == "handoff":
-            if attached_only or available <= 0 or packet["id"] in starting:
+        if packet["needs_lane"]:
+            if independent_only or available <= 0 or packet["id"] in starting:
                 continue
             # Keep a revised approval's place while its stale startup unwinds.
             available -= 1
@@ -207,14 +207,16 @@ def next_packet(store: Store, active: Collection[str] = (), *, attached_only: bo
     return None
 
 
-def pending_reply(store: Store, attempted: Collection[int] = (), *, lanes: int = 1) -> dict[str, Any] | None:
-    return _row(store.query_one(
-        "SELECT a.* FROM packet_amendments a JOIN packets p ON p.id = a.packet_id AND p.blocked_seq = a.blocked_seq"
-        " WHERE a.seq NOT IN (SELECT value FROM json_each(?))"
-        " AND ((p.state = 'blocked' AND ?) OR (p.state = 'running' AND p.run_id = a.run_id))"
-        " ORDER BY a.seq LIMIT 1",
-        (json.dumps(list(attempted)), _free_lanes(store, lanes) > 0)
-    ))
+def pending_reply(store: Store, attempted: Collection[int] = (), *, lanes: int = 1,
+                  ordinary_only: bool = False) -> dict[str, Any] | None:
+    return _row(store.query_one(f"""
+        SELECT a.* FROM packet_amendments a JOIN packets p ON p.id = a.packet_id AND p.blocked_seq = a.blocked_seq
+        WHERE a.seq NOT IN (SELECT value FROM json_each(?))
+          AND (? OR ({NEEDS_HANDOFF_LANE}))
+          AND ((p.state = 'blocked' AND (? OR NOT ({NEEDS_HANDOFF_LANE})))
+               OR (p.state = 'running' AND p.run_id = a.run_id))
+        ORDER BY a.seq LIMIT 1
+    """, (json.dumps(list(attempted)), not ordinary_only, _free_lanes(store, lanes) > 0)))
 
 
 def _pending_conflict(store: Store, active: Collection[str]) -> dict[str, Any] | None:
@@ -224,15 +226,20 @@ def _pending_conflict(store: Store, active: Collection[str]) -> dict[str, Any] |
     return None
 
 
-def _pending_feedback(store: Store, active: Collection[str], free: int) -> dict[str, Any] | None:
+def _pending_feedback(store: Store, active: Collection[str], free: int, *,
+                      ordinary_only: bool = False) -> dict[str, Any] | None:
     # An auto PR can reuse its own lane. A claimed turn can reconnect after a limit reduction.
-    return _row(store.query_one(
-        "SELECT * FROM packets WHERE state IN ('pr_open','merge_blocked') AND joined=0"
-        " AND json_extract(restack_job,'$.kind')='feedback'"
-        " AND id NOT IN (SELECT value FROM json_each(?)) AND (json_extract(restack_job,'$.stage')='agent' OR"
-        f" (json_extract(restack_job,'$.stage')='queued' AND (? OR (? AND ({STARTED_HANDOFF_LANE})))))"
-        " ORDER BY updated_seq LIMIT 1",
-        (json.dumps(list(active)), free > 0, free == 0)))
+    return _row(store.query_one(f"""
+        SELECT * FROM packets WHERE state IN ('pr_open','merge_blocked') AND joined=0
+          AND json_extract(restack_job,'$.kind')='feedback'
+          AND id NOT IN (SELECT value FROM json_each(?))
+          AND (? OR ({NEEDS_HANDOFF_LANE}))
+          AND (json_extract(restack_job,'$.stage')='agent' OR (
+              json_extract(restack_job,'$.stage')='queued'
+              AND (NOT ({NEEDS_HANDOFF_LANE}) OR ? OR (? AND ({STARTED_HANDOFF_LANE})))
+          ))
+        ORDER BY updated_seq LIMIT 1
+    """, (json.dumps(list(active)), not ordinary_only, free > 0, free == 0)))
 
 
 def worktrees(repo: Path, cmd: Cmd) -> set[str]:
@@ -529,7 +536,10 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
             try:
                 locks.enter_context(agents.locked(instance_dir, "harvester"))
             except agents.LockBusy:
-                pass
+                # Reserve ordinary capacity only for work that competes for it.
+                # An urgent reply waiting for harvest mustn't hold up an approval.
+                amendment = pending_reply(store, attempted, lanes=lanes, ordinary_only=True)
+                feedback = _pending_feedback(store, active, _free_lanes(store, lanes), ordinary_only=True)
             else:
                 proj = Project.from_config(cfg, instance_dir)
                 if amendment and not conflict:
@@ -565,7 +575,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                     note = f"Agent is resolving the rebase onto {job['base_branch']}"
                 pending(store, pr_turn, actor, job, note)
                 return DispatchClaim(pr_turn, proj, pr_turn=True)
-        packet = next_packet(store, active, lanes=lanes, attached_only=bool(amendment or feedback), skipped=skipped)
+        packet = next_packet(store, active, lanes=lanes, independent_only=bool(amendment or feedback), skipped=skipped)
         if packet is None:
             return None
         proj = Project.from_config(cfg, instance_dir)
@@ -717,6 +727,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
         return result
     before = None  # only harnesses that make their own worktree need a before/after comparison
+    exclusive = False
     queued_seq = None if amendment else packet["updated_seq"]
 
     def check_queue_claim() -> None:
@@ -728,7 +739,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             f" AND updated_seq=? AND {READY}", (packet["id"], queued_seq)
         )
         if (fresh is None or fresh["parent_pr_branch"] != packet["parent_pr_branch"]
-                or (packet["execution"] == "handoff" and _started_handoffs(store) >= cfg.handoff_lanes)):
+                or (packet["needs_lane"] and _started_handoffs(store) >= cfg.handoff_lanes)):
             raise _QueueClaimLost
 
     if amendment:
@@ -748,6 +759,11 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                     revision = cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd).strip()
                 if not app_server:
                     # A harness making its own worktree inherits the launch checkout's base.
+                    # Even at one lane, an earlier worker may still be creating
+                    # its checkout when an urgent or ordinary hand-off starts.
+                    exclusive = cfg.handoff_lanes == 1 and not store.query_one(
+                        "SELECT 1 FROM packets WHERE id!=? AND state IN ('queued','running')"
+                        " AND execution='handoff' AND worktree IS NULL LIMIT 1", (packet["id"],))
                     before = worktrees(proj.repo, cmd)
         except CommandError as exc:
             if packet["parent_pr_branch"] and _parent_pr_finished(store, claim, actor, cmd):
@@ -868,8 +884,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             # this run, including a lane increase while the harness was working.
             overlap = store.query_one("SELECT 1 FROM events WHERE seq>? AND kind IN ('packet_queued','run_started')"
                                       " AND subject!=? LIMIT 1", (packet["updated_seq"], packet["id"]))
-            worktree = find_run_worktree(proj, trace, packet["id"], cmd,
-                                         exclusive=cfg.handoff_lanes == 1 and not overlap)
+            worktree = find_run_worktree(proj, trace, packet["id"], cmd, exclusive=exclusive and not overlap)
     except (CommandError, ValueError, OSError):
         pass
     lookup_error = None

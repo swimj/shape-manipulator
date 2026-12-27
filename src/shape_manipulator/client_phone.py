@@ -17,8 +17,8 @@ from starlette.responses import Response
 
 from . import chief_events, config, handins, inspection, replies
 from .client_store import phone_hash
-from .core import DECISIONS
-from .dependencies import PACKETS_WITH_PARENT, ordered_packets
+from .core import DECISIONS, _rows
+from .dependencies import PACKETS_WITH_PARENT, ordered_packets, queue_front_field
 from .projector import OPEN_PACKET
 from .store import open_reader
 
@@ -149,9 +149,10 @@ def read(cfg: config.Config, view: str) -> dict | None:
             db.execute("BEGIN")
             through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
             if view == "work":
-                packets = ordered_packets(db.execute, "id,handle,title,state,size,execution,urgent,builds_on,waiting_on",
-                                          OPEN_PACKET)
-                data = {**chief_events.current_inbox(db, cfg.name, through), "packets": [dict(p) for p in packets]}
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                fields = "id,handle,title,state,size,execution,urgent,builds_on,waiting_on," + queue_front_field(version)
+                packets = ordered_packets(db.execute, fields, OPEN_PACKET)
+                data = {**chief_events.current_inbox(db, cfg.name, through), "packets": _rows(packets)}
             elif match := re.fullmatch(r"packets/(pkt_[A-Za-z0-9_-]{1,128})", view):
                 data = _packet(db, match[1])
                 if not data:

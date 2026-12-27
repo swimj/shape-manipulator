@@ -63,6 +63,11 @@ def _handoff_order(query, handoffs: dict[str, sqlite3.Row]) -> list[str]:
     return order
 
 
+def queue_front_field(index_version: int) -> str:
+    """Read-only clients can arrive before the first writer replays the index."""
+    return "queue_front" if index_version >= 55 else "0 AS queue_front"
+
+
 def ordered_packets(query, fields: str, where: str, params: tuple = ()) -> list[sqlite3.Row]:
     """Order approvals before filtering out waiting packets, so reads and claims agree."""
     rows = list(query(f"SELECT {fields} FROM {PACKETS_WITH_PARENT} p WHERE {where}"
@@ -71,8 +76,9 @@ def ordered_packets(query, fields: str, where: str, params: tuple = ()) -> list[
     if not any(p["builds_on"] for p in approvals.values()):
         return rows
 
-    # Leave claimed startups, urgent approvals and attached turns in their slots.
-    handoffs = {pid: p for pid, p in approvals.items() if p["execution"] == "handoff" and not p["urgent"]}
+    # Run next precedes even a promoted child. Keep attached and urgent slots too.
+    handoffs = {pid: p for pid, p in approvals.items()
+                if p["execution"] == "handoff" and not p["urgent"] and not p["queue_front"]}
     ranked = iter(_handoff_order(query, handoffs))
     order = [next(ranked) if pid in handoffs else pid for pid in approvals]
 

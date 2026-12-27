@@ -1,4 +1,4 @@
-"""Review lanes share a dispatcher. Each worker owns its checkout, turn and outcome."""
+"""Ordinary and urgent hand-offs share a dispatcher. Each owns its checkout, turn and outcome."""
 
 import os
 import subprocess
@@ -12,10 +12,11 @@ import pytest
 
 from shape_manipulator import agents, cli, codex_app, config, dispatch, restack, upgrade, upgrade_pending
 from shape_manipulator.core import holds_handoff_lane
+from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import snapshot
 
 from test_dispatch_harvest import (
-    CHIEF, SHAPER, FakeGh, app_world, approve, ask_format, git, propose, queue_answer, work_on, world,
+    CHIEF, SHAPER, FakeGh, Writer, app_world, approve, ask_format, git, propose, queue_answer, work_on, world,
 )
 from test_restack import StackGitHub, commit_file, open_handoff
 
@@ -80,6 +81,129 @@ def lanes(world):
     cfg.implementer = {"model": "test", "reasoning_effort": "low", "service_tier": "default"}
     (home / "config.toml").write_text(config.render(cfg))
     return cfg, core, home, repo
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_fast_lane_and_explicit_urgency_run_beside_full_ordinary_lanes(lanes, count):
+    cfg, core, home, _ = lanes
+    cfg.policy["handoff_lanes"] = count
+    (home / "config.toml").write_text(config.render(cfg))
+    store = core.store
+    ordinary = [approve(core) for _ in range(count)]
+    waiting, next_up = approve(core), approve(core)
+    fast = core.fast_track(CHIEF, "now", "Fast", "S", "## Goal\nx")["packet_id"]
+    explicit = approve(core)
+    started = {pid: Event() for pid in [*ordinary, waiting, next_up, fast, explicit]}
+    finish = {pid: Event() for pid in started}
+
+    def run(_, plan):
+        pid = plan.subject
+        assert plan.cwd.parent.name == pid
+        assert not started[pid].is_set()
+        started[pid].set()
+        assert finish[pid].wait(20)
+        return agents.RunResult(plan.run_id, 0, "Which format?", 1)
+
+    with ThreadPoolExecutor(1) as pool:
+        worker = pool.submit(dispatch.dispatch_once, cfg, store, home, cmd=FakeGh(), run_agent=run, drain=True)
+        try:
+            assert all(started[pid].wait(10) for pid in ordinary)
+            original = [core._packet(pid)["run_id"] for pid in ordinary]
+            core.packet_prioritize(CHIEF, next_up, run_next=True)
+            core.packet_review(SHAPER, fast, "clear", "Ready")
+            core.packet_prioritize(CHIEF, explicit, urgent=True)
+            assert started[fast].wait(10) and started[explicit].wait(10)
+            assert [core._packet(pid)["run_id"] for pid in ordinary] == original
+            assert all(holds_handoff_lane(store, pid) for pid in ordinary)
+            assert not any(holds_handoff_lane(store, pid) for pid in (fast, explicit))
+            assert dispatch._free_lanes(store, count) == 0
+            assert all(core._packet(pid)["state"] == "approved" for pid in (waiting, next_up))
+            finish[ordinary[0]].set()
+            assert started[next_up].wait(10) and not started[waiting].is_set()
+            assert holds_handoff_lane(store, next_up) and not core._packet(next_up)["urgent"]
+            assert all(core._packet(pid)["state"] == "running" for pid in (fast, explicit))
+        finally:
+            for release in finish.values():
+                release.set()
+        worker.result(timeout=15)
+    assert sorted(e.subject for e in store.events(kinds=["run_started"])) == sorted(started)
+    assert store.verify() == []
+
+
+def test_urgent_reply_wakes_and_resumes_while_ordinary_lane_is_busy(world, monkeypatch):
+    cfg, core, home, _ = app_world(world)
+    store, gh = core.store, FakeGh()
+    urgent = approve(core, urgent=True)
+    dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=ask_format)
+    busy = approve(core)
+    store.append("run_started", actor="dispatcher", subject=busy)
+    wakes = []
+    monkeypatch.setattr(dispatch.launchd, "kick_dispatcher", wakes.append)
+    queue_answer(core, urgent)
+    assert wakes == [home]
+    label = "Answered · ready to resume"
+    assert core.status(CHIEF)["awaiting_resume"][0]["reply_label"] == label
+    assert label in cli.board(cfg, store, home)
+    store.rebuild_index()
+
+    def resume(_, plan):
+        assert plan.reply.thread_id == urgent and plan.task == "CSV"
+        assert not holds_handoff_lane(store, urgent) and holds_handoff_lane(store, busy)
+        return agents.RunResult(plan.run_id, 0, "Which delimiter?", 1, thread_id=urgent)
+
+    dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=resume)
+    assert [e.subject for e in store.events(kinds=["run_resumed"])] == [urgent]
+    assert store.verify() == []
+
+
+@pytest.mark.parametrize("urgent_job", [True, False])
+@pytest.mark.parametrize("kind", ["reply", "feedback"])
+def test_busy_harvest_only_reserves_a_lane_for_an_ordinary_job(world, kind, urgent_job):
+    cfg, core, home, _ = app_world(world)
+    store = core.store
+    pid = approve(core, urgent=urgent_job)
+    if kind == "reply":
+        dispatch.dispatch_once(cfg, store, home, cmd=FakeGh(), run_agent=ask_format)
+        queue_answer(core, pid)
+    else:
+        store.append("pr_opened", actor="dispatcher", subject=pid, payload={"branch": "topic"})
+        store.append("pr_feedback_requested", actor="human:chief", subject=pid,
+                     payload={"job": {"stage": "queued", "kind": "feedback"}})
+    ordinary, fast = approve(core), approve(core, urgent=True)
+    with agents.locked(home, "harvester"):
+        claim = dispatch._claim_next(cfg, store, home, "dispatcher", set(), ())
+        assert claim.packet["id"] == fast and dispatch._free_lanes(store, 1) == 1
+        claim = dispatch._claim_next(cfg, store, home, "dispatcher", {fast}, ())
+        if urgent_job:
+            assert claim.packet["id"] == ordinary
+        else:
+            assert claim is None
+    job = dispatch._claim_next(cfg, store, home, "dispatcher", {ordinary, fast}, ())
+    assert job.packet["id"] == pid and holds_handoff_lane(store, pid) != urgent_job
+    assert dispatch._free_lanes(store, 1) == 0
+
+
+@pytest.mark.parametrize("urgent_first", [True, False])
+def test_auto_independent_start_and_two_squash_merges(world, urgent_first):
+    cfg, core, home, repo = app_world(world)
+    cfg.project["merge_policy"] = "auto"
+    store, gh = core.store, StackGitHub(repo)
+    env = (cfg, core, home, gh)
+    first = open_handoff(env, "first", urgent=urgent_first)
+    assert core._packet(first)["state"] == "merge_blocked"
+    second = open_handoff(env, "second", urgent=not urgent_first)
+    assert core._packet(second)["state"] == "merge_blocked"
+    assert core._packet(first)["worktree"] != core._packet(second)["worktree"]
+    assert cfg.handoff_lanes == 1 and dispatch._free_lanes(store, 1) == 0
+    waiting = approve(core)
+    assert dispatch.next_packet(store) is None
+    for pr in reversed(gh.prs):
+        gh.squash(pr)
+    writer = Writer()
+    harvest_once(cfg, store, home, cmd=gh, write_completion=writer)
+    assert writer.calls == [(first, [gh.prs[0]["url"]]), (second, [gh.prs[1]["url"]])]
+    assert all(core._packet(pid)["state"] == "merged" for pid in (first, second))
+    assert dispatch.next_packet(store)["id"] == waiting and store.verify() == []
 
 
 def test_dispatch_fills_review_lanes_and_steers_each_turn(lanes, monkeypatch):
@@ -170,9 +294,9 @@ def test_conflict_claim_is_independent_of_reply_feedback_and_approval_order(lane
     store.append("pr_opened", actor="dispatcher", subject=feedback, payload={"branch": "feedback"})
     store.append("pr_feedback_requested", actor="human:chief", subject=feedback,
                  payload={"job": {"stage": "queued", "kind": "feedback"}})
-    urgent = approve(core, urgent=True)
+    urgent, ordinary = approve(core, urgent=True), approve(core)
     active, attempted = set(), set()
-    for pid in (conflict, b, a, feedback):
+    for pid in (conflict, b, a, feedback, urgent):
         claim = dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted)
         assert claim.packet["id"] == pid
         active.add(pid)
@@ -180,7 +304,7 @@ def test_conflict_claim_is_independent_of_reply_feedback_and_approval_order(lane
             attempted.add(claim.amendment["seq"])
     assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted) is None
     store.append("run_blocked", actor="dispatcher", subject=a)
-    assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted).packet["id"] == urgent
+    assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted).packet["id"] == ordinary
 
 
 @pytest.mark.parametrize("count", [1, 3])
@@ -248,10 +372,14 @@ def test_three_conflicts_run_beside_full_lanes_and_refill_independently(lanes, c
     assert store.verify() == []
 
 
-def test_restart_reconciles_all_interrupted_kickoffs(lanes, monkeypatch):
+@pytest.mark.parametrize("urgent", [False, True])
+def test_restart_reconciles_all_interrupted_kickoffs(lanes, monkeypatch, urgent):
     cfg, core, home, _ = lanes
+    if urgent:
+        cfg.policy["handoff_lanes"] = 1
+        (home / "config.toml").write_text(config.render(cfg))
     gh, store = FakeGh(), core.store
-    first, second, live = [approve(core) for _ in range(3)]
+    first, second, live = approve(core, urgent=urgent), approve(core, urgent=urgent), approve(core)
     barrier = Barrier(3)
 
     def crash(argv, *, cwd, on_thread_started, **kwargs):
@@ -273,7 +401,11 @@ def test_restart_reconciles_all_interrupted_kickoffs(lanes, monkeypatch):
     monkeypatch.setattr(dispatch, "AppServer", lambda *args, **kw: server)
     # A surviving worker keeps its original lane. Recovery must settle its
     # peers and dispatch fresh work before that worker releases its lock.
-    fresh = approve(core)
+    fresh = approve(core, urgent=urgent)
+    if urgent:
+        # Recover an interrupted urgent startup beside a surviving ordinary turn.
+        store.append("packet_queued", actor="dispatcher:stopped", subject=fresh)
+        store.rebuild_index()
     new_turn = Event()
     def run(_, plan):
         assert plan.subject == fresh and core._packet(live)["state"] == "running"
@@ -288,7 +420,9 @@ def test_restart_reconciles_all_interrupted_kickoffs(lanes, monkeypatch):
     assert core._packet(live)["branch"] == f"feature/{live}"
     assert core._packet(second)["question"] == "Which default?"
     server.request.assert_called_once_with("thread/read", {"threadId": second, "includeTurns": True})
-    assert len(store.events(kinds=["run_started"])) == 4 and store.verify() == []
+    for kind in ("packet_queued", "run_started"):
+        assert sorted(e.subject for e in store.events(kinds=[kind])) == sorted([first, second, live, fresh])
+    assert store.verify() == []
 
 
 def test_upgrade_drains_every_active_lane(lanes):
@@ -330,6 +464,28 @@ def test_parallel_external_harnesses_find_their_own_anonymous_worktrees(world, t
         p = core._packet(pid)
         assert (p["state"], p["worktree"], p["branch"]) == ("pr_open", str(wt), wt.name)
     assert not list((home / "runs").glob("*.worktrees"))
+
+
+def test_urgent_external_harness_cannot_claim_a_slower_workers_checkout(world, tmp_path):
+    cfg, core, home, repo = world
+    store, gh = core.store, FakeGh()
+    slow = approve(core)
+    store.append("run_started", actor="dispatcher", subject=slow)
+    urgent = approve(core, urgent=True)
+
+    def fail_before_checkout(_, plan):
+        assert plan.subject == urgent
+        # The earlier harness creates its anonymous checkout after this
+        # worker's initial worktree list. Only that harness has its Git trace.
+        wt = tmp_path / "other"
+        git("worktree", "add", "--detach", str(wt), cwd=repo)
+        work_on(wt, "feature/slow")
+        gh.open("feature/slow")
+        return agents.RunResult(plan.run_id, 1, "No checkout", 1)
+
+    dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=fail_before_checkout)
+    p = core._packet(urgent)
+    assert p["state"] == "failed" and not p["worktree"] and not p["pr_url"]
 
 
 def test_restart_recovers_only_as_many_queued_startups_as_fit(lanes):

@@ -297,10 +297,18 @@ def test_app_priority_actions_and_status_follow_dispatch_order(sm_home, capsys, 
         ("yg", []), ("42", ["urgent"]), ("hx", ["urgent"])]
     assert run(capsys, "decide", "hx", "urgent", "--seen-through", str(snap["through_seq"]))[0] == 0
     event, = store.events(after=snap["through_seq"])
-    assert (event.actor, event.kind, event.payload) == ("human:app", "packet_reprioritized", {"urgent": True})
+    assert (event.actor, event.kind, event.payload) == ("human:app", "packet_reprioritized", {"action": "run-next"})
     packets = json.loads(run(capsys, "snapshot")[1])["packets"]
     assert [(p["handle"], p["urgent"], p["app_actions"]) for p in packets] == [
-        ("hx", 1, ["not-urgent"]), ("yg", 0, ["urgent"]), ("42", 0, ["urgent"])]
+        ("hx", 0, []), ("yg", 0, ["urgent"]), ("42", 0, ["urgent"])]
+    assert run(capsys, "decide", "yg", "run-next")[0] == 0
+    assert run(capsys, "decide", "hx", "urgent")[0] == 0
+    packets = json.loads(run(capsys, "snapshot")[1])["packets"]
+    assert [(p["handle"], p["urgent"], p["app_actions"]) for p in packets] == [
+        ("hx", 1, ["not-urgent"]), ("yg", 0, []), ("42", 0, ["urgent"])]
+    board = run(capsys, "status")[1]
+    assert "Build hx (urgent)" in board and "decide hx not-urgent" in board
+    assert json.loads(run(capsys, "status", "--json")[1])["in_flight"][0]["can_clear_urgent"]
     assert "changed" in run(capsys, "decide", "hx", "not-urgent", "--seen-through", str(snap["through_seq"]))[2]
     assert run(capsys, "decide", "hx", "not-urgent")[0] == 0
     assert run(capsys, "decide", "hx", "before", "42")[0] == 0
@@ -308,8 +316,9 @@ def test_app_priority_actions_and_status_follow_dispatch_order(sm_home, capsys, 
     assert board.index("Build yg") < board.index("Build hx") < board.index("Build 42")
     digest = json.loads(run(capsys, "status", "--json")[1])
     assert [p["handle"] for p in digest["in_flight"]] == ["yg", "hx", "42"]
-    assert [a["action"] for a in digest["app_actions_since_last_look"]] == ["urgent", "not-urgent", "before 42"]
-    assert wakes == [sm_home] * 3
+    assert [a["action"] for a in digest["app_actions_since_last_look"]] == [
+        "run-next", "run-next", "urgent", "not-urgent", "before 42"]
+    assert wakes == [sm_home] * 5
     seq = store.max_seq()
     for invalid in (("before",), ("urgent", "42"), ("before", "42", "--note", "move")):
         assert run(capsys, "decide", "hx", *invalid)[0] != 0
