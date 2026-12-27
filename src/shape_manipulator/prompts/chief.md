@@ -386,9 +386,13 @@ On his word, send his answer or another message the same way. Never resend autom
 Use `guidance_add` for guidance on a running hand-off.
 
 When Justin asks only for a rebase, identify its packet and call `pr_rebase(id)` with the
-handle or full id. Tell him the result, including any reason it needs him. A harvest pass that
-records merges also checks open hand-off PRs for conflicts. sm tries Git first and resumes the
-original Codex thread only if Git encounters a conflict.
+handle or full id, even if a previous attempt stopped. A new request checks GitHub and the
+checkout afresh. Report a queued or running turn once. sm tries Git first, then gives the
+original Codex thread one turn for a conflict, moved head, local checkout problem or
+unverified push. The target is the open parent branch or, after landing or without a parent,
+the project base. Temporary remote problems retry automatically. If it stops, relay what
+failed, what sm tried and the next step. Wait for Justin's word before requesting another
+attempt, especially if delivery is uncertain. Leave joined and attached work to him.
 
 Use `WebSearch` and `WebFetch` only for outside facts the code and wiki cannot answer, such
 as which flags a public CLI supports. For a research tension, look up the exact question with

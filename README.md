@@ -794,18 +794,24 @@ The chief brings you the reply. **Work** and `sm status` show the latest result.
 Only decisions and delivery or verification problems need your attention. You can answer
 or send another message the same way. Read all exchanges in `sm -i <project> call packet_get id=k7`.
 
-Tell the chief “this PR needs rebasing” or run `sm -i <project> rebase <handle>`. sm fetches
-the PR’s current base, rebases the packet’s branch and pushes with a lease pinned to its
-observed head. An up-to-date PR stays as it is. After a harvest pass records merges, sm also
-checks the other open, unjoined hand-off PRs for conflicts. If GitHub is still computing the
-answer, harvest checks that PR again on its next pass.
+Tell the chief “this PR needs rebasing” or run `sm -i <project> rebase <handle>`. sm targets
+the open parent’s branch, or the project base once the parent lands or if there’s no parent.
+An up-to-date PR stays as it is. After recording merges, harvest checks the other open,
+unjoined hand-off PRs for conflicts. A clean PR can stay behind until you request a rebase.
 
-If Git hits a conflict, sm aborts the rebase and wakes the dispatcher to restore the original
-Codex thread. Conflicts and automatic check fixes share three slots per project, even with all
-hand-off lanes busy. Conflicts go first. Work and `sm status` show when the agent is about to start, is resolving
-the conflict or is waiting for one of those three turns to finish.
+sm tries Git first. If Git hits a conflict, sm aborts its own attempt. For conflicts, a moved
+head, local edits, unfinished Git work or a push sm couldn’t verify, the original Codex
+thread gets one turn to sort it out. The agent inspects the live branch, preserves local work
+and other contributors’ changes, and pushes only with a lease pinned to the inspected head.
+sm retries temporary GitHub and network problems without spending that turn.
 
-The agent pushes to the same PR with the original lease. Under `review`, the fix uses
+If the agent needs a decision or can’t finish, **Work** and `sm status` explain the stop.
+You can try again through the chief, **Rebase PR** in Work or `sm rebase`. Each new request
+checks GitHub and the checkout afresh. sm reports a queued or running turn and never
+automatically repeats a message whose delivery is uncertain.
+
+Rebases take priority over automatic check fixes in three shared slots per project.
+During the rebase, Work shows the PR in **In progress**. Under `review`, the fix uses
 no hand-off lane and the PR stays open for review. Under `auto`, the PR keeps
 its single lane and the agent merges after checks pass. A mechanical rebase leaves the merge
 to the existing flow. A PR comment records the base and who resolved the rebase.
@@ -818,11 +824,11 @@ A child waits until a review parent has an open PR, then starts on its branch an
 
 `sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected, abandoned or dismissed parent brings the child to Justin’s attention. For review hand-offs, sm creates the child's PR branch. Harvest keeps the child current as the parent changes. You can merge the stack on GitHub. Once the parent's merge commit reaches the project base, harvest rebases each remaining child and retargets its PR if needed. When sm performs a rebase, Work and a comment on the child PR show the target and whether Git or the child's Codex thread resolved it.
 
-If the agent already rebased and pushed the child, harvest checks the clean packet worktree against GitHub. The child must include the parent's current head and exclude any parent commits a rewrite replaced. With the parent open, sm records the result and clears the alert without pushing or commenting. After a squash merge, it replays only the child's work onto the project base. You can also run `sm rebase <handle>` to check immediately.
+If the agent already rebased and pushed the child, harvest checks the clean packet worktree against GitHub, even if the move happened before sm first saw the PR. The child must include the parent's current or final head and exclude any parent commits a rewrite replaced. With the parent open, sm records the result and clears the alert without pushing or commenting. After a squash merge, it replays only the child's work onto the project base.
 
-A joined child, a missing ownership record for a managed stack branch or a push sm cannot verify needs your attention in Work. Review any outside push and reconcile the packet worktree with GitHub before retrying. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
+sm leaves attached and joined work to you. A different PR, fork, changed push destination, missing branch ownership, missing checkout or unavailable thread needs your attention. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
 
-Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. On a rebase conflict, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the agent resolves the conflict. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
+Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. If a rebase needs the agent, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the rebase finishes. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
 
 ## Private client service
 
@@ -1388,7 +1394,7 @@ still expanded. Back also works if the packet drops out of Work.
 
 On the packet page, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, or **Dismiss** on a failed packet. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
 
-An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a PR job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
+An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden during a pending PR job and returns after a rebase stops for you. To update a clean PR, use `sm rebase <handle>`.
 
 For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button when the first approval in the queue is ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
 
