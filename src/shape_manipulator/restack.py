@@ -33,6 +33,14 @@ class InvalidTarget(CommandError):
     """A PR cannot be treated as targeting the project base."""
 
 
+@dataclass(frozen=True)
+class Target:
+    branch: str
+    commit: str
+    parent_pr: dict | None = None
+    merge: str | None = None
+
+
 def pending(store: Store, p: dict, actor: str, job: dict | None, note: str, *, attention: bool = False) -> str:
     if job and job.get("kind") == "check_fix":
         if job != p["restack_job"]:
@@ -213,32 +221,29 @@ class Restack:
                                 "check where the PR landed before retrying")
         return merge, tip
 
-    def target(self, p: dict, pr: dict) -> tuple[str, str] | None:
+    def target(self, p: dict) -> Target | None:
         if not self.stacked(p):
-            branch = pr["baseRefName"]
-            return branch, replace(self.project, base=branch).fetch_base(self.cmd)
+            return Target(self.project.base, self.project.fetch_base(self.cmd))
         parent = Core(self.store)._packet(p["builds_on"])
         parent_pr = self.view(parent)
+        if parent["branch"] != p["base_branch"] or parent_pr.get("isCrossRepository") is not False:
+            raise CommandError("Parent PR branch or repository changed · check the recorded parent before retrying")
         if parent_pr["state"] == "MERGED":
-            _, revision = self.landing(parent_pr)
-            return self.project.base, revision
-        if p["stop_reason"] == "restack_onto_base":
-            return self.project.base, self.project.fetch_base(self.cmd)
+            merge, revision = self.landing(parent_pr)
+            return Target(self.project.base, revision, parent_pr, merge)
         if parent_pr["state"] == "CLOSED":
+            if p["stop_reason"] == "restack_onto_base":
+                return Target(self.project.base, self.project.fetch_base(self.cmd))
             self.parent_closed(p, parent)
             return None
         if parent_pr["state"] == "OPEN":
-            if parent_pr.get("isCrossRepository"):
-                raise CommandError("Parent PR is in a fork")
-            if p["base_branch"] != parent["branch"]:
-                raise CommandError("The recorded parent branch changed")
             # A fetch verifies the host/ref before we use the object in a rebase.
             if parent_pr.get("headRefOid") == p["base_commit"]:
-                return parent["branch"], p["base_commit"]
+                return Target(parent["branch"], p["base_commit"], parent_pr)
             revision = replace(self.project, base=parent["branch"]).fetch_base(self.cmd)
             if parent_pr.get("headRefOid") and revision != parent_pr["headRefOid"]:
                 raise CommandError("Parent head changed during fetch")
-            return parent["branch"], revision
+            return Target(parent["branch"], revision, parent_pr)
         raise CommandError("Unexpected parent PR state")
 
     def _sync(self, p: dict, expected_head: str | None, observe_only: bool) -> str | None:
@@ -252,9 +257,6 @@ class Restack:
             # above it. Leave active jobs and all branch changes to normal sync.
             if p["joined"] or not self.stacked(p) or not p["pr_head"] or (job and job["stage"] != "requested"):
                 return None
-            if not expected_head and (not p["worktree"] or
-                                      self.git(Path(p["worktree"]), "rev-parse", "HEAD") == p["pr_head"]):
-                return None  # No extra GitHub lookup for an unchanged checkout.
         if job and job.get("kind") in ("feedback", "check_fix"):
             if p["joined"]:
                 if job["kind"] == "check_fix":
@@ -293,11 +295,12 @@ class Restack:
         if pr.get("isCrossRepository") is not False:
             raise CommandError("The recorded PR is not in the project repository · check the PR and its origin")
         if observe_only:
-            if pr.get("headRefOid") != p["pr_head"]:
-                self.recognize_rebase(p, pr)
+            target = self.target(p)
+            if target and self.needs_recognition(p, pr["headRefOid"], target):
+                self.recognize_rebase(p, pr, target)
             return None
 
-        if not job or job["stage"] == "requested":
+        if not job or job["stage"] in ("requested", "planned"):
             requested = job is not None
             previous = p["pr_head"]
             job = self.plan(p, pr, job)
@@ -384,28 +387,36 @@ class Restack:
             if actual.get(ref) != oid:
                 raise CommandError(f"{ref} moved during verification · review the remote head and retry")
 
-    def recognize_rebase(self, p: dict, pr: dict) -> tuple[str, str] | None:
-        """Record a moved stacked head. Only a landed parent still needs a replay."""
+    def needs_recognition(self, p: dict, head: str, target: Target) -> bool:
+        if p["pr_head"] and p["pr_head"] != head:
+            return True
+        if not target.parent_pr:
+            return False
+        # The first observed child head can already be based on a different
+        # parent. Check for a fast-forwarded parent as well as a rewrite.
+        old, tip = p["base_commit"], target.parent_pr.get("headRefOid")
+        return not self.is_ancestor(old, head) or bool(tip and tip != old and self.is_ancestor(tip, head))
+
+    def recognize_rebase(self, p: dict, pr: dict, target: Target | None = None) -> None:
+        """Record the verified inherited boundary, even at first PR discovery."""
         if not self.stacked(p):
             raise CommandError("PR head moved since sm last observed it")
         if not pr.get("headRefOid"):
             raise CommandError("Missing PR head · check the PR on GitHub and retry")
         parent = Core(self.store)._packet(p["builds_on"])
-        parent_pr = self.view(parent)
-        if parent["branch"] != p["base_branch"] or parent_pr.get("isCrossRepository") is not False:
-            raise CommandError("Parent PR branch or repository changed · check the recorded parent before retrying")
-        if parent_pr["state"] not in ("OPEN", "MERGED"):
+        target = target or self.target(p)
+        if not target or not target.parent_pr:
             raise CommandError("Parent PR closed without merging · review the stack before restacking manually")
+        parent_pr = target.parent_pr
         tip = parent_pr.get("headRefOid")
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tip or ""):
             raise CommandError("Missing parent PR head · check the parent on GitHub and retry")
-        merged = parent_pr["state"] == "MERGED"
-        self.branch_destination(p, pr, self.project.base if merged else parent["branch"])
+        self.branch_destination(p, pr, target.branch)
         head = pr["headRefOid"]
         if self.worktree_head(p) != head:
             raise CommandError("Packet worktree HEAD differs from the GitHub PR head · review the push and "
                                "reconcile the packet branch with GitHub before retrying")
-        landing = self.landing(parent_pr) if merged else None
+        landing = (target.merge, target.commit) if target.merge else None
         self._verify_inheritance(p["base_commit"], tip, head, landing)
         self._confirm_heads(p, pr, parent, parent_pr)
 
@@ -417,7 +428,6 @@ class Restack:
             "lease": head, "result": head, "old_base": p["base_commit"], "base_branch": parent["branch"],
             "base_commit": tip, "note": note})
         p.update(Core(self.store)._packet(p["id"]))
-        return (self.project.base, landing[1]) if landing else None
 
     def plan(self, p: dict, pr: dict, request: dict | None) -> dict | None:
         """Pin the target, replay boundary and lease before the first worktree mutation."""
@@ -426,14 +436,15 @@ class Restack:
         head = pr.get("headRefOid")
         if not re.fullmatch(r"[0-9a-f]{40,64}", head or ""):
             raise CommandError("Missing PR head · check the PR on GitHub and retry")
-        if observed and observed != head:
-            target = self.recognize_rebase(p, pr)
-        else:
-            target = self.target(p, pr)
+        target = self.target(p)
         if not target:
             return None
-        branch, revision = target
-        recorded = target == (p["base_branch"], p["base_commit"])
+        if (observed and observed != head) or self.needs_recognition(p, head, target):
+            self.recognize_rebase(p, pr, target)
+            if not target.merge:
+                return None
+        branch, revision = target.branch, target.commit
+        recorded = (branch, revision) == (p["base_branch"], p["base_commit"])
         if not request and recorded:
             if p["restack_attention"]:
                 pending(self.store, p, self.actor, None, "")
@@ -458,7 +469,8 @@ class Restack:
         wt = Path(p["worktree"])
         if head != job["lease"] or pr["headRefOid"] != head:
             raise CommandError("Packet HEAD differs from the recorded lease")
-        self.git(wt, "merge-base", "--is-ancestor", job["old_base"], head)
+        if not self.is_ancestor(job["old_base"], head):
+            raise CommandError(f"The replay boundary {job['old_base'][:12]} is missing from the PR history")
         try:
             self.git(wt, "-c", "rebase.updateRefs=false", "rebase", "--no-autostash", "--no-autosquash",
                      "--onto", job["base_commit"], job["old_base"])
@@ -652,10 +664,10 @@ class Restack:
             try:
                 if not structured and not job.get("previous_turn"):
                     pr = self.view(p)
-                    target = self.target(p, pr)
+                    target = self.target(p)
                     if not target:
                         return p["restack_note"]
-                    if target != (job["base_branch"], job["base_commit"]):
+                    if (target.branch, target.commit) != (job["base_branch"], job["base_commit"]):
                         renewed = {"stage": "requested", "lease": job["lease"], "pr_url": p["pr_url"], "branch": p["branch"]}
                         return pending(self.store, p, self.actor, renewed, "Base moved · waiting to rebase")
                     if (pr["state"] != "OPEN" or pr.get("isCrossRepository") is not False or

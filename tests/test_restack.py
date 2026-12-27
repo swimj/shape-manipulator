@@ -90,7 +90,7 @@ def stack(world):
     return cfg, core, home, gh, root, child
 
 
-def open_layer(cfg, core, home, gh, name, parent=None):
+def open_layer(cfg, core, home, gh, name, parent=None, *, before_open=None):
     pid = propose(core, builds_on=parent)
     core.packet_decide(CHIEF, pid, "go")
 
@@ -104,6 +104,8 @@ def open_layer(cfg, core, home, gh, name, parent=None):
             git("switch", "-c", branch, cwd=plan.cwd)
         commit_file(plan.cwd, name, "initial")
         git("push", "origin", branch, cwd=plan.cwd)
+        if before_open:
+            before_open(p)
         gh.open_on(branch, p["base_branch"])
         return RunResult(plan.run_id, 0, "PR ready.", 1, thread_id=f"thread-{pid}")
 
@@ -149,6 +151,54 @@ def outside_rebase(stack, *, rewrite):
 def tick(stack):
     cfg, core, home, gh, _, _ = stack
     return harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+
+
+@pytest.mark.parametrize("when", ["parent open", "parent landed", "stopped plan"])
+def test_parent_rewritten_before_first_child_head_observation(handoffs, when):
+    cfg, core, home, gh = handoffs
+    root = open_layer(*handoffs, "root")
+
+    def move_child(p):
+        commit_file(gh.repo, "base", "advance main")
+        git("push", "origin", "main", cwd=gh.repo)
+        assert "(mechanical)" in core.pr_rebase(CHIEF, root)["note"]
+        tip = gh.head(gh.prs[0]["headRefName"])
+        branch = p["owned_branch"]
+        git("rebase", "--onto", tip, p["base_commit"], cwd=p["worktree"])
+        push_head({**p, "branch": branch}, gh.head(branch))
+
+    child = open_layer(*handoffs, "child", root, before_open=move_child)
+    stack = (*handoffs, root, child)
+    parent, pr = gh.prs
+    p = core._packet(child)
+    head, tip = p["pr_head"], gh.head(parent["headRefName"])
+    assert head == gh.head(p["branch"])
+    assert tip != p["base_commit"] == p["start_commit"]
+    if when == "parent open":
+        tick(stack)
+        assert core._packet(child)["base_commit"] == tip
+        assert gh.head(p["branch"]) == head and not pr["comments"]
+    gh.squash(parent)
+    git("push", "origin", "--delete", parent["headRefName"], cwd=gh.repo)
+    if when == "stopped plan":
+        job = {"stage": "planned", "lease": head, "old_base": p["base_commit"],
+               "pr_url": p["pr_url"], "branch": p["branch"], "destination": p["owned_remote"],
+               "base_branch": "main", "base_commit": gh.head("main"), "prior_target": p["base_branch"],
+               "stacked": True, "method": "mechanical", "agent_push": True, "run_id": "run_old"}
+        core.store.append("pr_restack_pending", actor="harvester", subject=child, payload={
+            "job": job, "note": "Restack pending · git merge-base --is-ancestor … failed: ", "attention": True})
+        core.store.rebuild_index()
+    tick(stack)
+    result = core._packet(child)
+    assert not result["restack_attention"] and not result["restack_job"], result["restack_note"]
+    assert result["base_branch"] == pr["baseRefName"] == "main"
+    external, mechanical = [e.payload for e in core.store.events(kinds=["pr_restacked"]) if e.subject == child]
+    assert (external["method"], external["base_commit"], external["result"]) == ("external", tip, head)
+    assert (mechanical["method"], mechanical["old_base"], mechanical["lease"]) == ("mechanical", tip, head)
+    assert git("rev-parse", "HEAD^", cwd=p["worktree"]).strip() == gh.head("main")
+    assert git("diff", "--name-only", "main..HEAD", cwd=p["worktree"]).splitlines() == ["child"]
+    assert gh.head(p["branch"]) == result["pr_head"] != head
+    assert core.store.verify() == []
 
 
 @pytest.mark.parametrize("recovery", ["fresh", "harvest", "rebase"])
@@ -1129,11 +1179,11 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, caller, c
     pid = open_handoff(handoffs, "topic")
     p = core._packet(pid)
     assert not p["owned_branch"] and p["pr_head"] == gh.head(p["branch"])
-    # The current PR target can differ from the configured default.
+    # A stray PR target must not override the project base.
     gh.prs[0]["baseRefName"] = "release"
-    git("switch", "-c", "release", cwd=gh.repo)
+    git("push", "origin", "main:release", cwd=gh.repo)
     commit_file(gh.repo, "base", "update")
-    git("push", "origin", "release", cwd=gh.repo)
+    git("push", "origin", "main", cwd=gh.repo)
     gh.prs[0]["mergeStateStatus"] = "BEHIND"
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     if policy == "review":
@@ -1146,10 +1196,11 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, caller, c
         assert core.command_history(CHIEF, "rebase")[0]["args"] == {"packet": p["handle"]}
     ref = "refs/heads/" + p["branch"]
     assert any(f"--force-with-lease={ref}:{p['pr_head']}" in cmd for cmd in gh.calls)
-    assert git("rev-parse", "HEAD^", cwd=p["worktree"]).strip() == gh.head("release")
+    assert git("rev-parse", "HEAD^", cwd=p["worktree"]).strip() == gh.head("main") != gh.head("release")
+    assert gh.prs[0]["baseRefName"] == "main"
     assert len(core.store.events(kinds=["pr_restacked"])) == len(gh.prs[0]["comments"]) == 1
     gh.calls.clear()
-    assert "already up to date with release" in core.pr_rebase(CHIEF, pid)["note"]
+    assert "already up to date with main" in core.pr_rebase(CHIEF, pid)["note"]
     assert not any(cmd[:2] in (["git", "push"], ["git", "rebase"]) for cmd in gh.calls)
     assert len(gh.prs[0]["comments"]) == 1 and core.store.verify() == []
 
