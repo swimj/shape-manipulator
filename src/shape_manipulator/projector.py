@@ -1347,8 +1347,18 @@ def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("pr_landing_approved")
 def _landing_approved(conn: sqlite3.Connection, e: Event) -> None:
-    for position, pr in enumerate(e.payload["prs"]):
-        landing = {"seq": e.seq, "position": position, "selected": e.subject, "base": e.payload["base"],
+    prs = _list(e.payload.get("prs"))
+    base = _str(e.payload.get("base"))
+    # Never project part of a malformed approval as a runnable path.
+    fields = ("id", "pr_url", "branch", "head")
+    if not prs or not base or any(not isinstance(pr, dict) or not all(_str(pr.get(k)) for k in fields) for pr in prs):
+        return
+    if prs[-1]["id"] != e.subject or len({pr["id"] for pr in prs}) != len(prs):
+        return
+    if any(not conn.execute("SELECT 1 FROM packets WHERE id=?", (pr["id"],)).fetchone() for pr in prs):
+        return
+    for position, pr in enumerate(prs):
+        landing = {"seq": e.seq, "position": position, "selected": e.subject, "base": base,
                    "pr_url": pr["pr_url"], "branch": pr["branch"], "head": pr["head"],
                    "stage": "waiting", "reason": ""}
         conn.execute("UPDATE packets SET landing=?,updated_seq=? WHERE id=?", (_json(landing), e.seq, pr["id"]))
@@ -1358,15 +1368,18 @@ def _landing_approved(conn: sqlite3.Connection, e: Event) -> None:
 def _landing_cancelled(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("""UPDATE packets SET landing=NULL, updated_seq=?
         WHERE json_extract(landing,'$.seq')=? AND json_extract(landing,'$.stage') NOT IN ('submitted','confirmed')""",
-                 (e.seq, e.payload["approval_seq"]))
+                 (e.seq, _seq(e.payload.get("approval_seq"))))
 
 
 @_on("pr_landing_progress")
 def _landing_progress(conn: sqlite3.Connection, e: Event) -> None:
+    stage = _str(e.payload.get("stage"))
+    if stage not in ("waiting", "landing", "resolving", "submitted", "confirmed", "needs_you"):
+        return
     conn.execute("""UPDATE packets SET updated_seq=?,
         landing=json_set(landing,'$.stage',?,'$.reason',?,'$.progress_seq',?)
         WHERE id=? AND json_extract(landing,'$.seq')=?""",
-                 (e.seq, e.payload["stage"], e.payload["reason"], e.seq, e.subject, e.payload["approval_seq"]))
+                 (e.seq, stage, _str(e.payload.get("reason")), e.seq, e.subject, _seq(e.payload.get("approval_seq"))))
 
 
 @_on("pr_rebase_requested", "pr_restack_pending", "pr_feedback_progress")
@@ -1385,12 +1398,12 @@ def _restacked(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, **boundary, pr_head=_str(e.payload.get("result")) or None, pr_conflicting=0,
                 base_branch=_str(e.payload.get("base_branch")), restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
     # Only a verified push from the exact approved lease transfers approval.
-    if e.payload.get("method") in ("mechanical", "agent"):
+    if e.payload.get("method") in ("mechanical", "agent") and _str(e.payload.get("result")):
         conn.execute("""UPDATE packets SET landing=json_set(landing,'$.head',?)
             WHERE id=? AND json_extract(landing,'$.head')=? AND json_extract(landing,'$.pr_url')=?
             AND json_extract(landing,'$.branch')=?""",
-                     (e.payload.get("result"), e.subject, e.payload.get("lease"),
-                      e.payload.get("pr_url"), e.payload.get("branch")))
+                     (e.payload["result"], e.subject, _str(e.payload.get("lease")),
+                      _str(e.payload.get("pr_url")), _str(e.payload.get("branch"))))
     if _str(e.payload.get("comment")):
         conn.execute("INSERT INTO restack_comments(seq,packet_id,pr_url,body) VALUES (?,?,?,?)",
                      (e.seq, e.subject, _str(e.payload.get("pr_url")), e.payload["comment"]))
