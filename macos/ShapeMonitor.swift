@@ -1568,7 +1568,8 @@ private struct PacketTitle: View {
             if packet.state == "pr_open", ["MERGED", "CLOSED"].contains(packet.pr_state ?? "") {
                 Text("Awaiting harvest").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
-            if packet.state == "merge_blocked", packet.feedback_stage == nil, packet.check_fix?.stage == nil {
+            if packet.state == "merge_blocked", packet.feedback_stage == nil, packet.check_fix?.stage == nil,
+               packet.rebase_stage == nil, packet.restack_attention != 1 {
                 Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
             }
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
@@ -1807,7 +1808,10 @@ private struct PacketDetail: View {
                 if let question = packet.question {
                     note(packet.answered || packet.reply_issue != nil ? "Answered question" : "Question", question)
                 }
-                if let failure = packet.failure { note("Failure", failure) }
+                if let failure = packet.failure, packet.rebase_stage == nil,
+                   packet.state != "merge_blocked" || packet.restack_attention != 1 {
+                    note("Failure", failure)
+                }
                 pullRequest
                 if let change = transport.waiting(snapshot.project, .packet(packet.id)), change.delivery != nil {
                     DeliveryControls(change: change)

@@ -150,7 +150,7 @@ struct Packet: Codable, Identifiable {
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
     let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
-    let stop_reason, attach_command, restack_note, route_wait: String?
+    let stop_reason, attach_command, restack_note, rebase_stage, route_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
     let restack_attention, pr_conflicting: Int?
@@ -181,6 +181,7 @@ struct Packet: Codable, Identifiable {
 
     var statusLabel: String {
         if answered { return reply_label ?? "Answered · waiting for lane" }
+        if rebase_stage != nil { return "Rebase in progress" }
         let status = state == "pr_open" ? "PR open" : state.replacingOccurrences(of: "_", with: " ")
         return status + " · " + execution
     }
@@ -237,7 +238,7 @@ struct Packet: Codable, Identifiable {
     var group: String {
         if state == "shelved" { return "Shelved" }
         if answered { return "Queued" }
-        if feedback_stage != nil || check_fix?.stage != nil { return "In progress" }
+        if feedback_stage != nil || check_fix?.stage != nil || rebase_stage != nil { return "In progress" }
         if check_fix?.attention != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if feedback_question != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if dependency_issue != nil || (state == "pr_open" && restack_attention == 1) { return "Needs you" }
