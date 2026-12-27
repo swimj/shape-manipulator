@@ -137,6 +137,32 @@ struct CheckFix: Codable {
     }
 }
 
+struct LandingPreview: Decodable {
+    struct Member: Decodable, Identifiable {
+        let id, handle, pr_url, head: String
+        let failed: [String]
+    }
+    let base, revision: String
+    let prs: [Member]
+}
+
+struct Landing: Codable {
+    let stage, reason: String
+    let prs: [String]
+
+    var label: String {
+        switch stage {
+        case "waiting": return "Waiting to land"
+        case "resolving": return "Resolving a conflict"
+        case "needs_you": return "Needs you"
+        case "confirmed": return "Merged"
+        default: return "Landing"
+        }
+    }
+
+    var summary: String { reason.isEmpty ? label : label + " · " + reason }
+}
+
 struct Packet: Codable, Identifiable {
     let id, title, execution, body_md: String
     var state: String
@@ -153,6 +179,7 @@ struct Packet: Codable, Identifiable {
     let stop_reason, attach_command, restack_note, rebase_stage, route_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
+    let landing: Landing?
     let restack_attention, pr_conflicting: Int?
     let blocked_seq, reply_queued: Int?
     let reply_label, reply_issue: String?
@@ -181,6 +208,7 @@ struct Packet: Codable, Identifiable {
 
     var statusLabel: String {
         if answered { return reply_label ?? "Answered · waiting for lane" }
+        if let landing { return landing.summary }
         if rebase_stage != nil { return "Rebase in progress" }
         let status = state == "pr_open" ? "PR open" : state.replacingOccurrences(of: "_", with: " ")
         return status + " · " + execution
@@ -238,6 +266,7 @@ struct Packet: Codable, Identifiable {
     var group: String {
         if state == "shelved" { return "Shelved" }
         if answered { return "Queued" }
+        if let landing { return landing.stage == "needs_you" ? "Needs you" : "In progress" }
         if feedback_stage != nil || check_fix?.stage != nil || rebase_stage != nil { return "In progress" }
         if check_fix?.attention != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if feedback_question != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
@@ -270,6 +299,7 @@ struct Packet: Codable, Identifiable {
     }
 
     var attentionReason: String {
+        if let landing { return landing.summary }
         if let reply_issue { return reply_issue }
         if let reason = check_fix?.attention { return reason }
         if feedback_question != nil, ["pr_open", "merge_blocked"].contains(state), let feedbackLabel {
@@ -289,6 +319,7 @@ struct Packet: Codable, Identifiable {
 }
 
 enum PacketAction: String {
+    case land, cancelLanding = "cancel-landing"
     case go, noGo = "no-go", `defer`, undefer, dismiss, rebase, urgent, notUrgent = "not-urgent"
 
     var label: String {
@@ -298,6 +329,8 @@ enum PacketAction: String {
         case .defer: return "Defer"
         case .undefer: return "Undefer"
         case .dismiss: return "Dismiss"
+        case .land: return "Land PR"
+        case .cancelLanding: return "Cancel landing"
         case .rebase: return "Rebase PR"
         case .urgent: return "Run next"
         case .notUrgent: return "Clear urgent"
@@ -313,6 +346,8 @@ enum PacketAction: String {
         case .defer: return "Park this packet for later with its brief and items together."
         case .undefer: return "Return this packet to the proposals awaiting your decision."
         case .dismiss: return "Confirm the PR was closed deliberately. This permanently dismisses the failed packet and keeps its items with it."
+        case .land: return "Squash these PRs in order as soon as GitHub allows. Optional checks can still fail. Verified rebases continue automatically."
+        case .cancelLanding: return "Withdraw approval for all remaining PRs below. A merge already submitted to GitHub can still finish."
         case .rebase: return "Request a rebase of the open hand-off PR onto its current target branch."
         case .urgent: return "Mark this packet urgent. When eligible, it runs ahead of approved packets with normal priority."
         case .notUrgent: return "Return this packet to normal priority in the dispatch queue."
@@ -1142,18 +1177,29 @@ struct Connection: Hashable, Codable {
         }
     }
 
+    func landingPreview(_ id: String) async throws -> LandingPreview {
+        try await query(["packets", id, "landing"], ssh: "land", arguments: [id, "--preview"]) {
+            let preview = try JSONDecoder().decode(LandingPreview.self, from: $0)
+            guard preview.prs.last?.id == id, !preview.revision.isEmpty else {
+                throw ConnectionError.message("Couldn’t verify the selected PR.")
+            }
+            return preview
+        }
+    }
+
     @MainActor
     func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, history: String? = nil,
-                title: String = "", sshConfig: URL? = nil) async throws {
+                title: String = "", revision: String? = nil, sshConfig: URL? = nil) async throws {
         let body = ChangeBody(history_id: history, action: action.rawValue,
-                              note: action.takesNote && !note.isEmpty ? note : nil, seen_through: seq)
+                              note: action.takesNote && !note.isEmpty ? note : nil, seen_through: seq, revision: revision)
         if try await ReadTransport.shared.change(self, target: .packet(packetID), body: body,
                                                  title: action.label + " · " + title) { return }
         var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
+        if let revision { arguments.append("--revision=" + revision) }
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
         // Rebasing can wait for harvest, fetch and push before returning the result.
         try await command("decide", arguments: arguments, sshConfig: sshConfig,
-                          timeout: action == .rebase ? nil : 30, write: true) { _ in () }
+                          timeout: action == .rebase || action == .land ? nil : 30, write: true) { _ in () }
     }
 
     func settings() async throws -> InstanceSettings {

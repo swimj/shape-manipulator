@@ -176,3 +176,17 @@ for invalid in ["pkt_x; date", "pkt_a\n", "pkt_$(date)"] {
     let read = try a.sshProcess("snapshot", selectedPacket: invalid)
     precondition(!read.arguments!.last!.contains("SM_SNAPSHOT_PACKET"))
 }
+
+// A landing owns the Work status until it stops, including while checks are red.
+var landingPacket = list[1]
+landingPacket["state"] = "pr_open"
+landingPacket["app_actions"] = ["cancel-landing"]
+for (stage, label) in [("waiting", "Waiting to land"), ("landing", "Landing"),
+                       ("resolving", "Resolving a conflict"), ("needs_you", "Needs you")] {
+    landingPacket["landing"] = ["stage": stage, "reason": "unit", "prs": ["https://example.org/pull/1"]]
+    let view = try workSnapshot([landingPacket], seq: 10)
+    let packet = view.packets[0]
+    precondition(packet.actions == [.cancelLanding])
+    precondition(packet.statusLabel == label + " · unit")
+    precondition(packet.group == (stage == "needs_you" ? "Needs you" : "In progress"))
+}
