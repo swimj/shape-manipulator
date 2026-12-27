@@ -70,7 +70,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"additions", "evidence", "referenced_by", "restack_job", "check_fix", "implementer", "refs", "labels", "item_ids",
+JSON_COLUMNS = {"additions", "evidence", "referenced_by", "restack_job", "check_fix", "landing", "implementer", "refs", "labels", "item_ids",
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
@@ -616,7 +616,7 @@ class Core:
         _require(isinstance(ref, str), "packet must be a full id (pkt_...) or a handle")
         fields = "*"
         if current:
-            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job,
+            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job, landing,
                 worktree, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
                 {", ".join(SHELF_FIELDS)},
                 {replies.stage_sql()} AS reply_stage"""
@@ -732,7 +732,7 @@ class Core:
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
             "implementer", "model", "reasoning_effort", "service_tier", "route_wait",
-            "feedback_question", "feedback_outcome", "feedback_reply", "check_fix",
+            "feedback_question", "feedback_outcome", "feedback_reply", "check_fix", "landing",
         )
         if p["state"] == "shelved":
             keys += (*SHELF_FIELDS, "pr_state")
@@ -750,6 +750,8 @@ class Core:
                     "failure", "feedback_question", "feedback_outcome", "restack_attention", "pr_conflicting"):
             if p.get(key):
                 entry[key] = p[key]
+        if p.get("landing"):
+            entry["landing"] = p["landing"]
         if stage := feedback_stage(p):
             entry["feedback_stage"] = stage
         if p.get("check_fix"):
@@ -1036,6 +1038,31 @@ class Core:
         except (OSError, KeyError, TypeError, ValueError, SystemExit):
             # Config, JSON and command errors can quote credentials or repository contents.
             raise HandleError("Could not read the project configuration or GitHub response") from None
+
+    @handle("chief")
+    def pr_land_preview(self, caller: Caller, id: str) -> dict[str, Any]:
+        from . import landing
+
+        cfg = self._settings()
+        try:
+            return landing.preview(cfg, self.store, self.instance_dir, id)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise HandleError("Could not read the project or GitHub response. Try the landing preview again.") from exc
+        except RuntimeError as exc:
+            raise HandleError(landing.display(cfg, str(exc))) from exc
+
+    @handle("chief", writes=True)
+    def pr_land(self, caller: Caller, id: str, revision: str, *, seen_through: int | None = None) -> dict[str, Any]:
+        from . import landing
+
+        plan = self.pr_land_preview(caller, id)
+        return landing.approve(self, caller.actor, plan, revision, seen_through)
+
+    @handle("chief", writes=True)
+    def pr_land_cancel(self, caller: Caller, id: str, *, seen_through: int | None = None) -> dict[str, Any]:
+        from . import landing
+
+        return landing.cancel(self, caller.actor, id, seen_through)
 
     @handle("chief", writes=True)
     def pr_rebase(self, caller: Caller, id: str, *, seen_through: int | None = None) -> dict[str, str]:
@@ -1725,6 +1752,8 @@ class Core:
     def _current_packet(self, p: dict) -> dict:
         state = p["state"]
         entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
+        if p["landing"]:
+            entry["landing"] = p["landing"]
         if p["check_fix"]:
             entry["check_fix"] = p["check_fix"]
         if state == "shelved":

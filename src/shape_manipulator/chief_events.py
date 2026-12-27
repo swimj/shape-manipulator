@@ -29,6 +29,8 @@ APP_ACTION_BY_EVENT = {
     "packet_undeferred": "undefer",
     "packet_dismissed": "dismiss",
     "pr_rebase_requested": "rebase",
+    "pr_landing_approved": "land",
+    "pr_landing_cancelled": "cancel-landing",
 }
 PACKET_NOTICE_LABELS = {
     "packet_merged": "Packet merged",

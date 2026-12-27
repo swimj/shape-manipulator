@@ -61,6 +61,10 @@ def _requests(db: sqlite3.Connection, after: int):
         checks = """UNION ALL SELECT json_extract(check_fix,'$.attention_seq'), 'PR checks need you', handle, title, NULL
             FROM packets WHERE state IN ('pr_open','merge_blocked') AND updated_seq>:after
                 AND json_extract(check_fix,'$.attention') IS NOT NULL"""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 54:
+        checks += """ UNION ALL SELECT json_extract(landing,'$.progress_seq'), 'Landing needs you',
+            handle, json_extract(landing,'$.reason'), NULL FROM packets
+            WHERE json_extract(landing,'$.stage')='needs_you' AND updated_seq>:after"""
     rows = db.execute(f"""
         SELECT CASE
             WHEN state='blocked' THEN max(blocked_seq, coalesce((

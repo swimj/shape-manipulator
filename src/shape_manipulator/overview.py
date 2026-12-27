@@ -82,6 +82,8 @@ def heartbeat(cfg: Config) -> dict:
                 JOIN packets p ON p.builds_on = parent.id WHERE {STOPPED_PARENT} AND {BEFORE_START}"""
         if version >= 23:
             needing_you += " UNION SELECT id,state FROM packets WHERE state='pr_open' AND restack_attention=1"
+        if version >= 54:
+            needing_you += " UNION SELECT id,state FROM packets WHERE json_extract(landing,'$.stage')='needs_you'"
         packets = db.execute(needing_you + " ORDER BY 1").fetchall()
         digest = hashlib.blake2s(json.dumps(packets).encode(), digest_size=12).hexdigest()
         return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
@@ -180,6 +182,8 @@ def _app_actions(packet: dict, *, is_queue_front: bool) -> list[str]:
         return ["undefer"]
     if state == "failed":
         return ["dismiss"]
+    if packet.get("landing") and packet["landing"]["stage"] != "needs_you":
+        return []
     needs_rebase = state == "merge_blocked" or packet.get("restack_attention") or packet.get("pr_conflicting")
     if (needs_rebase and "pr_state" in packet and (not packet.get("restack_job") or stopped_rebase(packet))
             and rebase_refusal(packet) is None):
@@ -289,6 +293,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             detail_fields += ",p.check_fix"
         if index_version >= 51:
             run_fields += ",shelved_at,shelve_reason,shelved_from"
+        if index_version >= 54:
+            run_fields += ",landing,merge_policy"
         detail_fields += ",p.route_wait" if index_version >= 50 else ",NULL AS route_wait"
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
@@ -317,6 +323,23 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             if route != "default" and choice and packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued"):
                 packet.update({k: choice[k] for k in PACKET_IMPLEMENTER_KEYS if isinstance(choice.get(k), str)})
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
+            if index_version >= 54:
+                approval = packet.pop("landing")
+                policy = packet.pop("merge_policy")
+                if approval:
+                    packet["landing"] = {key: approval[key] for key in ("stage", "reason")}
+                    packet["landing"]["prs"] = [
+                        row[0] for row in db.execute("""SELECT pr_url FROM packets
+                        WHERE json_extract(landing,'$.seq')=? AND json_extract(landing,'$.stage')!='confirmed'
+                        ORDER BY json_extract(landing,'$.position')""", (approval["seq"],))]
+                    if approval["stage"] not in ("confirmed", "submitted"):
+                        packet["app_actions"].append("cancel-landing")
+                job = packet["restack_job"] or {}
+                if (policy == cfg.merge_policy == "review" and packet["state"] == "pr_open"
+                        and rebase_refusal(packet) is None and not packet["feedback_question"]
+                        and not packet["restack_attention"] and (not approval or approval["stage"] == "needs_you")
+                        and (not job or (job.get("kind") == "check_fix" and job["stage"] == "queued"))):
+                    packet["app_actions"].append("land")
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
             if packet["state"] == "shelved":

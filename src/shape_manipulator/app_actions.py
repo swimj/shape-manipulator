@@ -10,12 +10,20 @@ PACKET_ACTIONS = (*APP_ACTION_BY_EVENT.values(), "urgent", "not-urgent")
 
 
 def decision(packet: str, action: str, seen_through: int | None, note: str | None = None,
-             other: str | None = None) -> tuple[str, dict]:
+             other: str | None = None, revision: str | None = None) -> tuple[str, dict]:
     kwargs: dict[str, Any] = {"id": packet, "seen_through": seen_through}
     if note is not None and action not in ("no-go", "defer", "dismiss"):
         raise ValueError("--note is available for no-go, defer and dismiss")
     if other is not None and action != "before":
         raise ValueError("only before takes a target packet")
+    if action == "land":
+        if not revision:
+            raise ValueError("Confirm a landing preview first")
+        return "pr_land", {**kwargs, "revision": revision}
+    if revision is not None:
+        raise ValueError("Only land takes a revision")
+    if action == "cancel-landing":
+        return "pr_land_cancel", kwargs
     if action == "before":
         if other is None:
             raise ValueError("before requires a target packet handle or id")

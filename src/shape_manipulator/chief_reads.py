@@ -140,6 +140,8 @@ class ReadScope:
 
     def refusal(self, event: dict, agent: str) -> str | None:
         tool = event["tool_name"]
+        if tool.startswith("mcp__sm__pr_land"):
+            return None if agent == "chief" else "Only the main chief can manage landings."
         if tool == "mcp__sm__pr_read":
             return None if agent == "investigator" else "Only the investigator can call pr_read."
         # The interactive investigator shares the chief's role token.

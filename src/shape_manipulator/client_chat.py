@@ -121,10 +121,11 @@ async def _connect(home: Path, start: bool):
 
 
 class Chat:
-    def __init__(self, store: ClientStore, digest: bytes, project: str, *, mac: bool = False):
+    def __init__(self, store: ClientStore, digest: bytes, project: str, *, mac: bool = False, phone: bool = False):
         self.started = time.monotonic()
         self.store, self.digest, self.project = store, digest, project
         self.mac = mac
+        self.phone = phone
 
     async def authorize(self):
         self.device, self.grant = await asyncio.to_thread(self.store.chat, self.digest)
@@ -257,6 +258,8 @@ class Chat:
             raise WriteRefused(400, "invalid_request") from None
         frame = {"type": "client_command", "stream": data["stream"], "grant": self.grant,
                  "lease": data.get("lease"), "key": None, "request": item}
+        if self.phone and kind == "message":
+            frame["phone"] = True  # Server-derived origin, never a field from the message.
         if kind in ("renew", "history"):
             await self.check()
             reply = await self.exchange(frame)

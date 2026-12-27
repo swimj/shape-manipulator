@@ -1675,7 +1675,7 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, caller, c
     gh.prs[0]["mergeStateStatus"] = "BEHIND"
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     if policy == "review":
-        assert snapshot(cfg)["packets"][0]["app_actions"] == []
+        assert snapshot(cfg)["packets"][0]["app_actions"] == ["land"]
     if caller == "chief":
         assert "(mechanical)" in core.pr_rebase(CHIEF, pid)["note"]
     else:
@@ -1702,7 +1702,7 @@ def test_decide_can_request_a_rebase_even_when_the_app_hides_it(handoffs, capsys
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     snap = snapshot(cfg)
     packet, = snap["packets"]
-    assert packet["app_actions"] == []
+    assert packet["app_actions"] == ["land"]
     assert cli.main(["decide", packet["handle"], "rebase", "--seen-through", "0"]) == 2
     assert "has changed" in capsys.readouterr().err
     assert not core.store.events(kinds=["pr_rebase_requested"])

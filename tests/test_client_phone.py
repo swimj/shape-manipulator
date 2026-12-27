@@ -196,6 +196,7 @@ def test_phone_chat_grant_and_receipt_only_retry(phone, monkeypatch):
     assert phone.post(send, json=data).json() == {"delivered": True}
     assert phone.post(send, json=data, headers=replay).json() == {"delivered": True}
     assert len(sent) == 1
+    assert sent[0]["phone"] is True
     assert registry.set_chat(device, False)
     assert phone.post(send, json=data, headers=replay).status_code == 403
     assert phone.get("projects/alpha/work").status_code == 200
@@ -214,6 +215,8 @@ def test_timed_phone_decision_checks_displayed_history_and_deadline_before_admis
             assert phone.post(DECIDE, json=late).json() == {"error": error}
             assert phone.post(DECIDE, json=late, headers={"X-Sm-Replay": "1"}).json() == {"error": error}
         assert phone.post(DECIDE, json={**data, "device_id": "wrong"}).status_code == 401
+        for action in ("land", "cancel-landing"):
+            assert phone.post(DECIDE, json={**data, "action": action}).status_code == 400
         assert db.max_seq() == detail["through_seq"]
         assert phone.post(DECIDE, json=data).json()["state"] == "approved"
         assert db.max_seq() == detail["through_seq"] + 1
