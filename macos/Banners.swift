@@ -2,7 +2,7 @@ import Foundation
 
 enum BannerKind: String, CaseIterable {
     case onReturn
-    case question, proposal, plan, runFailure, serviceFailure, blockedMerge, feedback
+    case question, proposal, plan, runFailure, serviceFailure, blockedMerge, mergeCheck, feedback
     case research, firstTurn, sync, workProblem, merge, opened, revision, feedbackUpdate
 
     var label: String {
@@ -14,6 +14,7 @@ enum BannerKind: String, CaseIterable {
         case .runFailure: "Run failures"
         case .serviceFailure: "Service failures"
         case .blockedMerge: "Blocked merges"
+        case .mergeCheck: "Failed checks after merge"
         case .feedback: "PR feedback needing you"
         case .research: "Research answers"
         case .firstTurn: "Research first turns"
@@ -41,6 +42,7 @@ enum BannerKind: String, CaseIterable {
         case "run_failed": return .runFailure
         case "service_deploy_failed", "service_restart_failed", "service_rollback_failed": return .serviceFailure
         case "pr_merge_blocked": return .blockedMerge
+        case "merge_check_failed": return .mergeCheck
         case "pr_feedback_finished": return notice.class == .needsReply ? .feedback : .feedbackUpdate
         case "research_finished": return .research
         case "research_thread_finished": return .firstTurn

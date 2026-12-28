@@ -289,6 +289,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             "Refresh LaunchAgents to change the schedule.",
             *role_rows("completion", "Completion record"),
             row("policy.harvest_interval_seconds", "Harvest interval (seconds)", LAUNCHD),
+            row("timer_seconds.check-merges", "Checks after merge (seconds)", LAUNCHD),
         ),
         group(
             "Project",

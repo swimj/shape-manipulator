@@ -722,6 +722,11 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "packet_prioritize", id=id, urgent=urgent, before=before, run_next=run_next)
 
     @registry.add_tool
+    async def merge_check_dismiss(ctx: Context, seq: int) -> dict[str, Any]:
+        """Only on Justin's explicit word, dismiss a failure by seq from status.merge_check_failures. [chief]"""
+        return await call(ctx, "merge_check_dismiss", seq=seq)
+
+    @registry.add_tool
     async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
         """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
         was closed deliberately. Record his reason in note. This leaves other parts alone. [chief]"""
