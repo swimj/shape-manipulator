@@ -318,7 +318,7 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     found: dict[int, dict[str, Any]] = {}
     fields = "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable"
     if checks:
-        fields += ",baseRefName,isCrossRepository,statusCheckRollup"
+        fields += ",baseRefName,baseRefOid,mergeCommit,isCrossRepository,statusCheckRollup"
     if auto_merge:
         fields += ",autoMergeRequest"
     for query in queries:
