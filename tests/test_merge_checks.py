@@ -376,6 +376,20 @@ def test_later_packet_pass_resolves_without_branch_tip_lookup(gh):
     assert not gh.failures()
 
 
+def test_passing_rerun_on_later_landing_clears_the_stack_after_tip_moves(gh):
+    gh.merge(target())
+    gh.merge(target(2, "1"*40, TIP, BASE))
+    gh.runs[BASE] = gh.runs[TIP] = [run()]
+    gh.tip = TIP
+    gh.poll()
+    assert gh.failures()[0]["occurrences"] == 2
+    gh.tip = "e"*40  # This push has no matching check.
+    gh.runs[TIP] = [run("success")]
+    gh.poll()
+    assert not gh.failures() and not gh.page()["needs_you"]
+    assert len(gh.notifications) == 1
+
+
 def test_intervening_green_push_allows_a_new_alert(gh):
     gh.merge(target())
     gh.runs[BASE] = [run()]

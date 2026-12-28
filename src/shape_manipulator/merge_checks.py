@@ -183,6 +183,10 @@ class _Pass:
             with suppress(_Unavailable):
                 if row["check_key"] in self.read(row["sha"]).passed:
                     self.passed(row, row["sha"])
+                    if row["sha"] == targets["base"]:
+                        # A rerun here is also a later base pass for earlier
+                        # landings, even if the branch has moved on.
+                        self.base_pass(targets["branch"], row["sha"], {row["check_key"]}, targets["before"])
                     continue
             remaining.append(row)
         if not remaining or not targets.get("base"):
