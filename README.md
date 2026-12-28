@@ -831,8 +831,8 @@ heads and failed checks before confirming. For `k7 → m2 → q9`, approving `m2
 
 sm works in approval order. It squash-merges as soon as GitHub allows, even with
 failed or unfinished optional checks. This can break the base. sm leaves branch
-protection in place and does not watch checks after merge. An unsent automatic fix
-yields to approval. If one is already running, review the result before approving.
+protection in place and [follows checks after merge](#checks-after-merge). An
+unsent automatic fix yields to approval. If one is already running, review the result before approving.
 
 Follow **Waiting to land**, **Landing**, **Resolving a conflict** and **Needs you**
 in Work or ask the Chief. Required checks show by name. A failed required check
@@ -860,9 +860,33 @@ sm leaves attached and joined work to you. A different PR, fork, changed push de
 
 Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. Before the first merge, sm lists failed checks by PR and stops if it finds any. Use `sm -i <project> merge-stack --allow-failed-checks <handle>` to accept those failures. GitHub branch protection still applies.
 
-sm squash-merges each PR as soon as GitHub allows it, confirms the commit on the project base, then rebases the next child. It waits for required checks that block a merge and stops if one fails. Other checks can still be running when the code lands. sm reports failures it sees during landing and lists PRs merged with unfinished checks at the end. It doesn't monitor checks after merging, so a failure can leave the base broken.
+sm squash-merges each PR as soon as GitHub allows it, confirms the commit on the project base, then rebases the next child. It waits for required checks that block a merge and stops if one fails. Other checks can still be running when the code lands. sm reports failures it sees during landing and lists PRs merged with unfinished checks at the end. The same background check follows every recorded merge.
 
 Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. If a rebase needs the agent, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the rebase finishes. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
+
+### Checks after merge
+
+When sm records a merge, it follows checks on the final PR head and the commit
+that landed on the base branch. This covers attached work and hand-offs under
+both merge policies. A separate job runs every minute, even when nothing else
+is in flight. It gives checks five minutes to appear and tracks unfinished
+checks for up to 24 hours. GitHub read errors leave the result unknown.
+
+A new failure appears in **Needs you** in the Mac Inbox and `sm status`.
+The Chief can also tell you which packet, PR, check and commit failed.
+Open the Inbox row to see the evidence and follow the check link.
+A failure on the base branch can come from an earlier change. sm checks
+the preceding base commit and identifies an existing failure without
+sending another alert for each PR in a stack.
+
+A passing rerun clears the failure on that commit. A pass of the same
+check on a later base commit clears earlier failures too. To dismiss
+an alert, ask the Chief or use the number from `sm status` with
+`sm -i <project> dismiss-check <number>`. Dismissal leaves GitHub alone.
+
+This job never starts a fix or reruns CI. Merges, hand-offs, deploys and
+releases proceed independently. Run `sm -i <project> check-merges` for one
+manual pass.
 
 ## Private client service
 
@@ -1325,7 +1349,7 @@ plus read time. The selected project can update sooner. Quit with ⌘Q to stop u
 
 - By default, banners name the project for blocked questions, proposal decisions
   (including flags and fresh decisions after go), attached plans, run or service failures,
-  blocked merges, PR feedback needing you, research answers, finished or failed first
+  blocked merges, failed checks after merge, PR feedback needing you, research answers, finished or failed first
   turns and due syncs. Work problems such as a closed parent or an answer that couldn’t
   be passed on also get banners.
 - Merges from one project within 20 seconds of the first arrival share a quiet banner.

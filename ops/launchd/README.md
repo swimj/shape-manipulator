@@ -44,6 +44,11 @@ the app running.
 
 A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest runs every 60 seconds by default. To change it, set `harvest_interval_seconds` under `[policy]` in the instance's `config.toml` to a whole number of at least 30. Run `sm -i <project> install-launchd` to apply the setting. `sm upgrade --finish` also reloads a changed timer.
 
+The separate `check-merges` job runs every minute. It follows checks on
+recorded merges and looks for passes that resolve failures. It uses its own
+lock and needs the same project `gh` login as harvest. Run
+`sm -i <project> check-merges` for a manual pass.
+
 The shaper checks for signals every minute and after server writes. Its custodial pass runs daily. Upgrading an instance with the old three-hour default installs the daily job. A custom legacy interval carries over. Set `policy.shaper_custodial_interval_hours` to override it.
 
 The same minute job checks the chief's next sync time. An elapsed appointment sends one

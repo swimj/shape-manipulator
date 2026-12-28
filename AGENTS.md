@@ -623,6 +623,7 @@ src/shape_manipulator/
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   shelving.py            # idle thread checks, PR warnings and code references for a return
   harvest.py             # harvester: PR state, merges, follow-ups
+  merge_checks.py        # watch final PR heads, base commits and unresolved checks
   service.py             # local deploys, health checks, rollback and service history
   service_runbook.py     # versioned project commands and LaunchAgent entry point
   pr_feedback.py         # feedback requests, PR identity and worktree verification
@@ -1471,6 +1472,18 @@ branch, pushed head, target ancestry and absence of superseded parent commits. F
 original merge policy. Record the comment on success. On failure or a decision, explain
 what happened, what was tried and what to do next. Leave the stop for Justin.
 
+Follow [checks after merge](docs/spec.md#checks-after-merge) under both policies.
+Save the final head, merge and previous base SHAs for every PR in `packet_merged`.
+Use the independent minute job and `check-merges` lock, never the harvest lock
+or a hand-off lane. Use the project check reader, budget every page and retry
+unknowns. Keep check names and links redacted and untrusted. Never start a fix,
+rerun a check or gate a release. Group continuing base failures into one Inbox
+notice. Cite the check, packet, PR and affected SHA. Distinguish the observed
+failure from its cause and note a failing predecessor. Read current failures
+in `status.merge_check_failures`. Only on Justin's word dismiss by that entry's
+`seq` with `merge_check_dismiss(seq)`. Clear on an explicit passing rerun or
+pass on a later base commit. Replay must keep dismissals and skip unmarked merges.
+
 Harvest reports failed checks on open PRs. Once checks finish, queue `check_fix` on an
 idle, unjoined Codex hand-off. Recheck the PR before and after collecting bounded,
 redacted logs. Send names, links, SHA and untrusted evidence or the missing-log reason.
@@ -1850,6 +1863,8 @@ sm -i <project> harvest --once   # record outcomes, restack review children and 
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
 sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a stop
 sm -i <project> land <handle>         # approve this review PR and open parents, or add --cancel
+sm -i <project> check-merges     # check recorded merges once, independently of harvest
+sm -i <project> dismiss-check <seq>  # dismiss an outstanding check from sm status
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
 sm -i <project> call sync_schedule at=2027-01-08T10:00:00-05:00  # set or move the next sync

@@ -786,7 +786,7 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | arc, sync, candidate, inbox, research, intake, shaping, decision, dispatch, completion, service, context, wiki, intervention, request, run |
+| ledger | text | arc, sync, candidate, inbox, research, intake, shaping, decision, dispatch, completion, checks, service, context, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
 | subject | text | id of the project arc, context candidate, research question, hand-in, item, packet, tension, context document or page it's about |
@@ -810,6 +810,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
 | dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, system:landing for progress, chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged | harvester |
+| checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
 | context | context_written, context_deleted | chief or sync on Justin's explicit word |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief or sync for direction and its index link, chief and shaper for gaps |
@@ -833,6 +834,8 @@ The projector applies each event to the index tables in the same transaction as 
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, approved head, project base, stage and reason), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
+- **merge_watches** holds each recorded PR's project branch, merge time, final head, landing, prior base and checks still outstanding on each commit.
+- **merge_failures** keys observations by commit and check. It retains the shared notice sequence and the sequence of any pass or dismissal.
 - **restack_comments** holds the PR URL and comment for each rebase sm performed until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge. A verified outside rebase has no comment.
 - **kickoff_guidance** stores each entry by its original event sequence, with packet, current text, run, thread, delivery status and reason.
 - **run_steers** stores each message with its request sequence, packet, run, thread, turn, delivery status and reason. The turn is null while a steer awaits the first turn of its run. In both queues the original event identifies the author.
@@ -2008,7 +2011,7 @@ Under the harvest lock, reserve each packet on the path until the command exits.
 
 Poll through a stale head or target after a push and through unknown mergeability. As soon as GitHub allows a merge, proceed even with queued or running checks or an `UNSTABLE` state. Report failures seen during landing without stopping for optional checks. If GitHub blocks the merge, identify required checks with `gh pr checks --required`. Name a failed required check and stop, or explain the wait for pending required checks. Stop on other policy blocks. Never request an admin merge or bypass branch protection.
 
-The CLI lists confirmed merges with unfinished checks at submission, including when a later step stops the stack. It does not monitor checks after merge. It prints each step as it starts and each confirmed merge as `<handle>: merged · <PR URL>`. It announces a wait for harvest if the lock is busy and allows two minutes to acquire it. Each git or gh call has a three-minute timeout. Mergeability, required checks and merge confirmation share a fifteen-minute polling window per PR. A conflict, draft, requested changes, required review or timeout stops the command at the affected packet. When a rebase queues an agent turn, release the packet, harvest and stack locks before waking dispatch. Report the agent's progress and tell Justin to rerun `sm merge-stack <handle>` once the rebase finishes. A timeout names the step that stalled. Selecting a merged packet reports its merge. If the parent has merged and the selected child is the only PR left on the path and already targets the project base, the command names both packets and directs Justin to merge the child normally.
+The CLI lists confirmed merges with unfinished checks at submission, including when a later step stops the stack. The [checks after merge](#checks-after-merge) job follows recorded merges independently. The CLI prints each step as it starts and each confirmed merge as `<handle>: merged · <PR URL>`. It announces a wait for harvest if the lock is busy and allows two minutes to acquire it. Each git or gh call has a three-minute timeout. Mergeability, required checks and merge confirmation share a fifteen-minute polling window per PR. A conflict, draft, requested changes, required review or timeout stops the command at the affected packet. When a rebase queues an agent turn, release the packet, harvest and stack locks before waking dispatch. Report the agent's progress and tell Justin to rerun `sm merge-stack <handle>` once the rebase finishes. A timeout names the step that stalled. Selecting a merged packet reports its merge. If the parent has merged and the selected child is the only PR left on the path and already targets the project base, the command names both packets and directs Justin to merge the child normally.
 
 At hand-off kickoff, sm names the selected target branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed implementation turns and harvest follow that choice. Questions after merge are read-only under both policies. For an unjoined hand-off with no recorded policy, PR open releases the lane.
 
@@ -2064,6 +2067,59 @@ uncovered ideas to intake or a saved home. For `drop`, append `item_dropped`
 only for those uncovered ideas with Justin's reason in the same transaction.
 Report any PRs still open or uncertainty about their status. Leave PRs,
 branches and worktrees in place.
+
+### Checks after merge
+
+For every PR in a new `packet_merged`, store `check_targets` from the same
+GitHub listing as harvest. Include the project branch, PR URL, final head,
+merge commit, PR target and pre-merge base SHA. Cover hand-offs and attached
+work, including joined sessions, under either policy. Replay starts a watch
+only from these fields. Never backfill earlier merges.
+
+`sm check-merges` runs every minute under its own instance lock, independently
+of harvest, landing, worktree cleanup and dispatch. It takes no hand-off lane.
+Keep GitHub and notification waits outside the writer. Record changes in
+`merge_checks_updated`. Rotate through at most six PRs and 24 GitHub calls
+per pass, including pagination, using a read cursor across restarts. Reuse
+commit reads within the pass. With no work, skip GitHub and command history.
+
+Use the project boundary and credential redaction of `pr_checks`. Pin reads to
+the recorded SHAs. Fill missing fields from the matching merged PR. For a PR
+targeting another branch, verify that the landing reached the project base
+before reporting a base failure. Read latest check runs and combined commit
+statuses on both commits. Retry incomplete, unavailable or denied reads
+without inferring success or failure. Give empty lists five minutes from
+recording to populate. Stop each side when its checks finish. Keep missing
+pending jobs outstanding. End discovery after 24 hours, even for stalled
+checks. Expiration leaves any unresolved failures intact.
+
+Use the open PR failure conclusions. Ignore cancellations, skips and neutral
+results. Match check runs by app and name and statuses by context. Keep
+different providers separate. Require explicit success without a pending
+or unsuccessful namesake for recovery. Record `merge_check_failed` once
+per commit and check. Bound the redacted name and HTTPS link, remove control
+characters and use the project's commit link if the check URL is unsafe or
+missing. Never follow a supplied link automatically.
+
+Compare a failed check with the previous base commit. Identify a pre-existing
+failure quietly. Share one notice across a continuing base failure and across
+the same check failing on both sides of a PR. If observations arrive out of
+order, announce the first new failure once. A base failure establishes where
+the check failed. An earlier change can be responsible. Keep the check link,
+packet, PR, side and SHA together in `status.merge_check_failures`, `sm status`
+and the Mac Inbox's **Needs you**. Use the notice sequence for Chief catch-up,
+the Mac banner and dismissal. Invoke an optional `notify_command` once after
+commit. The Inbox record survives an interruption during delivery.
+
+For unresolved checks only, look for a successful rerun or a pass on a later
+base commit. Verify ancestry for a new base tip and use a recorded successor's
+previous base as direct evidence. External pushes can clear failures. Only
+packet merges can open them. Record `merge_check_passed` for the corresponding
+observations. On Justin's word `merge_check_dismiss(seq)` or
+`sm -i <project> dismiss-check <seq>` dismisses that notice and its open
+occurrences with `merge_check_dismissed`. Keep cleared identities through
+replay. Check observations never start a turn, rerun CI, revert code or gate
+any merge, dispatch, deploy or release.
 
 ### Failed checks on open PRs
 
@@ -2563,7 +2619,7 @@ timeouts leave the prompt free to proceed and the gap eligible for retry.
 
 `chief_digest.py` selects changes after this conversation's checkpoint through the
 snapshot's maximum sequence. Current requests include decisions and revisions,
-blocked questions, ready plans, failures, PR problems, tensions, hand-ins, due
+blocked questions, ready plans, failures, PR problems, failed checks after merge, tensions, hand-ins, due
 holds, lesson proposals and a due sync. Check the current stop and queued answer
 before including a blocked packet. Outcomes include PR replies, research answers
 and failures, interactive first turns, app actions, managed service outcomes with
@@ -2761,6 +2817,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
 | `pr_checks(id, check_id?, after?)` | chief, investigator, research, sync | List the latest check runs and commit statuses for a recorded project PR by packet handle or ID. Returns the live head SHA and each check's ID, name, status, conclusion and link. Pass the exact ID as `check_id` to read a failed Actions job's attempt, failed steps and log excerpts. Chiefs can page the result. |
 | `pr_read(id, path?, diff?, after?)` | chief (investigator in Claude), research, sync | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The investigator can page the redacted result. GitHub omissions still set `files_truncated`. Research and CLI excerpts allow 8 KiB each for body and paths and 16 KiB for a diff or file. Binary files use base64. |
+| `merge_check_dismiss(seq)` | chief | On Justin's explicit word dismiss an open notice from `status.merge_check_failures` by its sequence. |
 | `pr_land_preview(id)` | chief | Return the live ordered review path, failed checks, pinned heads and confirmation revision. |
 | `pr_land(id, revision)` | chief | On Justin’s explicit approval record the displayed landing, then wake harvest. |
 | `pr_land_cancel(id)` | chief | On Justin’s explicit word withdraw the unsubmitted members of this landing. |
@@ -2800,7 +2857,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list(limit?, after?)` | chief, research, sync | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief, sync | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research, sync | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Background and interactive research and syncs preserve all cursors. Chiefs, syncs and shapers get a short view of the active arc. Syncs also get the schedule. Chiefs use notice_seq for a sync gist. Show proposals awaiting a decision, deferred proposals, shelved work, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research, sync | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Background and interactive research and syncs preserve all cursors. Chiefs, syncs and shapers get a short view of the active arc. Syncs also get the schedule. Chiefs use notice_seq for a sync gist. Show proposals awaiting a decision, deferred proposals, shelved work, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits, unresolved checks after merge for the Chief and completions since last look |
 | `item_list(state?, label?, after?, limit?, full?, place?)` / `item_get(id, after?)` | chief, shaper, research, implementer, sync | List intake previews with state, place, labels and hold dates. Full reads include text, additions, refs, labels, state, disposition note (hold, drop, completion or subsumption reason), split completion sequence when present, revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. Without a place the list defaults to open and held items. Use `state="saved"` for saved ideas. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states. Implementers get the [limited intake view](#hand-ins-from-implementers) |
 | `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research, implementer, sync | Read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default. Implementers can only read open questions and get no follow-ups |
 | `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Implementers get the [limited packet view](#hand-ins-from-implementers). Other roles use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
@@ -3632,6 +3689,10 @@ the list. Each row names its project. Show the newest first within each priority
   problems. Show an unhandled answer once, even if its original question is waiting.
   A queued answer leaves immediately. Combine simultaneous problems on one packet
   into a single row. Match the service board for automatic rollbacks.
+  Give each unresolved [check after merge](#checks-after-merge) its own row.
+  Use a null `packet_id` to expand in place, with the packet handle and title,
+  check and PR, qualification and HTTPS link in `reference`. Show the destination
+  host. Keep prior failures visible without a new banner.
 - Next show decisions on proposals and human-owned discussions, due syncs, pending
   hand-ins and open shaper questions. Include fast-lane flags and reproposals
   that withdrew go. Skip conditional go and discussions waiting on the shaper. A
@@ -3755,7 +3816,7 @@ pages. Subsequent reads announce new arrivals normally.
 
 - Default banners cover blocked questions, proposals awaiting a decision (including
   flags, returns from discussion and reproposals after go), attached plans, run and
-  service failures, blocked merges, PR feedback decisions and failures, research
+  service failures, blocked merges, new check failures after merge, PR feedback decisions and failures, research
   answers, both first-turn results and due syncs.
 - Collect merges for 20 seconds per project and post one quiet banner. Banners use
   no sound or elevated urgency. PR openings, ordinary revisions and routine feedback
@@ -4720,6 +4781,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due, cleans up expired hand-in attachments and runs one packet worktree cleanup batch. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
+- A separate [checks after merge](#checks-after-merge) LaunchAgent runs `sm check-merges` each minute, including when harvest is idle.
 - A go, fast-track clearance, reply ready to resume, PR feedback request, check fix or queued rebase turn wakes the instance’s dispatcher with `launchctl kickstart`. When a hand-off blocks, Justin joins, harvest releases a lane or the shaper revises a queued claim, sm wakes dispatch if a reply or another hand-off can run. A running dispatcher keeps its lock and checks for eligible work. The five-minute timer remains the fallback.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script for sm jobs and `service/launch` for the optional project server. Each script sets the install-time tool `PATH` and executes the installed Python. The installer atomically replaces a script when either path changes. `--render-only <dir>` previews the plists without updating launchers or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback, check fixes and rebase turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
@@ -5258,7 +5320,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   on its authenticated `/mcp` connection. The server reads committed events on a
   nonblocking FIFO wake. Each stream starts at the current event sequence.
   It groups decisions made since connection at shaper exit and sends fixed labels for merges, blocked
-  hand-offs, ready plans, PR feedback outcomes, answered research, interactive
+  hand-offs, ready plans, PR feedback outcomes, new check failures after merge, answered research, interactive
   results, service outcomes and due syncs. Include generated references, safe
   first-turn failure reasons and service steps, keeping logs and reply text private.
   Service failures and automatic recovery share a notice. For a UUID launch,
@@ -5310,6 +5372,7 @@ shape-manipulator/
     app_actions.py     # common action mapping for the CLI and service
     dispatch.py        # dispatcher
     harvest.py         # harvester
+    merge_checks.py    # follow checks after recorded merges
     completion.py      # completion records written at merge
     completion_memory.py # project conversation and recent feed context
     agents.py          # shared run plans, execution and usage
