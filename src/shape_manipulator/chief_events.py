@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import feedback_reply, handins, replies
+from . import feedback_reply, handins, merge_checks, replies
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import is_handle
 
@@ -34,6 +34,7 @@ APP_ACTION_BY_EVENT = {
 }
 PACKET_NOTICE_LABELS = {
     "packet_merged": "Packet merged",
+    "merge_check_failed": "Check failed after merge",
     "run_blocked": "Hand-off blocked on a question",
 }
 LEGACY_ADDRESSED = "PR feedback addressed"
@@ -63,6 +64,8 @@ def _feedback_notice(payload: dict) -> str | None:
 
 
 def wakes_chief(kind: str, payload: dict) -> bool:
+    if kind == "merge_check_failed":
+        return not payload.get("notice_seq") and not payload.get("prior_failure")
     if kind == "pr_feedback_finished":
         return _feedback_notice(payload) is not None
     return (kind in SERVICE_OUTCOMES or kind in ("packet_merged", "run_blocked", "sync_due", "research_thread_finished")
@@ -153,7 +156,7 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
         unjoined = "p.joined=0"
     sql = f"""
         SELECT e.seq, e.ts, e.kind, e.actor, p.handle, p.title, p.execution, e.subject,
-               CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
+               CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished','merge_check_failed') OR e.kind LIKE 'service_%'
                     THEN e.payload END AS detail,
                CASE WHEN e.kind='packet_proposed' THEN json_extract(e.payload,'$.go_on_clear') END AS fast,
                CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question
@@ -161,6 +164,8 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
             e.kind IN ('packet_merged', 'sync_due', 'research_thread_finished') OR
+            (e.kind='merge_check_failed' AND json_extract(e.payload,'$.notice_seq') IS NULL
+             AND json_extract(e.payload,'$.prior_failure') IS NULL) OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
              (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
             (e.kind='pr_feedback_finished' AND p.execution='handoff' AND {unjoined}) OR
@@ -221,7 +226,12 @@ def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
         FROM packets p WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'
             AND joined=0 AND feedback_question IS NOT NULL
         ORDER BY seq""", DECISION_EVENTS)
-    return [seq for (seq,) in rows if seq is not None]
+    waiting = [seq for (seq,) in rows if seq is not None]
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 56:
+        waiting.extend(seq for (seq,) in db.execute("""
+            SELECT DISTINCT f.notice_seq FROM merge_failures f JOIN events e ON e.seq=f.notice_seq
+            WHERE f.cleared_seq IS NULL AND json_extract(e.payload,'$.prior_failure') IS NULL"""))
+    return sorted(waiting)
 
 
 def _attention(db: sqlite3.Connection) -> list[dict]:
@@ -311,6 +321,10 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
             active.add(failure)
 
     items = []
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 56:
+        for failure in merge_checks.active(db):
+            active.discard(failure["seq"])
+            items.append(_merge_notice(project, failure))
     sql, params = _selection(0, through, inbox=True)
     for row in db.execute(f"SELECT * FROM ({sql}) WHERE seq IN (SELECT value FROM json_each(?))",
                           (*params, json.dumps(sorted(active)))):
@@ -344,6 +358,14 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
             **({"source_packet": json.loads(row["source_packet"])} if row["source_packet"] else {}),
         })
     return items
+
+
+def _merge_notice(project: str, failure: dict) -> dict:
+    # Each check expands in Inbox. The merged packet no longer needs a Work decision.
+    return {"seq": failure["seq"], "ts": failure["ts"], "kind": "merge_check_failed", "project": project,
+            "packet_id": None, "handle": failure["handle"], "title": failure["title"], "class": "needs_reply",
+            "line": merge_checks.label(failure), "reference": failure["link"],
+            "detail": f"{merge_checks.explanation(failure)} {failure['sha'][:10]} · {failure['pr_url']}"}
 
 
 def current_inbox(db: sqlite3.Connection, project: str, through: int) -> dict:
@@ -386,6 +408,8 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
         for row in db.execute(sql, params):
             label = notice_label(row)
             kind = row["kind"]
+            if kind == "merge_check_failed" and row["seq"] not in waiting:
+                continue
             if not label or row["fast"]:
                 continue
             if kind == "run_blocked" and row["execution"] == "handoff":
@@ -396,6 +420,9 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 has_more = True
                 through = row["seq"] - 1
                 break
+            if kind == "merge_check_failed":
+                items.append(_merge_notice(cfg.name, {**dict(row), **json.loads(row["detail"])}))
+                continue
             reply = (kind in DECISION_EVENTS or kind == "run_blocked" or
                      label in (feedback_reply.LABELS["needs_decision"], feedback_reply.FAILURE_LABEL))
             if kind in ("research_finished", "research_thread_finished"):
@@ -437,6 +464,9 @@ def notices(store: Store, after: int, through: int, sent: set[int] | None = None
                     groups["Awaiting decision"].append(handle)
                     sent.add(seq)
         elif label := notice_label(row):
+            if kind == "merge_check_failed" and not store.query_one(
+                    "SELECT 1 FROM merge_failures WHERE notice_seq=? AND cleared_seq IS NULL", (row["seq"],)):
+                continue
             sent.add(row["seq"])
             if kind == "sync_due":
                 messages.append(f"sm event. {label}.")

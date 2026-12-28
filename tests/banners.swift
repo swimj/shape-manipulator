@@ -15,6 +15,7 @@ func notice(_ seq: Int, _ kind: String, reply: Bool = false, packet: String? = n
 
 let questions: [(String, BannerKind)] = [
     ("run_blocked", .question), ("packet_proposed", .proposal), ("packet_flagged", .proposal),
+    ("merge_check_failed", .mergeCheck),
     ("packet_reproposed_after_go", .proposal), ("pr_feedback_finished", .feedback)
 ]
 let updates: [(String, BannerKind)] = [

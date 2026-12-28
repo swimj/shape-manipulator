@@ -220,7 +220,7 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
     if name == "pr_land":
         launchd.kick_worker(instance_dir, "harvester")
         return
-    if name == "pr_land_cancel":
+    if name in ("pr_land_cancel", "merge_check_dismiss"):
         return
     if (name in ("intake_add", "handin_accept") and result.get("saved")
             or name in ("item_move", "item_attention") and result.get("state") == "saved"):

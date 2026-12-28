@@ -2533,7 +2533,13 @@ private struct InboxView: View {
                     Text(verbatim: detail).fixedSize(horizontal: false, vertical: true)
                 }
                 if let reference = notice.reference {
-                    Text(verbatim: reference).font(.caption).textSelection(.enabled)
+                    if notice.kind == "merge_check_failed", let url = URL(string: reference),
+                       url.scheme == "https", let host = url.host, url.user == nil, url.password == nil {
+                        Link(destination: url) { Text(verbatim: "View check on \(host)") }
+                            .help(reference)
+                    } else {
+                        Text(verbatim: reference).font(.caption).textSelection(.enabled)
+                    }
                 }
                 Text(hint(notice)).font(.callout).foregroundStyle(.secondary)
             }
@@ -2547,6 +2553,7 @@ private struct InboxView: View {
         case "tension_opened": "Answer this question in Chief."
         case "handin_received": "Review this hand-in with Chief. Upgrade sm on the mini to accept or dismiss it here."
         case "sync_due": "Start the sync in Chief."
+        case "merge_check_failed": "Ask Chief to dismiss check \(notice.seq) or wait for a passing run."
         case "research_finished", "research_thread_finished": "Ask Chief about this research."
         default: "Ask Chief for the service status."
         }

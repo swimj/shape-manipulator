@@ -298,6 +298,24 @@ CREATE TABLE IF NOT EXISTS wiki_pages (
     source_seqs TEXT NOT NULL,           -- JSON list
     updated_seq INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS merge_watches (
+    id          INTEGER PRIMARY KEY,
+    packet_id   TEXT NOT NULL,
+    pr_url      TEXT NOT NULL UNIQUE,
+    started     TEXT NOT NULL,
+    targets     TEXT NOT NULL,          -- immutable commits and the project branch
+    pending     TEXT NOT NULL           -- unfinished sides and outstanding check identities
+);
+CREATE TABLE IF NOT EXISTS merge_failures (
+    seq         INTEGER PRIMARY KEY,
+    notice_seq  INTEGER NOT NULL,       -- one incident can span multiple landings
+    pr_url      TEXT NOT NULL,
+    sha         TEXT NOT NULL,
+    check_key   TEXT NOT NULL,
+    cleared_seq INTEGER,
+    UNIQUE(sha, check_key)
+);
+CREATE INDEX IF NOT EXISTS open_merge_failures ON merge_failures(pr_url) WHERE cleared_seq IS NULL;
 CREATE TABLE IF NOT EXISTS pending_deltas (
     seq        INTEGER PRIMARY KEY,      -- the packet_merged event
     packet_id  TEXT NOT NULL,
@@ -377,7 +395,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 55
+INDEX_VERSION = 56
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -399,6 +417,8 @@ INDEX_TABLES: dict[str, str] = {
     "release_visions": "path, name",
     "wiki_pages": "path",
     "wiki_diffs": "seq",
+    "merge_watches": "id",
+    "merge_failures": "seq",
     "pending_deltas": "seq",
     "wiki_gaps": "seq",
     "runs": "run_id",
@@ -1499,6 +1519,10 @@ def _packet_abandoned(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     pr_url = _str(p.get("pr_url")) or None
+    for target in _list(p.get("check_targets")):
+        if isinstance(target, dict) and (url := _str(target.get("pr_url"))):
+            conn.execute("INSERT OR IGNORE INTO merge_watches(packet_id,pr_url,started,targets,pending)"
+                         " VALUES (?,?,?,?,?)", (e.subject, url, e.ts, _json(target), _json({"head": [], "base": []})))
     conn.execute("""
         UPDATE items SET last_partial_merge_seq = ? WHERE id IN (
             SELECT item_id FROM item_packets WHERE packet_id = ? AND partial = 1)
@@ -1527,6 +1551,37 @@ def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
             _json(_list(p.get("wiki_delta"))),
         ),
     )
+
+
+@_on("merge_checks_updated")
+def _merge_checks_updated(conn: sqlite3.Connection, e: Event) -> None:
+    targets, pending = e.payload.get("targets"), e.payload.get("pending")
+    if isinstance(targets, dict) and isinstance(pending, dict):
+        conn.execute("UPDATE merge_watches SET targets=?, pending=? WHERE packet_id=? AND pr_url=?",
+                     (_json(targets), _json(pending), e.subject, _str(targets.get("pr_url"))))
+
+
+@_on("merge_check_failed")
+def _merge_check_failed(conn: sqlite3.Connection, e: Event) -> None:
+    url, sha, key = (_str(e.payload.get(k)) for k in ("pr_url", "sha", "key"))
+    if url and sha and key:
+        if replaces := _seq(e.payload.get("replaces")):
+            conn.execute("UPDATE merge_failures SET notice_seq=? WHERE notice_seq=? AND cleared_seq IS NULL",
+                         (e.seq, replaces))
+        conn.execute("INSERT OR IGNORE INTO merge_failures(seq,notice_seq,pr_url,sha,check_key) VALUES (?,?,?,?,?)",
+                     (e.seq, _seq(e.payload.get("notice_seq")) or e.seq, url, sha, key))
+
+
+@_on("merge_check_passed")
+def _merge_check_passed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE merge_failures SET cleared_seq=? WHERE seq=? AND cleared_seq IS NULL",
+                 (e.seq, _seq(e.payload.get("failure_seq"))))
+
+
+@_on("merge_check_dismissed")
+def _merge_check_dismissed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE merge_failures SET cleared_seq=? WHERE notice_seq=? AND cleared_seq IS NULL",
+                 (e.seq, _seq(e.payload.get("notice_seq"))))
 
 
 @_on("context_written", "context_deleted")

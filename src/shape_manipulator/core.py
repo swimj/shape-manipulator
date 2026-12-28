@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from . import (
     arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
-    pr_checks, project_context, release_visions, replies, upgrade_pending,
+    merge_checks, pr_checks, project_context, release_visions, replies, upgrade_pending,
 )
 from .chief_events import APP_ACTION_BY_EVENT
 from .config import BUILTIN_ROUTES, ROUTE_ERROR, DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
@@ -54,7 +54,7 @@ ITEMS_WITH_BRIEFS = f"""(SELECT i.*, h.id AS handin_id, h.body, {handins.SOURCE_
                         LEFT JOIN handins h ON h.item_id = i.id
                         LEFT JOIN events e ON e.seq = h.created_seq)"""
 EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
-EXTERNAL_WORK = """e.ledger NOT IN ('inbox', 'research', 'sync', 'service', 'candidate', 'arc')
+EXTERNAL_WORK = """e.ledger NOT IN ('inbox', 'research', 'sync', 'service', 'candidate', 'arc', 'checks')
                    AND e.actor NOT GLOB 'research:*'"""
 VISIBLE_TO_SHAPER = """NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject
                                     AND (i.state IN ('saved','dropped') OR (i.revisit_due_seq IS NULL AND i.revisit_at > ?)))"""
@@ -1621,6 +1621,7 @@ class Core:
             if caller.role == "chief":
                 from .research_threads import list_threads
 
+                failures = merge_checks.active(self.store.conn)
                 threads = list_threads(self.store, settings.name, since=start("chief:research"), peek=peek)
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
@@ -1719,6 +1720,11 @@ class Core:
             "runs": self._run_stats(),
             "through_seq": through,
         }
+        if caller.role == "chief":
+            result["merge_check_failures"] = failures
+            if compact:
+                for failure in failures:
+                    _preview(failure, "title")
         if compact:
             for entry in completions:
                 if "truncated" in _preview(entry, "summary"):
@@ -1933,6 +1939,17 @@ class Core:
         if upgrade_pending.is_pending(self.instance_dir):
             result["upgrade_pending"] = True
         return result
+
+    @handle("chief", writes=True)
+    def merge_check_dismiss(self, caller: Caller, seq: int) -> dict[str, Any]:
+        _require(type(seq) is int and 0 < seq < 2**63, "expected a merge check notice sequence")
+        with self.store.transaction():
+            failure = next((f for f in merge_checks.active(self.store.conn) if f["seq"] == seq), None)
+            _require(failure is not None, "no open merge check failure with that sequence")
+            event = self.store.append("merge_check_dismissed", actor=caller.actor, subject=failure["packet_id"],
+                                      payload={"notice_seq": seq})
+        return {"seq": event.seq, "notice_seq": seq, "state": "dismissed", "name": failure["name"],
+                "handle": failure["handle"], "pr_url": failure["pr_url"]}
 
     @handle("chief", writes=True)
     def packet_dismiss(self, caller: Caller, id: str, note: str, *, seen_through: int | None = None) -> dict[str, Any]:

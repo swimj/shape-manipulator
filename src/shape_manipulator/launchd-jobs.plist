@@ -70,6 +70,15 @@
 		<key>StartInterval</key>
 		<integer>60</integer>
 	</dict>
+	<key>check-merges</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>check-merges</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>60</integer>
+	</dict>
 	<key>compactor</key>
 	<dict>
 		<key>ProgramArguments</key>

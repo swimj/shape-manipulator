@@ -65,6 +65,11 @@ def _requests(db: sqlite3.Connection, after: int):
         checks += """ UNION ALL SELECT json_extract(landing,'$.progress_seq'), 'Landing needs you',
             handle, json_extract(landing,'$.reason'), NULL FROM packets
             WHERE json_extract(landing,'$.stage')='needs_you' AND updated_seq>:after"""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 56:
+        checks += """ UNION ALL SELECT DISTINCT e.seq, 'Check failed after merge', p.handle,
+            json_extract(e.payload,'$.name') || ' · ' || json_extract(e.payload,'$.pr_url'), NULL
+            FROM merge_failures f JOIN events e ON e.seq=f.notice_seq JOIN packets p ON p.id=e.subject
+            WHERE e.seq>:after AND f.cleared_seq IS NULL AND json_extract(e.payload,'$.prior_failure') IS NULL"""
     rows = db.execute(f"""
         SELECT CASE
             WHEN state='blocked' THEN max(blocked_seq, coalesce((

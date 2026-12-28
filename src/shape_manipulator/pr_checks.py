@@ -1,13 +1,16 @@
-"""Read current GitHub checks and failed Actions steps for a recorded project PR."""
+"""Read GitHub checks at a project PR's current head or at pinned merge commits."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import BinaryIO
+from typing import BinaryIO, Callable
+from urllib.parse import quote
 
 from . import config
 from .inspection import (
@@ -106,10 +109,7 @@ class _GitHub:
         pr = self.get(f"pulls/{self.number}")
         if not isinstance(pr["html_url"], str) or pr["html_url"].casefold() != self.url.casefold():
             raise PRReadError("GitHub returned a different PR from the one recorded")
-        sha = pr["head"]["sha"]
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
-            raise PRReadError("GitHub returned no valid PR head SHA")
-        return sha
+        return _sha(pr["head"]["sha"])
 
     def pages(self, sha: str, key: str):
         path = "check-runs?filter=latest&" if key == "check_runs" else "status?"
@@ -136,7 +136,7 @@ class _GitHub:
             actions = (run.get("app") or {}).get("slug") == "github-actions"
             yield {"id": f"check:{run['id']}", "name": self.clean(run["name"]),
                    "status": run["status"], "conclusion": run["conclusion"], "actions": actions,
-                   "link": self.clean(run.get("details_url") or run["html_url"])}, run
+                   "link": self.clean(run.get("details_url") or run.get("html_url") or self.url + "/checks")}, run
         for status in self.pages(sha, "statuses"):
             state = status["state"]
             yield {"id": f"status:{status['id']}", "name": self.clean(status["context"]),
@@ -201,6 +201,94 @@ def _result(check: dict) -> str | None:
         return None
     result = (check.get("conclusion") or check.get("state") or "").lower()
     return None if result in ("", "pending", "expected") else result
+
+
+def _sha(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
+        raise PRReadError("Expected a GitHub commit SHA")
+    return value
+
+
+@dataclass
+class CommitChecks:
+    pending: set[str] = field(default_factory=set)
+    passed: set[str] = field(default_factory=set)
+    failed: dict[str, dict] = field(default_factory=dict)
+    other: set[str] = field(default_factory=set)
+
+
+class CommitReader(_GitHub):
+    """Project-bound reads pinned to commits. Charge every page to the worker's budget."""
+
+    def __init__(self, cfg: config.Config, url: str, charge: Callable[[], None]):
+        if not cfg.project.get("github"):
+            charge()  # project_pr resolves the checkout's origin through gh.
+        super().__init__(cfg, url)
+        self.pr_prefix = self.url.removesuffix(self.number)
+        self.charge = charge
+
+    def get(self, path: str) -> dict:
+        self.charge()
+        return super().get(path)
+
+    def targets(self, saved: dict) -> dict:
+        """Fill missing GitHub fields without replacing known merge evidence."""
+        targets = dict(saved)
+        if not all(saved.get(k) for k in ("head", "base", "target")):
+            pr = self.get(f"pulls/{self.number}")
+            if pr["html_url"].casefold() != self.url.casefold() or pr["merged"] is not True:
+                raise PRReadError("Could not confirm the recorded merge")
+            for key, value in (("head", pr["head"]["sha"]), ("base", pr["merge_commit_sha"]),
+                               ("target", pr["base"]["ref"]), ("before", pr["base"]["sha"])):
+                if not targets.get(key):
+                    targets[key] = value
+        if not targets.get("before") or (targets["target"] != targets["branch"] and not targets.get("parent_checked")):
+            # A stacked PR can still name its old target. Use the actual parent
+            # of its landing, never the tip of that other branch.
+            base = _sha(targets["base"])
+            commit = self.get(f"git/commits/{base}")
+            if commit["sha"] != base:
+                raise PRReadError(STALE)
+            targets["before"] = commit["parents"][0]["sha"]
+            targets["parent_checked"] = True
+        return targets
+
+    def tip(self, branch: str) -> str:
+        ref = self.get("git/ref/heads/" + quote(branch, safe="/"))
+        if ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit":
+            raise PRReadError(STALE)
+        return _sha(ref["object"]["sha"])
+
+    def later(self, base: str, tip: str) -> bool:
+        result = self.get(f"compare/{_sha(base)}...{_sha(tip)}?per_page=1")
+        return (result["status"] == "ahead" and result["base_commit"]["sha"] == base
+                and result["merge_base_commit"]["sha"] == base)
+
+    def commit(self, sha: str) -> CommitChecks:
+        results = CommitChecks()
+        for check, raw in self.checks(_sha(sha)):
+            # Reruns get new IDs. Keep status contexts distinct from check runs
+            # and never let a passing namesake mask a failure or a pending job.
+            app = raw.get("app") or {}
+            identity = [check["id"].split(":")[0], app.get("id") or app.get("slug"), check["name"]]
+            key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            result = _result(check)
+            if result is None:
+                results.pending.add(key)
+            elif result == "success":
+                results.passed.add(key)
+            elif result in FAILURES:
+                name = "".join(c if c.isprintable() else " " for c in check["name"]).strip()
+                link = check["link"]
+                if (len(link) > 2048 or not link.isprintable() or "[redacted]" in link
+                        or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:/[^\s\\<>\"\x60]*)?", link)
+                        or link == self.url + "/checks"):
+                    link = self.url.split("/pull/")[0] + "/commit/" + sha
+                results.failed[key] = {"name": name[:256] or "Unnamed check", "link": link, "conclusion": result}
+            else:
+                results.other.add(key)
+        results.passed.difference_update(results.failed, results.pending, results.other)
+        return results
 
 
 def observation(cfg: config.Config, pr: dict) -> dict:

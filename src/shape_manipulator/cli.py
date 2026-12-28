@@ -163,7 +163,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
-    from . import conflicts, replies
+    from . import conflicts, merge_checks, replies
     from .core import LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
     from .dependencies import ordered_packets, pr_stacks
     from .projector import OPEN_PACKET
@@ -264,6 +264,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     out.extend([f"Next sync: {timing}" + (" (due)" if sync["due"] else ""), ""])
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
+    if failures := merge_checks.active(store.conn):
+        out.append("Needs you · checks after merge")
+        for f in failures:
+            out.extend([f"  {f['handle']} · {f['title']} · {merge_checks.label(f)} · {f['sha'][:10]}",
+                        f"    {f['detail']}  {f['link']}", f"    {f['pr_url']}",
+                        f"    Dismiss with sm -i {name} dismiss-check {f['seq']}"])
+        out.append("")
     if context := project_context.status(store, cfg.project):
         state = "bound" if context["bound"] else "unbound"
         out.append(f"Project context · {state} · version {context['version']}")
@@ -1034,6 +1041,22 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     elif sys.stdout.isatty():
         print("nothing to harvest")
     return 0
+
+
+def cmd_check_merges(args: argparse.Namespace) -> int:
+    from . import merge_checks
+
+    cfg = config.load()
+    with closing(_store(cfg)) as store:
+        try:
+            merge_checks.run_once(cfg, store, config.home())
+        except config.LockBusy:
+            pass
+    return 0
+
+
+def cmd_dismiss_check(args: argparse.Namespace) -> int:
+    return _invoke(args, config.load(), "chief", "merge_check_dismiss", {"seq": args.seq})
 
 
 def cmd_feedback(args: argparse.Namespace) -> int:
@@ -2383,6 +2406,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("harvest", "one instance", "record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
+    command("check-merges", "one instance", "follow checks on merged PRs and base commits").set_defaults(func=cmd_check_merges)
+
+    p = command("dismiss-check", "one instance", "dismiss a check failure after merge")
+    p.add_argument("seq", type=int, help="notice sequence shown by sm status")
+    p.set_defaults(func=cmd_dismiss_check)
 
     p = command("feedback", "one instance", "ask about an unjoined Codex hand-off, check it or revise an open PR")
     p.add_argument("packet", help="packet handle or full id")

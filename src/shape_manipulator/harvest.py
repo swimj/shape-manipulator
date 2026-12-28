@@ -367,6 +367,14 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 record["blurb"] = c["blurb"]
             kind = "packet_merged"
             payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
+            # Capture every final head, even if the branch later moves or disappears.
+            # The independent check job can fill gaps without delaying completion.
+            payload["check_targets"] = [
+                {"pr_url": pr["url"], "branch": proj.base, "target": pr.get("baseRefName"),
+                 "head": pr.get("headRefOid"), "base": (pr.get("mergeCommit") or {}).get("oid"),
+                 "before": pr.get("baseRefOid")}
+                for pr in merged
+            ]
             for key in ("completion_thread", "idea"):
                 if key in c:
                     payload[key] = c[key]
