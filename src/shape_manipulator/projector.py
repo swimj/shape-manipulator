@@ -1396,6 +1396,8 @@ def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
         return
     question = _str(e.payload.get("reason")) or (reply if outcome == "needs_decision" else None)
     push = {"pr_head": head, "pr_conflicting": 0} if head else {}
+    if head:
+        _follow_push(conn, e)
     branch, commit = _str(e.payload.get("base_branch")), _str(e.payload.get("base_commit"))
     if head and branch and commit:
         push.update(base_branch=branch, base_commit=commit)
@@ -1429,7 +1431,9 @@ def _landing_approved(conn: sqlite3.Connection, e: Event) -> None:
     for position, pr in enumerate(prs):
         landing = {"seq": e.seq, "position": position, "selected": e.subject, "base": base,
                    "pr_url": pr["pr_url"], "branch": pr["branch"], "head": pr["head"],
-                   "stage": "waiting", "reason": ""}
+                   "stage": "waiting", "reason": _str(pr.get("reason"))}
+        if parent_seq := _seq(pr.get("parent_seq")):
+            landing["parent_seq"] = parent_seq
         conn.execute("UPDATE packets SET landing=?,updated_seq=? WHERE id=?", (_json(landing), e.seq, pr["id"]))
 
 
@@ -1461,18 +1465,43 @@ def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
                 restack_note=_str(e.payload.get("note")), restack_attention=int(bool(e.payload.get("attention"))))
 
 
+def landing_head(approval: dict, e: Event) -> str:
+    """Advance only an exact lease on this same PR. Never adopt a recognized outside rebase."""
+    push = e.payload
+    head = approval["head"]
+    result = _str(push.get("result"))
+    if not result or push.get("pr_url") != approval["pr_url"] or push.get("branch") != approval["branch"]:
+        return head
+    if e.kind == "pr_restacked":
+        if push.get("method") not in ("mechanical", "agent"):
+            return head
+        # Mechanical and historical verified restacks pin a single lease.
+        if "push_path" not in push:
+            return result if push.get("lease") == head else head
+    elif (e.kind not in ("pr_feedback_finished", "pr_check_fix_finished")
+          or push.get("outcome") != "fixed" or push.get("reason") or push.get("merged")):
+        return head
+    path = _list(push.get("push_path"))
+    if path and path[0] == push.get("lease") and path[-1] == result and head in path:
+        return result
+    return head
+
+
+def _follow_push(conn: sqlite3.Connection, e: Event) -> None:
+    row = conn.execute("SELECT landing FROM packets WHERE id=? AND landing IS NOT NULL", (e.subject,)).fetchone()
+    if row:
+        approval = json.loads(row[0])
+        head = landing_head(approval, e)
+        if head != approval["head"]:
+            conn.execute("UPDATE packets SET landing=json_set(landing,'$.head',?) WHERE id=?", (head, e.subject))
+
+
 @_on("pr_restacked")
 def _restacked(conn: sqlite3.Connection, e: Event) -> None:
     boundary = {} if e.payload.get("stacked") is False else {"base_commit": _str(e.payload.get("base_commit"))}
     _set_packet(conn, e, **boundary, pr_head=_str(e.payload.get("result")) or None, pr_conflicting=0,
                 base_branch=_str(e.payload.get("base_branch")), restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
-    # Only a verified push from the exact approved lease transfers approval.
-    if e.payload.get("method") in ("mechanical", "agent") and _str(e.payload.get("result")):
-        conn.execute("""UPDATE packets SET landing=json_set(landing,'$.head',?)
-            WHERE id=? AND json_extract(landing,'$.head')=? AND json_extract(landing,'$.pr_url')=?
-            AND json_extract(landing,'$.branch')=?""",
-                     (e.payload["result"], e.subject, _str(e.payload.get("lease")),
-                      _str(e.payload.get("pr_url")), _str(e.payload.get("branch"))))
+    _follow_push(conn, e)
     if _str(e.payload.get("comment")):
         conn.execute("INSERT INTO restack_comments(seq,packet_id,pr_url,body) VALUES (?,?,?,?)",
                      (e.seq, e.subject, _str(e.payload.get("pr_url")), e.payload["comment"]))

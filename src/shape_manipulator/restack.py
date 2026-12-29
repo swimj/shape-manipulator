@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -499,6 +500,35 @@ class Restack:
         if remote != job["lease"]:
             raise RetryLater("GitHub and origin disagree on the PR head")
 
+    def agent_push_path(self, p: dict, job: dict, result: agents.RunResult) -> list[str]:
+        """Freeze positive push evidence under the original turn's checkout locks.
+
+        A local HEAD matching GitHub could just be a fetch and reset. Require
+        Git's origin tracking log to connect the turn's result to its lease
+        through local pushes only. Missing or ambiguous history fails closed.
+        """
+        head = job.get("result")
+        if (not head or head == job["lease"] or not result.turn_id or result.run_id != job["run_id"]
+                or job.get("turn_id", result.turn_id) != result.turn_id or not job.get("agent_push")):
+            return []
+        try:
+            history = self.git(Path(p["worktree"]), "reflog", "show", "-n", "32", "--format=%H %gs",
+                               "refs/remotes/origin/" + job["branch"]).splitlines()
+        except (CommandError, OSError, subprocess.TimeoutExpired):
+            return []
+        if not history or history[0].partition(" ")[0] != head:
+            return []
+        # Justin can approve between two pushes of the same turn.
+        path = []
+        for line in history:
+            commit, _, action = line.partition(" ")
+            path.append(commit)
+            if commit == job["lease"]:
+                return path[::-1]
+            if action != "update by push":
+                return []
+        return []
+
     def _confirm_heads(self, p: dict, pr: dict, parent: dict, parent_pr: dict) -> None:
         """Recheck the two PR snapshots and live refs after the ancestry checks."""
         refs = {}
@@ -687,6 +717,8 @@ class Restack:
         return self.record_result(p, job, pr, head)
 
     def verify_push(self, p: dict, job: dict, pr: dict) -> str:
+        if job.get("question"):
+            raise CommandError("The agent needs your decision")
         if pr["state"] not in ("OPEN", "MERGED") or pr.get("isCrossRepository") is not False:
             raise CommandError("The PR was closed or its repository changed")
         if pr["baseRefName"] not in (job["prior_target"], job["base_branch"]):
@@ -714,7 +746,9 @@ class Restack:
             if self.remote_heads(p, ref).get(ref) != head:
                 raise CommandError("Could not verify the agent's PR head on origin")
         self.verify_history(job, head)
-        return self.record_result(p, job, pr, head)
+        # A turn recovered without push evidence can still finish the
+        # restack, but cannot carry an approval to a different commit.
+        return self.record_result(p, {**job, "push_path": job.get("push_path", [])}, pr, head)
 
     def verify_history(self, job: dict, head: str) -> None:
         if not self.is_ancestor(job["base_commit"], head):
@@ -923,6 +957,8 @@ If you need a decision or cannot safely finish, stop and explain the blocker and
                     raise CommandError(result.text or f"Agent exited with {result.exit_code}")
                 if structured:
                     verify = pr_feedback.verification_job(self, p, job, result)
+                    if p["merge_policy"] == "review" and verify.get("outcome") == "fixed":
+                        verify["push_path"] = self.agent_push_path(p, verify, result)
                     with self.store.transaction():
                         agents.record(self.store, plan, result)
                         name = "Check fix" if job["kind"] == "check_fix" else "PR feedback"
@@ -933,6 +969,10 @@ If you need a decision or cannot safely finish, stop and explain the blocker and
                     head = self.git(wt, "for-each-ref", "--format=%(objectname)", ref)
                     verify = {**job, "stage": "verify", "method": "agent", "result": head or None,
                               "reply": (" | ".join(result.asked) or result.text.strip())[:500]}
+                    if p["merge_policy"] == "review":
+                        verify["push_path"] = self.agent_push_path(p, verify, result)
+                        if result.asked:
+                            verify["question"] = True
                     note = f"Agent finished · waiting to verify the push onto {job['base_branch']}"
                     with self.store.transaction():
                         agents.record(self.store, plan, result)
