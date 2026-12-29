@@ -340,14 +340,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     stacks = pr_stacks(packets)
     by_id = {p["id"]: p for p in packets}
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
-    restack_attention = [p for p in packets if p["state"] in ("pr_open", "merge_blocked") and p["restack_attention"]]
+    # The landing row also shows the PR turn, its reply and any question.
+    outside_landing = [p for p in packets if not p["landing"]]
+    restack_attention = [p for p in outside_landing if p["state"] in ("pr_open", "merge_blocked") and p["restack_attention"]]
     stopped = [p for p in packets if p["dependency_issue"]]
-    responding = [p for p in packets if feedback_stage(p)]
-    feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
-    check_jobs = [p for p in packets if (p["check_fix"] or {}).get("stage")]
+    responding = [p for p in outside_landing if feedback_stage(p)]
+    feedback_stopped = [p for p in outside_landing if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
+    check_jobs = [p for p in outside_landing if (p["check_fix"] or {}).get("stage")]
     landings = [p for p in packets if p["landing"]]
-    rebasing = [p for p in packets if conflicts.rebase_stage(p) and not p["landing"]]
-    check_stopped = [p for p in packets if (p["check_fix"] or {}).get("attention")
+    rebasing = [p for p in outside_landing if conflicts.rebase_stage(p)]
+    check_stopped = [p for p in outside_landing if (p["check_fix"] or {}).get("attention")
                      and p["state"] in ("pr_open", "merge_blocked") and p not in restack_attention + feedback_stopped]
     grouped = stacked.union(p["id"] for p in stopped + restack_attention + responding + feedback_stopped
                             + check_jobs + check_stopped + rebasing + landings)
@@ -1136,24 +1138,39 @@ def cmd_rebase(args: argparse.Namespace) -> int:
 
 
 def cmd_land(args: argparse.Namespace) -> int:
-    from .agents import call_and_wake
+    from . import agents, landing
 
     cfg = config.load()
     core = _core(cfg)
     caller = Caller("chief", "human:land")
+
+    def show(pr: dict, label: str = "") -> None:
+        print(f"{label}{pr['handle']} · {pr['pr_url']}")
+        if pr["reason"]:
+            print("  " + pr["reason"])
+        if pr["failed"]:
+            print("  Failed checks · " + ", ".join(pr["failed"]))
+
+    def refusals(problems: list[dict]) -> None:
+        for problem in problems:
+            print(f"Couldn't queue {problem['ref']} · {problem['reason']}", file=sys.stderr)
+
     with closing(core.store):
-        if args.cancel:
-            _print(core.pr_land_cancel(caller, args.packet))
+        if args.cancel or args.preview:
+            if len(args.packet) != 1:
+                raise HandleError("Use one packet or PR with --preview or --cancel")
+            action = core.pr_land_cancel if args.cancel else core.pr_land_preview
+            _print(action(caller, args.packet[0]))
             return 0
-        plan = core.pr_land_preview(caller, args.packet)
-        if args.preview:
-            _print(plan)
-            return 0
-        for pr in plan["prs"]:
-            print(f"{pr['handle']} · {pr['pr_url']} · {pr['head']}")
-            if pr["failed"]:
-                print("  Failed checks · " + ", ".join(pr["failed"]))
-        print("sm will squash in this order without waiting for optional checks. Verified rebases continue automatically.")
+        plans, rejected = landing.prepare(cfg, core.store, core.instance_dir, args.packet)
+        refusals(rejected)
+        members = {pr["id"]: pr for plan in plans for pr in plan["prs"]}
+        for pr in members.values():
+            show(pr)
+        if not any(not pr.get("existing") for pr in members.values()):
+            return int(bool(rejected))
+        print("sm waits for current work and squashes when GitHub allows. Optional checks can fail. "
+              "Verified rebases and agent pushes keep approval. Outside pushes stop it. New feedback cancels it.")
         try:
             answer = input("Approve background landing? [y/N] ")
         except EOFError:
@@ -1161,9 +1178,18 @@ def cmd_land(args: argparse.Namespace) -> int:
         if answer.strip().lower() not in ("y", "yes"):
             print("No landing approved.")
             return 0
-        call_and_wake(core, cfg, caller, "pr_land", {"id": args.packet, "revision": plan["revision"]})
-        print(f"Waiting to land. Cancel with sm -i {cfg.name} land {args.packet} --cancel")
-        return 0
+        refs = [plan["prs"][-1]["id"] for plan in plans]
+        result = landing.queue(config.load(), core, caller.actor, refs, confirmed=plans)
+        if result["prs"]:
+            agents.wake_after(core, cfg, "pr_land", {}, result)
+        for pr in result["prs"]:
+            show(pr, "Queued · ")
+        for pr in result["existing"]:
+            show(pr, "Already queued · ")
+        refusals(result["rejected"])
+        if result["prs"]:
+            print(f"Cancel with sm -i {cfg.name} land <handle> --cancel")
+        return int(bool(rejected or result["rejected"]))
 
 
 def cmd_link(args: argparse.Namespace) -> int:
@@ -2446,8 +2472,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--revision", help="confirmed landing preview revision")
     p.set_defaults(func=cmd_decide)
 
-    p = command("land", "one instance", "approve a review PR and its open ancestors for background landing")
-    p.add_argument("packet", help="packet handle or full id")
+    p = command("land", "one instance", "queue review PRs and their open parents for background landing")
+    p.add_argument("packet", nargs="+", help="packet handles, full IDs, PR numbers or PR links")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="print the live PRs, heads and failures as JSON")
     mode.add_argument("--cancel", action="store_true", help="withdraw the unsubmitted part of this landing")

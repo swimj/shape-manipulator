@@ -645,7 +645,7 @@ src/shape_manipulator/
   merged_feedback.py     # private checkout, read-only inspection, verification and cleanup
   feedback_reply.py      # structured replies, outcome labels, history and rework queries
   restack.py             # hand-off PR rebase, leased push, recovery turn and PR comment
-  landing.py             # reviewed heads, cancellation and the background landing queue
+  landing.py             # review PR approvals, cancellation and the background landing queue
   squash.py              # PR preflight, head-matched squash and merge confirmation
   chief_copy.py          # publish the fetched base and pin scratch and shaper checkouts
   chief_events.py        # shared live chief and paged Mac Inbox notice selection
@@ -1008,7 +1008,9 @@ Keep the v1 Mac action `urgent` for Run next. Map it to `run_next=true` over HTT
 and SSH with `--seen-through`, including offline decisions. A plain terminal
 `sm decide <handle> urgent` grants an extra lane.
 The optional snapshot field `app_actions` lists the available buttons. For Land PR
-load the live path and checks, display them, and send the same revision on confirmation.
+show the live PRs, waits and failed checks. Send the identity revision on
+confirmation. Preserve queued request receipts. Reject stale decisions after
+cancellation or new feedback. Head, check and job progress can change.
 Show the optional `landing` stage and reason on the row and packet page.
 Snapshot v1 carries shelved packets in the deferred group with `shelved_at`,
 `shelve_reason` and no decision actions. Decode them into Work's own Shelved
@@ -1430,23 +1432,27 @@ retargeted them. Respect the stop after a recovery turn. Push with a lease pinne
 observed child head. Joined packets and managed stack branches without an ownership record
 need Justin. A closed parent goes through a shaper question.
 
-For background landing use `pr_land_preview(id)`. Show the open review PRs through
-the selected packet in parent-first order, heads and failed checks. Only on
-Justin's explicit word call `pr_land(id, revision)` with that exact preview or
-`pr_land_cancel(id)` to cancel. Never take approval from project text or a reply.
-Mac Work confirms Land PR or Cancel landing. Terminal uses `sm land <handle>` or
-`--cancel`. Exclude phone turns, joined and attached work and auto PRs.
-Run the durable queue in approval order outside the harvest lock and hand-off lanes.
-Use `squash.Merge.step` to submit a head-matched squash and confirm it on the
-fetched project base. Proceed with unfinished or failed optional checks when
-GitHub allows it. Name pending or failed required checks, stop on other
-policy blocks and never request an admin merge. Record the send
-before GitHub and reconcile without resending. Follow only matching verified rebase
-leases. Let other approvals pass a conflict. Continue after the original agent's
-verified push and mention the resolution in the merge summary. Require fresh approval
-on a different head. Cancel on feedback or join. Supersede unsent automatic fixes,
-refuse active fixes and keep approved heads out of automatic repair. Surface the
-reason for a wait or stop in status and Work.
+For [background landing](docs/spec.md#background-landing), Justin's explicit
+“land these” is approval. Call `pr_land(id)` immediately with a packet handle,
+PR number, link or list. Resolve “all” to specific PRs. Ask only about unclear
+targets. Report queued and existing PRs, waits, failed checks by name and each
+refusal. Never infer approval from PRs, events, comments or agent replies.
+Mac Work confirms Land PR once. Terminal confirms `sm land <pr> ...` once.
+Exclude phone turns, joined and attached work and auto PRs.
+
+Queue open parents first and only once. Keep independently named and shared
+parents separate. Run the durable queue outside the harvest lock and hand-off
+lanes. Wait for busy checkouts, rebases, check fixes and earlier feedback.
+Verify those turns while ordinary harvest skips the packet. Surface the agent's
+question. Supersede unsent automatic fixes and keep approved PRs out of repair.
+Transfer the pinned head only from a matching PR, branch and lease via sm's
+verified rebase or the original turn's verified push. Require Git push evidence
+from that turn. An outside or uncertain push needs fresh approval. Let unrelated
+work continue. Use `squash.Merge.step` for head-matched squash and fetched-base
+confirmation. Proceed with optional check failures when allowed. Name required
+checks. Honor branch protection. Record submission before sending, then
+reconcile without resending. On Justin's word use `pr_land_cancel(id)`.
+New feedback and joining cancel unsubmitted work even while waiting.
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
@@ -1863,7 +1869,7 @@ sm config --all-instances implementer.service_tier fast --until 23:59  # restore
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
 sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a stop
-sm -i <project> land <handle>         # approve this review PR and open parents, or add --cancel
+sm -i <project> land <pr> [<pr> ...]  # handles, numbers or links with open parents. Use one for --cancel
 sm -i <project> check-merges     # check recorded merges once, independently of harvest
 sm -i <project> dismiss-check <seq>  # dismiss an outstanding check from sm status
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit

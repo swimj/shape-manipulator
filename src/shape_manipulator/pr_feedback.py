@@ -52,7 +52,7 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
     with store.transaction():
         p = core._packet(ref)
         if p["landing"]:
-            result = cancel(core, actor, ref, reason="New PR feedback")
+            result = cancel(core, actor, p["id"], reason="New PR feedback")
             if result["state"] != "cancelled":
                 raise CommandError("Merge already submitted. Wait for harvest before asking about the merge.")
     _check_available(p)
@@ -92,7 +92,7 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
         job.update(worktree_head=local_head, allow_edits=follow_up)
         with store.transaction():
             if core._packet(pid)["landing"]:
-                cancel(core, actor, ref, reason="New PR feedback")
+                cancel(core, actor, pid, reason="New PR feedback")
             event = store.append("pr_feedback_requested", actor=actor, subject=pid, payload={"message": message, "job": job})
     launchd.kick_dispatcher(home)
     return {"id": pid, "seq": event.seq, "status": "queued"}
@@ -223,7 +223,9 @@ def verification_job(stack: Restack, p: dict, job: dict, result: agents.RunResul
     name = "check fix" if automatic else "PR feedback"
     outcome, reply = feedback_reply.parse(result.text, check_fix=automatic)
     verify = {**job, "stage": "verify", "outcome": outcome, "reply": reply or " | ".join(result.asked)}
-    if result.exit_code:
+    if result.asked and outcome != "needs_decision" and p["merge_policy"] == "review":
+        verify["error"] = " | ".join(result.asked)
+    elif result.exit_code:
         verify["error"] = f"{name} turn failed (exit {result.exit_code})"
     elif not outcome:
         verify["error"] = f"Missing or unreadable {name} outcome or reply"
@@ -250,6 +252,8 @@ def finish(stack: Restack, p: dict, job: dict, *, head: str | None = None, reaso
     stack.store.append(kind, actor=stack.actor, subject=p["id"], payload={
         "request_seq": job["request_seq"], "result": head, "reason": reason,
         "outcome": outcome, "reply": job.get("reply") or job.get("last_message"),
+        **({k: job[k] for k in ("pr_url", "branch", "lease", "push_path")}
+           if head and job.get("push_path") else {}),
         **({"head": job["lease"]} if automatic else {}),
         **({"base_branch": stack.project.base, "base_commit": base_commit} if base_commit else {}),
         **({"merged": True} if job.get("merged") else {}),
@@ -298,6 +302,10 @@ def verify(stack: Restack, p: dict, job: dict) -> str:
         return finish(stack, p, job, reason="Agent reported a fix but the PR head did not change")
     if local != head:
         return finish(stack, p, job, reason="PR head differs from the PR turn's commit")
+    if job.get("push_path") and pr["state"] == "OPEN":
+        ref = "refs/heads/" + p["branch"]
+        if stack.remote_heads(p, ref).get(ref) != head:
+            return finish(stack, p, job, reason="Origin differs from the PR turn's commit. Review the push.")
     boundary = None
     if landing:
         merge, tip = landing

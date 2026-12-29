@@ -90,7 +90,7 @@ def test_review_policy_required_at_approval_and_submission(handoffs):
     assert core.store.verify() == []
 
 
-def test_new_commit_invalidates_approval_and_preview(stack, monkeypatch):
+def test_outside_commit_stops_landing_and_old_confirmation_cannot_reapprove(stack, monkeypatch):
     cfg, core, home, gh, root, child = stack
     monkeypatch.setattr(landing, "run_cmd", lambda *a, timeout, **kw: gh(*a, **kw))
     old = core.pr_land_preview(CHIEF, child)
@@ -113,10 +113,13 @@ def test_cancel_and_feedback(stack):
     assert core.pr_land_cancel(CHIEF, child)["prs"] == [p["url"] for p in gh.prs]
     approve(stack, child)
     pr_feedback.request(cfg, core.store, home, root, "Can we simplify this?", CHIEF.actor, cmd=gh)
-    with pytest.raises(HandleError, match="feedback"):
-        approve(stack, child)
     tick(stack)
     assert not merges(gh) and all(not core._packet(pid)["landing"] for pid in (root, child))
+    assert "feedback" in approve(stack, child)["prs"][0]["reason"]
+    tick(stack)
+    assert not merges(gh)
+    assert core.pr_land_cancel(CHIEF, child)["prs"] == [p["url"] for p in gh.prs]
+    assert core._packet(root)["restack_job"]["kind"] == "feedback"
     assert core.store.verify() == []
 
 
@@ -250,17 +253,23 @@ def test_mac_confirmation_and_receipt(handoffs, monkeypatch):
         assert plan["prs"][0]["failed"] == ["style"]
         body = decision(seq, "land", revision=plan["revision"])
         gh.prs[0]["statusCheckRollup"] = []
-        assert client.post(path + "/decision", json=body).json() == {"error": "stale_packet"}
-        plan = client.get(path + "/landing").json()
-        body = decision(seq, "land", revision=plan["revision"], request_id="confirm")
+        advance(core, pid)
+        core.store.append("pr_checks_changed", actor="harvester", subject=pid,
+                          payload={"head": gh.head(gh.prs[0]["headRefName"]), "failed": []})
         result = client.post(path + "/decision", json=body).json()
-        assert result == {"state": "waiting", "applied": True, "seq": seq + 1}
+        assert result == {"state": "waiting", "applied": True, "seq": seq + 2}
+        assert core._packet(pid)["landing"]["head"] != plan["prs"][0]["head"]
         assert snapshot(cfg)["packets"][0]["app_actions"] == ["cancel-landing"]
-        cancel = decision(seq + 1, "cancel-landing")
+        cancel = decision(result["seq"], "cancel-landing")
         assert client.post(path + "/decision", json=cancel).json()["state"] == "cancelled"
         assert client.post(path + "/decision", json=body).json() == result
         assert core._packet(pid)["landing"] is None
-        body.update(request_id="again", seen_through=core.store.max_seq())
+        for key, seen in [("late-original", seq), ("stale-preview", core.store.max_seq())]:
+            stale = dict(body, request_id=key, seen_through=seen)
+            assert client.post(path + "/decision", json=stale).json() == {"error": "stale_packet"}
+            assert core._packet(pid)["landing"] is None
+        body.update(request_id="again", seen_through=core.store.max_seq(),
+                    revision=client.get(path + "/landing").json()["revision"])
         assert client.post(path + "/decision", json=body).json()["state"] == "waiting"
         harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
         assert merges(gh) == [1]
@@ -386,7 +395,7 @@ def test_restart_after_leased_push(stack):
     assert core.store.verify() == []
 
 
-def test_chief_mcp_revision_and_cancel(handoffs, monkeypatch):
+def test_chief_mcp_direct_approval_and_cancel(handoffs, monkeypatch):
     from test_mcp_server import TOKENS, call, free_port, payload, serving
 
     cfg, core, home, gh = handoffs
@@ -395,12 +404,13 @@ def test_chief_mcp_revision_and_cancel(handoffs, monkeypatch):
     cfg.port = free_port()
     monkeypatch.setattr(landing, "run_cmd", lambda *a, timeout, **kw: gh(*a, **kw))
     with serving(cfg, core):
-        plan = payload(call(cfg, "chief", "pr_land_preview", {"id": pid}))
-        request = {"id": pid, "revision": plan["revision"]}
+        request = {"id": core._packet(pid)["handle"]}
         assert call(cfg, "shaper", "pr_land", request).is_error
         assert payload(call(cfg, "chief", "pr_land", request))["state"] == "waiting"
         assert payload(call(cfg, "chief", "pr_land_cancel", {"id": pid}))["state"] == "cancelled"
-        assert payload(call(cfg, "chief", "pr_land", request))["state"] == "waiting"
+        assert payload(call(cfg, "chief", "pr_land", {"id": 1}))["state"] == "waiting"
+        assert payload(call(cfg, "chief", "pr_land_cancel", {"id": "#1"}))["state"] == "cancelled"
+        assert payload(call(cfg, "chief", "pr_land", {"id": gh.prs[0]["url"]}))["state"] == "waiting"
     tick((*handoffs, None, None))
     assert merges(gh) == [1] and core.store.verify() == []
 
@@ -617,4 +627,203 @@ def test_landing_after_github_squashes(stack, complete):
         assert merges(gh) == [3]
         assert git("rev-parse", "HEAD^", cwd=core._packet(child)["worktree"]).strip() == middle["mergeCommit"]["oid"]
     assert all(core._packet(pid)["state"] == "merged" for pid in (root, parent, child))
+    assert core.store.verify() == []
+
+
+def test_batch_lands_five_named_prs_with_shared_parent_and_one_refusal(stack, monkeypatch):
+    from test_mcp_server import TOKENS, call, free_port, payload, serving
+
+    cfg, core, home, gh, root, child = stack
+    sibling = open_layer(cfg, core, home, gh, "sibling", root)
+    other, another, invalid = [open_handoff(stack[:4], name) for name in ("other", "another", "joined")]
+    core.store.append("run_joined", actor="human", subject=invalid)
+    gh.prs[1]["statusCheckRollup"] = [{"name": "Optional style", "conclusion": "FAILURE"}]
+    monkeypatch.setattr(landing, "run_cmd", lambda *a, timeout, **kw: gh(*a, **kw))
+    cfg.tokens = dict(TOKENS)
+    cfg.port = free_port()
+    with serving(cfg, core):
+        refs = [core._packet(child)["handle"], "#6", gh.prs[2]["url"], 1, "4", another]
+        result = payload(call(cfg, "chief", "pr_land", {"id": refs}))
+    assert [pr["id"] for pr in result["prs"]] == [root, child, sibling, other, another]
+    assert result["prs"][1]["failed"] == ["Optional style"]
+    refusal, = result["rejected"]
+    assert refusal["ref"] == "#6" and "unjoined" in refusal["reason"]
+    assert len(core.store.events(kinds=["pr_landing_approved"])) == 5
+    core.store.rebuild_index()
+    tick(stack)
+    assert merges(gh) == [1, 2, 3, 4, 5]
+    assert gh.prs[-1]["state"] == "OPEN" and core.store.verify() == []
+
+
+def test_existing_parent_approval_waits_and_cannot_be_replaced(stack):
+    cfg, core, home, gh, root, child = stack
+    with agents.locked(home, f"thread-{root}"):
+        first = approve(stack, root)
+        assert "busy checkout" in first["prs"][0]["reason"]
+        result = landing.queue(cfg, core, CHIEF.actor, [child, root, "#2"], cmd=gh)
+        assert [pr["id"] for pr in result["prs"]] == [child]
+        assert result["existing"][0]["existing"] == first["seq"]
+        landing.run_once(cfg, core.store, home, cmd=gh)
+        assert not merges(gh)
+        core.pr_land_cancel(CHIEF, root)
+    tick(stack)
+    assert not merges(gh) and core._packet(child)["landing"]["stage"] == "needs_you"
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("action", ["finish", "cancel", "feedback", "outside"])
+def test_busy_approval_does_not_block_other_prs(handoffs, action):
+    cfg, core, home, gh = handoffs
+    a, b = [open_handoff(handoffs, n) for n in ("one", "two")]
+    with agents.locked(home, f"implementer-{a}"):
+        result = landing.queue(cfg, core, CHIEF.actor, [a, b], cmd=gh)
+        assert "busy checkout" in result["prs"][0]["reason"]
+        core.store.rebuild_index()
+        landing.run_once(cfg, core.store, home, cmd=gh)
+        assert merges(gh) == [2]
+        if action == "cancel":
+            assert core.pr_land_cancel(CHIEF, "#1")["prs"] == [gh.prs[0]["url"]]
+        elif action == "feedback":
+            pr_feedback.request(cfg, core.store, home, a, "Please check again.", CHIEF.actor, cmd=gh)
+        elif action == "outside":
+            advance(core, a)
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    if action == "finish":
+        assert merges(gh) == [2, 1]
+    else:
+        assert merges(gh) == [2]
+        if action == "outside":
+            assert "outside push" in core._packet(a)["landing"]["reason"]
+        else:
+            assert not core._packet(a)["landing"]
+    assert core.store.verify() == []
+
+
+def test_cli_confirms_multiple_current_heads_once_and_reports_failure(handoffs, monkeypatch, capsys):
+    cfg, core, home, gh = handoffs
+    a, b = [open_handoff(handoffs, n) for n in ("one", "two")]
+    monkeypatch.setattr(landing, "run_cmd", lambda *a, timeout, **kw: gh(*a, **kw))
+    prompts = []
+
+    def confirm(prompt):
+        prompts.append(prompt)
+        advance(core, a)
+        gh.prs[0]["statusCheckRollup"] = [{"context": "new-failure", "state": "FAILURE"}]
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli.main(["land", "#1", "9999", gh.prs[1]["url"], b]) == 1
+    output = capsys.readouterr()
+    assert "9999" in output.err and len(prompts) == 1
+    assert "new-failure" in output.out and output.out.count("Queued ·") == 2
+    assert core._packet(a)["landing"]["head"] == gh.head(gh.prs[0]["headRefName"])
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1, 2] and core.store.verify() == []
+
+
+def test_approve_mid_mechanical_rebase(handoffs):
+    from shape_manipulator import restack
+
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "one")
+    commit_file(gh.repo, "base", "update")
+    git("push", "origin", "main", cwd=gh.repo)
+
+    def approve_during_push(argv, **kwargs):
+        if argv[:2] == ["git", "push"]:
+            assert "land" in snapshot(cfg)["packets"][0]["app_actions"]
+            result = approve(handoffs, pid)
+            assert "rebase" in result["prs"][0]["reason"]
+            landing.run_once(cfg, core.store, home, cmd=gh)
+            assert not merges(gh)
+        return gh(argv, **kwargs)
+
+    restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=approve_during_push)
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1] and core.store.verify() == []
+
+
+def test_legacy_approval_rebuilds_and_submits_once(handoffs):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "one")
+    p = core._packet(pid)
+    member = {k: p[k] for k in ("id", "handle", "pr_url", "branch")}
+    member.update(head=p["pr_head"], failed=[])
+    core.store.append("pr_landing_approved", actor=CHIEF.actor, subject=pid, payload={"base": "main", "prs": [member]})
+    for _ in range(2):
+        core.store.rebuild_index()
+        landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1] and core.store.verify() == []
+
+
+def test_approval_read_races_verification_or_feedback(handoffs):
+    from shape_manipulator import restack
+
+    cfg, core, home, gh = handoffs
+    a, b = [open_handoff(handoffs, n) for n in ("one", "two")]
+    commit_file(gh.repo, "base", "advance")
+    git("push", "origin", "main", cwd=gh.repo)
+    before = core._packet(a)["pr_head"]
+
+    def interleave(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:4] == ["gh", "pr", "view", "1"]:
+            restack.request_rebase(cfg, core.store, home, a, CHIEF.actor, cmd=gh)
+        elif argv[:4] == ["gh", "pr", "view", "2"]:
+            pr_feedback.request(cfg, core.store, home, b, "Please revise", CHIEF.actor, cmd=gh)
+        return result
+
+    result = landing.queue(cfg, core, CHIEF.actor, [a, b], cmd=interleave)
+    assert [pr["id"] for pr in result["prs"]] == [a]
+    assert result["rejected"][0]["ref"] == gh.prs[1]["url"]
+    assert core._packet(a)["landing"]["head"] == gh.head(gh.prs[0]["headRefName"]) != before
+    assert not core._packet(b)["landing"] and core._packet(b)["restack_job"]["kind"] == "feedback"
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1] and core.store.verify() == []
+
+
+def test_outside_push_stops_only_its_branch_in_batch(stack):
+    cfg, core, home, gh, root, child = stack
+    sibling = open_layer(cfg, core, home, gh, "sibling", root)
+    other = open_handoff(stack[:4], "other")
+    foreign = "https://gh/o/other/pull/2"
+    result = landing.queue(cfg, core, CHIEF.actor, [child, sibling, foreign, other], cmd=gh)
+    assert [pr["id"] for pr in result["prs"]] == [root, child, sibling, other]
+    assert [error["ref"] for error in result["rejected"]] == [foreign]
+    advance(core, child)
+    core.store.rebuild_index()
+    tick(stack)
+    assert merges(gh) == [1, 3, 4]
+    item = core._packet(child)["landing"]
+    assert item["stage"] == "needs_you" and "outside push" in item["reason"]
+    assert core.store.verify() == []
+
+
+def test_confirmation_predating_cancellation_on_another_stack_member_is_stale(stack):
+    cfg, core, home, gh, root, child = stack
+    old = landing.preview(cfg, core.store, home, root, cmd=gh)
+    approve(stack, child)
+    core.pr_land_cancel(CHIEF, child)
+    current = landing.preview(cfg, core.store, home, root, cmd=gh)
+    for revision, seen in ((old["revision"], current["through_seq"]), (current["revision"], old["through_seq"])):
+        with pytest.raises(PacketChanged):
+            landing.approve(core, "human:app", current, revision, seen)
+    assert not core._packet(root)["landing"] and core.store.verify() == []
+
+
+def test_offline_confirmation_cannot_restore_parent_withdrawn_by_join(stack):
+    cfg, core, home, gh, root, child = stack
+    sibling = open_layer(cfg, core, home, gh, "sibling", root)
+    first = approve(stack, child)
+    offline = landing.preview(cfg, core.store, home, sibling, cmd=gh)
+    assert offline["prs"][0]["existing"] == first["seq"]
+    core.store.append("run_joined", actor="human", subject=child)
+    core.store.rebuild_index()
+    current = landing.preview(cfg, core.store, home, sibling, cmd=gh)
+    with pytest.raises(PacketChanged):
+        landing.approve(core, "human:app", current, offline["revision"], offline["through_seq"])
+    assert not any(core._packet(pid)["landing"] for pid in (root, child, sibling))
     assert core.store.verify() == []

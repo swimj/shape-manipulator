@@ -528,7 +528,7 @@ def test_old_index_reads_and_replays_before_observation(live):
     assert core.store.verify() == []
 
 
-def test_landing_refuses_running_fix_even_if_checks_turn_green(stack):
+def test_landing_waits_for_running_fix_even_if_checks_turn_green(stack):
     from shape_manipulator.dispatch import _claim_next
 
     cfg, core, home, gh, root, child = stack
@@ -537,8 +537,12 @@ def test_landing_refuses_running_fix_even_if_checks_turn_green(stack):
     claim = _claim_next(cfg, core.store, home, "dispatcher", (), ())
     assert claim.packet["id"] == root and claim.packet["restack_job"]["stage"] == "agent"
     gh.prs[0]["statusCheckRollup"] = [PASS]
-    with pytest.raises(HandleError, match="pending check_fix"):
-        landing.preview(cfg, core.store, home, child, cmd=gh)
+    assert "land" in next(p for p in snapshot(cfg)["packets"] if p["id"] == root)["app_actions"]
+    result = approve_landing(stack, child)
+    assert "check fix" in result["prs"][0]["reason"]
+    tick(stack)
+    assert core._packet(root)["restack_job"]["stage"] == "agent"
+    assert core._packet(root)["landing"]["stage"] == "waiting"
     assert all(pr["state"] == "OPEN" for pr in gh.prs)
 
 
@@ -563,4 +567,67 @@ def test_approval_during_harvest_prevents_fixes_on_the_whole_path(stack, monkeyp
         assert packet["check_fix"]["failed"] == ["mac"]
         assert packet["restack_job"] is None
     assert not core.store.events(kinds=["pr_check_fix_requested"])
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("turn", ["feedback", "check_fix"])
+@pytest.mark.parametrize("outcome", ["fixed", "needs_decision", "outside", "cancel", "already pushed", "between pushes"])
+def test_land_during_pr_turn(live, archive_codex, monkeypatch, turn, outcome):
+    cfg, core, home, gh = live
+    pid = open_handoff(live, "topic")
+    p = core._packet(pid)
+    if turn == "feedback":
+        core.pr_feedback(CHIEF, pid, "Check this.")
+        server_type = FeedbackServer
+    else:
+        gh.prs[0]["statusCheckRollup"] = [FAIL]
+        harvest(live)
+        server_type = CheckServer
+    question = "Which target should I use?"
+
+    def start(_):
+        if outcome in ("already pushed", "between pushes"):
+            push(gh, p, "before approval")
+        assert "land" in snapshot(cfg)["packets"][0]["app_actions"]
+        result = approve_landing(live, pid)
+        assert turn.replace("_", " ") in result["prs"][0]["reason"]
+        harvest(live)
+        assert core._packet(pid)["landing"]["stage"] == "waiting"
+        assert gh.prs[0]["state"] == "OPEN"
+        if outcome == "cancel":
+            core.pr_land_cancel(CHIEF, pid)
+        if outcome == "outside":
+            # Another clone pushes, then the agent sees the same tip locally.
+            # A matching local checkout and a 'fixed' report do not prove a push.
+            wt = Path(p["worktree"])
+            outsider = home / "outside"
+            git("clone", "-b", p["branch"], str(gh.repo.parent / "origin.git"), str(outsider), cwd=home)
+            git("config", "user.name", "outside", cwd=outsider)
+            git("config", "user.email", "other@example.com", cwd=outsider)
+            commit_file(outsider, "outside", "outside")
+            git("push", "origin", p["branch"], cwd=outsider)
+            git("pull", "--ff-only", "origin", p["branch"], cwd=wt)
+        elif outcome in ("fixed", "cancel", "between pushes"):
+            push(gh, p, "fixed")
+        gh.prs[0]["statusCheckRollup"] = [PASS]
+
+    reply = report("needs_decision", question) if outcome == "needs_decision" else report("fixed", "Pushed")
+    server = server_type(p, archive_codex, start, reply, None)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    assert "verifying" in dispatch_once(cfg, core.store, home, cmd=gh)
+    core.store.rebuild_index()
+    harvest(live)
+    core.store.rebuild_index()
+    harvest(live)
+    after = core._packet(pid)
+    if outcome in ("fixed", "already pushed", "between pushes"):
+        assert after["state"] == "merged"
+        assert len([a for a in gh.calls if a[:3] == ["gh", "pr", "merge"]]) == 1
+    else:
+        assert after["state"] == "pr_open" and gh.prs[0]["state"] == "OPEN"
+        if outcome == "cancel":
+            assert after["landing"] is None
+        else:
+            assert after["landing"]["stage"] == "needs_you"
+            assert (question if outcome == "needs_decision" else "outside push") in after["landing"]["reason"]
     assert core.store.verify() == []

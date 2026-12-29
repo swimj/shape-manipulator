@@ -139,7 +139,8 @@ struct CheckFix: Codable {
 
 struct LandingPreview: Decodable {
     struct Member: Decodable, Identifiable {
-        let id, handle, pr_url, head: String
+        let id, handle, pr_url: String
+        let reason: String?
         let failed: [String]
     }
     let base, revision: String
@@ -349,7 +350,7 @@ enum PacketAction: String {
         case .defer: return "Park this packet for later with its brief and items together."
         case .undefer: return "Return this packet to the proposals awaiting your decision."
         case .dismiss: return "Confirm the PR was closed deliberately. This permanently dismisses the failed packet and keeps its items with it."
-        case .land: return "Squash these PRs in order as soon as GitHub allows. Optional checks can still fail. Verified rebases continue automatically."
+        case .land: return "sm waits for current work and squashes when GitHub allows. Optional checks can fail. Verified rebases and agent pushes keep approval. Outside pushes stop it. New feedback cancels it."
         case .cancelLanding: return "Withdraw approval for all remaining PRs below. A merge already submitted to GitHub can still finish."
         case .rebase: return "Request a rebase of the open hand-off PR onto its current target branch."
         case .runNext:
