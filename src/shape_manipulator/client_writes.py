@@ -38,7 +38,9 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
         _require(type(seen) is int and 0 <= seen < 2**63)
         if action == "land":
             _require(fields == {"action", "seen_through", "revision"})
-            _require(isinstance(data["revision"], str) and bool(re.fullmatch("[0-9a-f]{64}", data["revision"])))
+            revision = data["revision"]
+            _require(isinstance(revision, str) and bool(landing.REVIEW.fullmatch(revision)
+                                                        or re.fullmatch("[0-9a-f]{64}", revision)))
             return app_actions.decision(packet, action, seen, revision=data["revision"])
         _require(action in app_actions.PACKET_ACTIONS and fields <= {"action", "note", "seen_through"})
         _require(isinstance(data.get("note", ""), str))
@@ -89,9 +91,11 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
             store.conn.execute("PRAGMA synchronous=FULL")
             core = Core(store, policy=cfg.policy, project=cfg.project, instance_dir=home)
             # A receipt must remain readable even when the PR has since merged.
-            # Re-check the live confirmation outside both writers for new requests.
+            # Only released Macs send a revision without the reviewed heads.
+            # Keep their live confirmation outside both writers.
             plan = None
-            if name == "pr_land" and not replay_only and not registry.request(digest, req):
+            if (name == "pr_land" and not kwargs["revision"].startswith("v2.")
+                    and not replay_only and not registry.request(digest, req)):
                 try:
                     plan = core.pr_land_preview(app_actions.CALLER, kwargs["id"])
                 except (HandleError, ValueError):
@@ -164,14 +168,18 @@ def _apply(core: Core, cfg: config.Config, name: str, kwargs: dict, plan: dict |
                 return 200, {"state": "pending", "applied": False}, None
             return 200, {"state": "requested", "applied": True, "seq": core.store.max_seq()}, stack
 
-        if name == "pr_land":
+        if name == "pr_land" and kwargs["revision"].startswith("v2."):
+            raw = landing.approve_review(cfg, core, app_actions.CALLER.actor, kwargs["id"],
+                                         kwargs["revision"], kwargs["seen_through"])
+        elif name == "pr_land":
             if not plan:
                 return 409, {"error": "stale_packet"}, None
             raw = landing.approve(core, app_actions.CALLER.actor, plan, kwargs["revision"], kwargs["seen_through"])
         else:
             raw = core.call(app_actions.CALLER, name, **kwargs)
-        if name == "pr_land_cancel" and raw["state"] != "cancelled":
-            return 200, {"state": raw["state"], "applied": "seq" in raw}, None
+        if name == "pr_land_cancel" and (raw["state"] != "cancelled" or raw.get("submitted")):
+            state = "already submitted" if raw.get("submitted") else raw["state"]
+            return 200, {"state": state, "applied": "seq" in raw}, None
         if name == "handin_accept":
             # Acceptance can also copy the submitted summary, refs and labels.
             event, = core.store.events(after=raw["seq"] - 1, through=raw["seq"])
@@ -180,6 +188,8 @@ def _apply(core: Core, cfg: config.Config, name: str, kwargs: dict, plan: dict |
             return 200, {"state": "accepted", "item_id": raw["id"], "applied": True, "seq": raw["seq"]}, None
         return 200, {"state": raw["state"], "applied": True, "seq": raw["seq"]}, None
     except PacketChanged:
+        if name == "pr_land" and kwargs["revision"].startswith("v2."):
+            return 409, {"error": "stale_landing"}, None
         return 409, {"error": "stale_packet"}, None
     except HandinReviewed as exc:
         return 409, {"error": "handin_reviewed", "state": exc.state, "applied": False}, None

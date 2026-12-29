@@ -571,7 +571,8 @@ def test_approval_during_harvest_prevents_fixes_on_the_whole_path(stack, monkeyp
 
 @pytest.mark.parametrize("turn", ["feedback", "check_fix"])
 @pytest.mark.parametrize("outcome", ["fixed", "needs_decision", "outside", "cancel", "already pushed", "between pushes"])
-def test_land_during_pr_turn(live, archive_codex, monkeypatch, turn, outcome):
+@pytest.mark.parametrize("saved", [False, True])
+def test_land_during_pr_turn(live, archive_codex, monkeypatch, turn, outcome, saved):
     cfg, core, home, gh = live
     pid = open_handoff(live, "topic")
     p = core._packet(pid)
@@ -587,8 +588,14 @@ def test_land_during_pr_turn(live, archive_codex, monkeypatch, turn, outcome):
     def start(_):
         if outcome in ("already pushed", "between pushes"):
             push(gh, p, "before approval")
-        assert "land" in snapshot(cfg)["packets"][0]["app_actions"]
-        result = approve_landing(live, pid)
+        packet = snapshot(cfg)["packets"][0]
+        assert "land" in packet["app_actions"]
+        if saved:
+            plan = packet["landing_preview"]
+            result = landing.approve_review(cfg, core, "human:app", pid, plan["revision"], plan["through_seq"])
+            assert result["prs"][0]["reviewed_head"] == p["pr_head"]
+        else:
+            result = approve_landing(live, pid)
         assert turn.replace("_", " ") in result["prs"][0]["reason"]
         harvest(live)
         assert core._packet(pid)["landing"]["stage"] == "waiting"

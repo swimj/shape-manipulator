@@ -1145,6 +1145,8 @@ class Core:
 
         if revision is not None or seen_through is not None or caller.actor == "human:app":
             _require(isinstance(id, str) and bool(revision), "Confirm this packet's landing in Work")
+            if caller.actor == "human:app" and revision.startswith("v2."):
+                return landing.approve_review(self._settings(), self, caller.actor, id, revision, seen_through)
             plan = self.pr_land_preview(caller, id)
             return landing.approve(self, caller.actor, plan, revision, seen_through)
         return landing.queue(self._settings(), self, caller.actor, id if isinstance(id, list) else [id])

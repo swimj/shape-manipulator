@@ -1207,3 +1207,241 @@ def test_repeated_policy_rejections_share_one_grace_period(handoffs, monkeypatch
     item = core._packet(pid)["landing"]
     assert item["stage"] == "needs_you" and "10 minutes" in item["reason"]
     assert not merges(gh) and core.store.verify() == []
+
+
+def mac_plan(cfg, pid):
+    page = snapshot(cfg, view="live")
+    packet = next(p for p in page["packets"] if p["id"] == pid)
+    plan = packet["landing_preview"]
+    assert plan["through_seq"] == page["through_seq"]
+    assert plan["prs"][-1]["head"] == packet.get("pr_head")
+    return plan
+
+
+def confirm_mac(core, pid, plan):
+    from shape_manipulator.app_actions import CALLER
+
+    return core.pr_land(CALLER, pid, plan["revision"], seen_through=plan["through_seq"])
+
+
+def test_mac_saved_path_offline_over_service_and_ssh(stack, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from starlette.testclient import TestClient
+    from shape_manipulator import client_service
+    from test_client_writes import decision, write_access
+
+    cfg, core, home, gh, root, child = stack
+    core.store.append("pr_checks_changed", actor="harvester", subject=root,
+                      payload={"head": core._packet(root)["pr_head"], "failed": ["lint"]})
+    monkeypatch.setenv("SM_ROOT", str(home.parent))
+    reading, release = Event(), Event()
+
+    def stalled_preview(argv, **kwargs):
+        assert argv[:3] == ["gh", "pr", "view"]
+        if reading.is_set():
+            pytest.fail("Unexpected second GitHub lookup")
+        reading.set()
+        assert release.wait(10), "Confirmation blocked on the live preview"
+        raise CommandError("offline")
+
+    monkeypatch.setattr(landing, "run_cmd", stalled_preview)
+    path = f"projects/instance/packets/{child}/decision"
+    with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736/v1/") as client:
+        client.headers.update(write_access(client)[0])
+        view = client.get("projects/instance/snapshot").json()
+        plan = next(p for p in view["packets"] if p["id"] == child)["landing_preview"]
+        assert plan == mac_plan(cfg, child)
+        assert [p["id"] for p in plan["prs"]] == [root, child]
+        assert plan["prs"][0]["failed"] == ["lint"]
+        body = decision(view["through_seq"], "land", revision=plan["revision"])
+        with ThreadPoolExecutor(1) as pool:
+            preview = pool.submit(client.get, f"projects/instance/packets/{child}/landing")
+            try:
+                assert reading.wait(5)
+                result = client.post(path, json=body).json()
+                assert not preview.done()
+            finally:
+                release.set()
+            assert preview.result().status_code == 503
+        assert result == {"applied": True, "state": "waiting", "seq": view["through_seq"] + 1}
+        assert client.post(path, json=body, headers={"X-Sm-Replay": "1"}).json() == result
+        assert len(core.store.events(kinds=["pr_landing_approved"])) == 1
+
+        def offline(argv, **kwargs):
+            assert not core.store.in_transaction and argv[:3] == ["gh", "pr", "view"]
+            raise CommandError("offline")
+
+        landing.run_once(cfg, core.store, home, cmd=offline)
+        wait = core._packet(root)["landing"]
+        assert wait["stage"] == "waiting" and "GitHub" in wait["reason"]
+        assert "GitHub" in core._packet(child)["landing"]["reason"]
+        cancel = decision(result["seq"], "cancel-landing")
+        assert client.post(path, json=cancel).json()["state"] == "cancelled"
+        assert client.post(path, json=body).json() == result
+        assert client.post(path, json=dict(body, request_id="again")).json()["error"] == "stale_landing"
+        assert not core._packet(root)["landing"] and not core._packet(child)["landing"]
+
+    latest = mac_plan(cfg, child)
+    assert cli.main(["decide", child, "land", "--revision", latest["revision"],
+                     "--seen-through", str(latest["through_seq"])]) == 0
+    core.store.rebuild_index()
+    assert core._packet(child)["landing"]["reviewed_head"] == gh.prs[1]["headRefOid"]
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1, 2] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("problem,reason", [
+    ("new parent", "parent"), ("closed", "closed"), ("retargeted", "target"),
+    ("replaced", "identity"), ("extra PR", "one PR"), ("second branch", "one PR"), ("push", "outside push"),
+])
+def test_mac_worker_checks_whole_path_before_retrying_rebase(stack, problem, reason):
+    cfg, core, home, gh, root, child = stack
+    if problem == "new parent":
+        # The snapshot omitted a parent that the store considered merged.
+        core.store.append("packet_merged", actor="harvester", subject=root)
+    core.store.append("pr_restack_pending", actor="harvester", subject=child,
+                      payload={"attention": True, "note": "Retry this rebase"})
+    plan = mac_plan(cfg, child)
+    assert len(plan["prs"]) == (1 if problem == "new parent" else 2)
+    confirm_mac(core, child, plan)
+    if problem == "closed":
+        gh.prs[0]["state"] = "CLOSED"
+    elif problem == "retargeted":
+        gh.prs[1]["baseRefName"] = "main"
+    elif problem == "replaced":
+        gh.prs[0]["url"] += "0"
+    elif problem == "extra PR":
+        gh.open_on(gh.prs[1]["headRefName"], gh.prs[1]["baseRefName"])
+    elif problem == "second branch":
+        checkout = Path(core._packet(child)["worktree"])
+        git("branch", "second", cwd=checkout)
+        git("push", "origin", "second", cwd=checkout)
+        gh.open_on("second", gh.prs[1]["baseRefName"])
+    elif problem == "push":
+        advance(core, root)
+    gh.calls.clear()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    stop = core._packet(child)["landing"]
+    assert stop["stage"] == "needs_you" and reason in stop["reason"], stop
+    assert not merges(gh) and not any("push" in a or "rebase" in a or "edit" in a for a in gh.calls)
+    assert not core.store.events(kinds=["pr_rebase_requested"])
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_mac_approval_follows_only_proven_push_since_display(handoffs, verified):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    p = core._packet(pid)
+    plan = mac_plan(cfg, pid)
+    advance(core, pid)
+    head = gh.head(p["branch"])
+    event = {"outcome": "fixed", "pr_url": p["pr_url"], "branch": p["branch"], "result": head,
+             "lease": p["pr_head"], "push_path": [p["pr_head"] if verified else "a" * 40, head]}
+    core.store.append("pr_feedback_finished", actor="harvester", subject=pid, payload=event)
+    assert core._packet(pid)["pr_head"] == head != p["pr_head"]
+    confirm_mac(core, pid, plan)
+    core.store.rebuild_index()
+    item = core._packet(pid)["landing"]
+    assert item["reviewed_head"] == p["pr_head"]
+    assert item["head"] == (head if verified else p["pr_head"])
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == ([1] if verified else [])
+    if not verified:
+        assert "outside push" in core._packet(pid)["landing"]["reason"]
+    assert core.store.verify() == []
+
+
+def test_mac_approval_follows_sm_rebase_between_display_and_delivery(handoffs):
+    from shape_manipulator import restack
+
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    plan = mac_plan(cfg, pid)
+    shown = plan["prs"][0]["head"]
+    commit_file(gh.repo, "base", "advance")
+    git("push", "origin", "main", cwd=gh.repo)
+    restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=gh)
+    rebased = core._packet(pid)["pr_head"]
+    assert rebased != shown
+    confirm_mac(core, pid, plan)
+    item = core._packet(pid)["landing"]
+    assert item["reviewed_head"] == shown and item["head"] == rebased
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1] and core.store.verify() == []
+
+
+def test_mac_live_review_of_missing_and_changed_heads(handoffs):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    p = core._packet(pid)
+    core.store.append("pr_opened", actor="harvester", subject=pid,
+                      payload={k: p[k] for k in ("pr_url", "branch", "pr_state")})
+    missing = mac_plan(cfg, pid)
+    assert missing["revision"] is None
+    live = landing.preview(cfg, core.store, home, pid, cmd=gh)
+    advance(core, pid)
+    current = landing.preview(cfg, core.store, home, pid, cmd=gh)
+    assert current["review_revision"] != live["review_revision"]
+    confirm_mac(core, pid, dict(missing, revision=live["review_revision"]))
+    assert core._packet(pid)["landing"]["head"] == p["pr_head"]
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert not merges(gh) and core._packet(pid)["landing"]["stage"] == "needs_you"
+    fresh = landing.preview(cfg, core.store, home, pid, cmd=gh)
+    confirm_mac(core, pid, dict(fresh, revision=fresh["review_revision"]))
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [1] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("change", ["feedback", "join", "approval", "head", "order", "project"])
+def test_mac_refuses_obsolete_or_mismatched_path(stack, change):
+    cfg, core, home, gh, root, child = stack
+    plan = mac_plan(cfg, child)
+    if change == "feedback":
+        pr_feedback.request(cfg, core.store, home, root, "Please check this", CHIEF.actor, cmd=gh)
+    elif change == "join":
+        core.store.append("run_joined", actor="human", subject=root)
+    elif change == "approval":
+        confirm_mac(core, root, mac_plan(cfg, root))
+        core.pr_land_cancel(CHIEF, root)
+    elif change == "head":
+        plan["revision"] = plan["revision"].replace(plan["prs"][0]["head"], "1" * 40)
+    elif change == "order":
+        prefix, a, b = plan["revision"].rsplit(".", 2)
+        plan["revision"] = ".".join([prefix, b, a])
+    else:
+        cfg.project["base_branch"] = "different"
+    with pytest.raises(PacketChanged):
+        landing.approve_review(cfg, core, "human:app", child, plan["revision"], plan["through_seq"])
+    assert not core._packet(child)["landing"] and not merges(gh)
+
+
+def test_mac_cancellation_after_submission_reports_github_and_replays(handoffs, monkeypatch):
+    from starlette.testclient import TestClient
+    from shape_manipulator import client_service
+    from test_client_writes import decision, write_access
+
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    result = confirm_mac(core, pid, mac_plan(cfg, pid))
+    body = decision(result["seq"], "cancel-landing")
+
+    def lost(argv, **kwargs):
+        if merge_number(argv):
+            raise CommandError("lost response")
+        return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=lost)
+    assert core._packet(pid)["landing"]["stage"] == "submitted"
+    monkeypatch.setenv("SM_ROOT", str(home.parent))
+    path = f"projects/instance/packets/{pid}/decision"
+    with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736/v1/") as client:
+        client.headers.update(write_access(client)[0])
+        receipt = client.post(path, json=body).json()
+        assert receipt == {"state": "already submitted", "applied": True}
+        assert client.post(path, json=body).json() == receipt
+    assert len(core.store.events(kinds=["pr_landing_cancelled"])) == 1
+    assert core._packet(pid)["landing"]["stage"] == "submitted"
+    assert core.store.verify() == []

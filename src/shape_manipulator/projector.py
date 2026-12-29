@@ -1537,6 +1537,8 @@ def _landing_approved(conn: sqlite3.Connection, e: Event) -> None:
                    "stage": "waiting", "reason": _str(pr.get("reason"))}
         if parent_seq := _seq(pr.get("parent_seq")):
             landing["parent_seq"] = parent_seq
+        if reviewed := _str(pr.get("reviewed_head")):
+            landing["reviewed_head"] = reviewed
         conn.execute("UPDATE packets SET landing=?,updated_seq=? WHERE id=?", (_json(landing), e.seq, pr["id"]))
 
 

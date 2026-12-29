@@ -1172,8 +1172,11 @@ def cmd_decide(args: argparse.Namespace) -> int:
     core = _core(cfg)
     with closing(core.store):
         result = call_and_wake(core, cfg, app_actions.CALLER, name, kwargs)
-        if name == "pr_land_cancel" and result["state"] != "cancelled":
-            raise HandleError(f"Merge {result['state']}. Check Work for remaining PRs.")
+        if name == "pr_land_cancel":
+            if result.get("submitted"):
+                raise HandleError("GitHub already received a merge request. Check Work for remaining PRs.")
+            if result["state"] != "cancelled":
+                raise HandleError(f"Merge {result['state']}. Check Work for remaining PRs.")
         _print(result)
     return 0
 
