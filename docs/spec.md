@@ -868,7 +868,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **project_messages** links each local sent message or received project hand-in to its thread and creation event. Store question state on the original and a unique `answer_for` on each automatic reply. Sent rows track the unique local request ID, delivery confirmation, last error and any retry exhaustion sequence. Review state belongs to the recipient's hand-in.
 - **collection_state** tracks the last successful check, last receipt sequence, consecutive failures, current problem and active notice sequence by collection name. A unique event index on the receipt's collection and entry ID preserves delivery identity through review, file expiry and index replay.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, optional reviewed head, pinned head, project base, optional parent approval sequence, stage and reason), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, optional reviewed head, pinned head, project base, optional parent approval sequence, stage, reason, checked head, per-head wait times and any missing-check timeout or retry permission), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **merge_watches** holds each recorded PR's project branch, merge time, final head, landing, prior base and checks still outstanding on each commit.
@@ -2182,7 +2182,28 @@ Harvest checks open stacked review children when their parent moves or merges. C
 
 The child must contain the current or final parent head. Every commit reachable from both the recorded parent commit and the child must also be reachable from that parent head. This rules out keeping even a subset of replaced commits. Reject a mix of unsquashed history and its squash merge. Recheck both PRs, worktree and live refs. Record the verified parent branch and commit and child head in `pr_restacked` with method `external`. Use the verified head as both lease and result, keep `start_commit` unchanged and clear attention. With the parent open this finishes without a push, turn or comment. After landing, replay only the child’s commits from the verified boundary, even if the parent branch has been deleted, and retarget the PR if needed.
 
-For a mechanical attempt, require the worktree on the recorded branch at the inspected PR head, clean and free of Git operations. Pin the PR, branch, lease, target, replay boundary and push destination. Agent-named branches require origin’s fetch and push URLs to resolve to the PR repository. Managed stack branches require their recorded ownership and origin. After checking the result, push only that PR branch with `--force-with-lease` pinned to the inspected SHA. Verify the remote ref and GitHub head. After a lost acknowledgement, check for success. If the remote ref still equals the lease, retry that leased push once. Never fall back to plain force. Recalculate a saved plan from live inputs before changing the worktree. Harvest picks up stopped plans and attention notes without a job. A published or locally rebased result can resume verification or publication.
+For a mechanical attempt, require the worktree on the recorded branch at the inspected PR head, clean and free of Git operations. Pin the PR, branch, lease, target, replay boundary and push destination. Agent-named branches require origin’s fetch and push URLs to resolve to the PR repository. Managed stack branches require their recorded ownership and origin. Recalculate a saved plan from live inputs before changing the worktree. Harvest picks up stopped plans and attention notes without a job.
+
+After a parent lands, **confirm the project base before pushing the child**.
+[GitHub's default `pull_request` triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+include a head update (`synchronize`). A conflict with the old parent can
+suppress that run, and editing the base alone does not start it.
+Save the mechanical result as `ready` or the unsent recovery turn as `agent`
+before editing the PR. Check the open PR, repository, branch, target and lease.
+Stop for GitHub auto-merge. Accept a base GitHub already changed when deleting
+the parent branch. Otherwise change the base and verify it again at the same
+head. For an agent push, sm does this after checking the turn receipt and
+before sending the prompt. The agent must verify the target before pushing
+and leave base edits to sm.
+
+Keep the job active through push verification. Suppress landing and conflict
+discovery on the intermediate head. On restart or a lost reply, read the PR
+base and remote ref again. Resume the saved result if the project base still
+contains its target. Push only that PR branch with `--force-with-lease` pinned
+to the inspected SHA. After a lost push acknowledgement, retry that leased push
+once if the remote still equals the lease. Never fall back to plain force.
+Verify an already published result without pushing again. Finish any outstanding
+base edit for a saved publication. Verify the remote ref and GitHub head.
 
 Retry unavailable GitHub or network evidence without an agent turn. For a conflict, abort sm’s own rebase. For that conflict or a problem the agent can investigate in the checkout, recheck the live PR, target, origin and worktree identity. Examples include a moved head, local edits, wrong branch, an unfinished operation, stale inherited history and an unverified push. Queue one recovery turn in the existing `conflict` stage with the reason and the newly inspected lease. Leave the checkout intact. A different PR, fork, changed push destination, missing ownership, unavailable checkout or unrestorable thread requires Justin. Keep outstanding PR feedback questions for him.
 
@@ -2280,7 +2301,30 @@ lookup failure show the wait for GitHub and retry in the background.
 Recheck the repository, head and project base before a head-matched squash. If GitHub
 reports unknown mergeability or shows a stale head or target immediately after a
 verified push, retry on the next pass.
-Proceed even with failed or unfinished optional checks when GitHub allows it.
+
+When the final head has no checks, look for a different checked commit of
+this same PR. Use the checked head saved at approval or observed by harvest
+or a rebase. If needed, page the PR's commits and the heads before force
+pushes on its GitHub timeline. Include check runs and commit statuses of
+any outcome. Retry incomplete reads. A PR with no history of checks has
+no extra wait. Show missing checks in the landing preview and approval
+reply, using recorded evidence for offline Work. Recheck the final head in
+the worker even when the preview had no warning.
+
+Wait up to ten minutes for checks to appear, even when GitHub allows a
+merge. Show the reason in Work, Chief status and `sm status`. Start
+`landing.missing_since` at the first such `pr_landing_progress` timestamp
+on this head. Preserve it through restarts and temporary read failures.
+Check for results before expiring the wait. If none appear, stop the path
+under Needs you. Identify the affected PR and commit. Justin can investigate
+or land again, for example when a workflow's path filter skipped the change.
+Only a new approval of that same PR, branch, project base and timed-out head
+allows submission without checks. Never extend this exception to another
+member of the path. A verified head change clears the timer and exception.
+An unverified push still requires fresh approval.
+
+As soon as checks appear, apply the usual rules. Proceed even with failed
+or unfinished optional checks when GitHub allows it.
 On a block, unstable checks, incomplete or failed results or a policy rejection,
 use `gh pr checks --required` to identify the required jobs. Never bypass branch
 protection. Wait for named pending required checks. If GitHub still blocks the
@@ -2579,8 +2623,9 @@ limits and unavailable evidence. A partial history cannot establish absence.
 ### Failed checks on open PRs
 
 Harvest reads the check rollup with its PR listing. If the rollup fills a page,
-use the project check reader for the full list. Record changes to the current
-head's failures and pending checks in `pr_checks_changed`. This covers attached,
+use the project check reader for the full list. Record the first nonempty
+rollup for a PR URL and head and changes to the current head's failures and
+pending checks in `pr_checks_changed`. This covers attached,
 joined and nonresumable work too. Only an open, unjoined Codex hand-off with a
 thread and worktree can receive a turn. Wait until its implementer finishes.
 A failure, error, timeout, startup failure or required action can trigger
@@ -3283,7 +3328,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `pr_checks(id?, check_id?, notice_seq?, url?, sha?, attempt?, history?, log?, search?, after?)` | chief, investigator, local research, sync | Use packet `id` or handle for live PR checks and statuses. Pass a returned check ID as `check_id` for failed steps and logs. Chiefs can page that result. For [Actions inspection](#actions-inspection) choose a failure notice sequence, project run or job link, or base SHA. Page with `after`. |
 | `pr_read(id, path?, diff?, after?)` | chief (investigator in Claude), research, sync | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The investigator can page the redacted result. GitHub omissions still set `files_truncated`. Research and CLI excerpts allow 8 KiB each for body and paths and 16 KiB for a diff or file. Binary files use base64. |
 | `merge_check_dismiss(seq)` | chief | On Justin's explicit word dismiss an open notice from `status.merge_check_failures` by its sequence. |
-| `pr_land_preview(id)` | chief | Optional read of a review path, waits and failed checks. Skip this for an explicit landing request. |
+| `pr_land_preview(id)` | chief | Optional read of a review path, waits and missing or failed checks. Skip this for an explicit landing request. |
 | `pr_land(id)` | chief | On Justin’s explicit word queue one handle, PR number, link or a list with open parents. Return queued and existing PRs, waits, failures and refusals, then wake harvest. |
 | `pr_land_cancel(id)` | chief | On Justin’s explicit word withdraw the unsubmitted members of this landing. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
@@ -4757,7 +4802,8 @@ Show the optional `landing` stage and reason on the row and packet page.
 Show a stop under Needs you and active work under In progress. Offer the
 sheet during PR work. Snapshot v1 includes optional `pr_head` and
 `landing_preview`. Open Land PR with the recorded parent-first list,
-heads, waits and failed checks. Allow confirmation immediately when the path
+heads, waits, missing checks and failed checks. Explain when confirming again
+allows the same commit to land without checks. Allow confirmation immediately when the path
 has a revision and every head. Load live details from the service or
 `sm land <id> --preview` over SSH. Keep a complete saved review usable
 if the lookup fails. Use the saved revision for unchanged PRs and heads,
