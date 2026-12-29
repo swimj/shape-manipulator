@@ -1971,9 +1971,16 @@ This repo is for working on the framework itself. **Live instances never run fro
 
 ## Commands
 
+See [test timing](docs/test-time.md) for storage, comparable runs and findings.
+Use `--environment mini` on the mini and `--environment sandbox --root DIR`
+with a writable private folder outside the repo in an agent sandbox. Keep raw
+results local. Failure text can include private data.
+
 ```bash
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
+uv run python ops/test-time.py   # serial pytest, local record and slowest groups
+uv run python ops/test-time.py --report DIR --all  # replay a saved run, including every group
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective implementer settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
