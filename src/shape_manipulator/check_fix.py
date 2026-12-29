@@ -121,6 +121,8 @@ def prompt(job: dict, *, auto: bool) -> str:
     return f"""Automatic notification from sm. Checks failed on your open PR {job['pr_url']}
 at head {job['lease']}. {scope} Nobody is watching live.
 
+{agents.UNATTENDED_GITHUB_INSTRUCTION}
+
 {agents.INBOX_INSTRUCTION}
 
 {agents.CHECK_INSTRUCTION}

@@ -126,6 +126,8 @@ Leave any follow-up to Justin."""
 The message above is from Justin about your open PR {job['pr_url']}. Use the original brief and
 your work on this PR to decide what he needs. These instructions govern this turn.
 
+{agents.UNATTENDED_GITHUB_INSTRUCTION}
+
 - For curiosity, answer directly, starting with yes or no when it fits. Explain why. Change nothing.
 - For confirmation or a quality assessment, check the implementation. If it holds, explain how
   it is addressed and change nothing. If you find a gap, fix it and push before replying.

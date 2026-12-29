@@ -764,6 +764,18 @@ def open_handoff(handoffs, name, file=None, *, thread=True, urgent=False):
     return pid
 
 
+def test_local_rebase_prompt_leaves_github_work_to_sm(handoffs):
+    cfg, core, home, gh = handoffs
+    stack = restack.Restack(dispatch.Project.from_config(cfg, home), core.store, home, gh, CHIEF.actor)
+    packet = {"pr_url": "https://github.com/o/demo/pull/1", "branch": "topic", "merge_policy": "auto"}
+    job = {"lease": "a" * 40, "base_branch": "main", "base_commit": "b" * 40, "agent_push": False}
+
+    prompt = stack.turn_prompt(packet, job)
+
+    assert agents.UNATTENDED_GITHUB_INSTRUCTION not in prompt
+    assert prompt.endswith("Finish the rebase locally. Leave pushing, PR edits and merging to the caller.")
+
+
 def resume_rebase(monkeypatch, env, pid, work):
     cfg, core, home, gh = env
     p = core._packet(pid)
@@ -779,6 +791,7 @@ def resume_rebase(monkeypatch, env, pid, work):
         assert job["stage"] == "agent" and job["sending"]
         assert "already pending" in restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=gh)
         message = plan.task
+        assert message.count(agents.UNATTENDED_GITHUB_INSTRUCTION) == 1
         assert job["problem"].split(" · ")[0] in message
         assert job["base_branch"] in message and job["base_commit"] in message and p["pr_url"] in message
         assert f"--force-with-lease=refs/heads/{p['branch']}:{gh.head(p['branch'])}" in message

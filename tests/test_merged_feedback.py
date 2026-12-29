@@ -352,6 +352,7 @@ def test_gap_and_recovery(handoffs, merged, mode, monkeypatch):
         prompt = server.sends[0]["input"][0]["text"]
         assert prompt.startswith(message + "\n\n") and 'return "gap"' in prompt
         assert "has merged" in prompt and "Never edit" in prompt
+        assert agents.UNATTENDED_GITHUB_INSTRUCTION not in prompt
         assert core.packet_get(CHIEF, pid)["restack_job"]["stage"] == "agent"
         assert not holds_handoff_lane(core.store, pid)
         assert next_packet(core.store)["id"] == child
