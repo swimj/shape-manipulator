@@ -538,6 +538,132 @@ def test_retarget_records_the_new_branch_even_when_the_boundary_is_unchanged(sta
     assert len(core.store.events(kinds=["pr_restacked"])) == 1
 
 
+@pytest.mark.parametrize("case", ["crash", "lost edit reply", "lost push reply", "already on main"])
+def test_retarget_before_push_resumes_saved_result(stack, case):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    gh.squash(parent)
+    lease = pr["headRefOid"]
+    if case == "already on main":
+        git("push", "origin", "--delete", parent["headRefName"], cwd=gh.repo)
+        pr["baseRefName"] = "main"
+    gh.calls.clear()
+    pushes = []
+
+    def publish(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:3] == ["gh", "pr", "edit"]:
+            pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+            if case == "crash":
+                raise SystemExit
+            if case == "lost edit reply":
+                raise CommandError("offline")
+        if argv[:2] == ["git", "push"]:
+            assert pr["baseRefName"] == "main"
+            assert f"--force-with-lease=refs/heads/{pr['headRefName']}:{lease}" in argv
+            pushes.append(argv)
+            pr.update(mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+            if case == "lost push reply":
+                raise SystemExit
+        return result
+
+    def harvest():
+        harvest_once(cfg, core.store, home, cmd=publish)
+
+    if case in ("crash", "lost push reply"):
+        with pytest.raises(SystemExit):
+            harvest()
+    else:
+        harvest()
+    assert pr["baseRefName"] == "main"
+    if case != "already on main":
+        job = core._packet(child)["restack_job"]
+        assert job["stage"] == "ready" and job["lease"] == lease
+        assert gh.head(pr["headRefName"]) == (job["result"] if pushes else lease)
+        core.store.rebuild_index()
+        assert "already pending" in restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=publish)
+        # An independent landing may advance main before the next poll.
+        commit_file(gh.repo, "other", "independent")
+        git("push", "origin", "main", cwd=gh.repo)
+        harvest()
+        assert core._packet(child)["pr_head"] == job["result"]
+    assert sum(a[:3] == ["gh", "pr", "edit"] for a in gh.calls) == int(case != "already on main")
+    assert len(pushes) == sum("rebase" in a and "--onto" in a for a in gh.calls) == 1
+    assert not core.store.events(kinds=["pr_conflict_changed", "pr_rebase_requested"])
+    assert len(core.store.events(kinds=["pr_restacked"])) == 1
+    assert git("show", "HEAD:child", cwd=core._packet(child)["worktree"]).strip() == "initial"
+    assert core.store.verify() == []
+
+
+def test_conflict_turn_retargets_before_send_and_recovers_lost_edit(stack, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    commit_file(gh.repo, "child", "independent")
+    git("push", "origin", "main", cwd=gh.repo)
+    gh.squash(parent)
+    tick(stack)
+    p = core._packet(child)
+    queued = p["restack_job"]
+    assert queued["stage"] == "conflict" and pr["baseRefName"] == parent["headRefName"]
+    sent = []
+
+    def resolve(plan, **kwargs):
+        plan.reply.before_send()
+        sent.append(plan.reply.client_id)
+        assert pr["baseRefName"] == "main" and "Verify it targets main" in plan.task
+        assert "Do not edit the PR base" in plan.task
+        assert f"--force-with-lease=refs/heads/{p['branch']}:{queued['lease']}" in plan.task
+        with pytest.raises(CommandError):
+            run_cmd(["git", "rebase", "--onto", queued["base_commit"], queued["old_base"]], cwd=plan.cwd)
+        (plan.cwd / "child").write_text("resolved\n")
+        git("add", "child", cwd=plan.cwd)
+        git("-c", "core.editor=true", "rebase", "--continue", cwd=plan.cwd)
+        push_head(p, queued["lease"])
+        return RunResult(plan.run_id, 0, "Resolved.", 1, turn_id="resolution")
+
+    def offline(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:3] == ["gh", "pr", "edit"]:
+            raise CommandError("lost reply")
+        return result
+
+    monkeypatch.setattr(codex_app, "latest_completed_turn", lambda *args: "first")
+    monkeypatch.setattr(agents, "execute_app_thread", resolve)
+    dispatch_once(cfg, core.store, home, cmd=offline)
+    assert pr["baseRefName"] == "main" and not sent
+    assert core._packet(child)["restack_job"]["sending"] is False
+    core.store.rebuild_index()
+    tick(stack)
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    assert sent == [queued["run_id"]]
+    tick(stack)
+    assert sum(a[:3] == ["gh", "pr", "edit"] for a in gh.calls) == 1
+    result, = core.store.events(kinds=["pr_restacked"])
+    assert result.payload["push_path"] == [queued["lease"], gh.head(p["branch"])]
+    assert result.payload["method"] == "agent" and core.store.verify() == []
+
+
+def test_recover_published_restack_still_targeting_parent(stack):
+    _, core, _, gh, _, child = stack
+    parent, pr = gh.prs
+    gh.squash(parent)
+    p = core._packet(child)
+    git("rebase", "--onto", "main", p["base_commit"], cwd=p["worktree"])
+    push_head(p, p["pr_head"])
+    result = gh.head(p["branch"])
+    job = {"stage": "ready", "method": "mechanical", "pr_url": p["pr_url"], "branch": p["branch"],
+           "base_branch": "main", "base_commit": gh.head("main"), "prior_target": p["base_branch"],
+           "old_base": p["base_commit"], "lease": p["pr_head"], "result": result}
+    core.store.append("pr_restack_pending", actor="harvester", subject=child, payload={"job": job})
+    core.store.rebuild_index()
+    assert core._packet(child)["restack_job"] == job
+    gh.calls.clear()
+    tick(stack)
+    assert pr["baseRefName"] == "main" and core._packet(child)["pr_head"] == result
+    assert not any(a[:2] == ["git", "push"] or "--onto" in a for a in gh.calls)
+    assert len(core.store.events(kinds=["pr_restacked"])) == 1 and core.store.verify() == []
+
+
 def test_parent_moves_and_squashes_with_leased_push_and_comment_recovery(stack):
     cfg, core, home, gh, root, child = stack
     pr, child_pr = gh.prs
