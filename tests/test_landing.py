@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +16,8 @@ from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, git, harvest_and_complete, world
 from test_restack import (
-    advance, approve_landing as approve, commit_file, handoffs, merge_number, open_handoff, open_layer, push_head, stack, tick,
+    advance, approve_landing as approve, commit_file, handoffs, merge_number, open_handoff, open_layer, push_head,
+    resume_rebase, stack, tick,
 )
 
 
@@ -50,9 +52,15 @@ def test_land_ancestors_only(stack, count):
 
 
 @pytest.mark.parametrize("surface", ["chief", "terminal", "app-ssh"])
-def test_single_approval(handoffs, surface, monkeypatch, capsys):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_single_approval(handoffs, surface, stopped, monkeypatch, capsys):
     cfg, core, home, gh = handoffs
     pid = open_handoff(handoffs, "topic")
+    if stopped:
+        commit_file(gh.repo, "base", "advance")
+        git("push", "origin", "main", cwd=gh.repo)
+        core.store.append("pr_restack_pending", actor="harvester", subject=pid,
+                          payload={"attention": True, "note": "Check the checkout"})
     gh.prs[0].update(mergeStateStatus="UNSTABLE", statusCheckRollup=[
         {"context": "lint", "state": "FAILURE"}, {"context": "slow", "state": "PENDING"}])
     monkeypatch.setattr(landing, "run_cmd", lambda *a, timeout, **kw: gh(*a, **kw))
@@ -74,6 +82,8 @@ def test_single_approval(handoffs, surface, monkeypatch, capsys):
     assert core._packet(pid)["state"] == "merged"
     assert core.pr_land_cancel(CHIEF, pid)["state"] == "already merged"
     assert merges(gh) == [1] and not core.store.events(kinds=["pr_check_fix_requested"])
+    assert len(core.store.events(kinds=["pr_rebase_requested"])) == int(stopped)
+    assert len(core.store.events(kinds=["pr_restacked"])) == int(stopped)
     assert core.store.verify() == []
 
 
@@ -199,6 +209,9 @@ def test_conflict_resumes_without_approval(handoffs, monkeypatch):
     commit_file(gh.repo, "one", "new base")
     git("push", "origin", "main", cwd=gh.repo)
     gh.prs[0].update(mergeStateStatus="DIRTY", mergeable="CONFLICTING")
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    packet = next(p for p in snapshot(cfg)["packets"] if p["id"] == a)
+    assert packet["pr_conflicting"] and packet["app_actions"] == ["land"]
     approve(handoffs, a)
     approve(handoffs, b)
     harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
@@ -233,6 +246,193 @@ def test_conflict_resumes_without_approval(handoffs, monkeypatch):
     harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert merges(gh) == [2, 1]
     assert "conflict" in core.store.events(kinds=["completion_recorded"])[-1].payload["completion"]["summary"]
+    assert core.store.verify() == []
+
+
+def test_land_retries_automatic_stop_once_per_approval(handoffs, monkeypatch):
+    cfg, core, home, gh = handoffs
+    open_handoff(handoffs, "first")
+    pid = open_handoff(handoffs, "topic")
+    draft = Path(core._packet(pid)["worktree"]) / "draft"
+    draft.write_text("keep")
+    gh.squash(gh.prs[0])
+    pr = gh.prs[1]
+    pr.update(mergeStateStatus="DIRTY", mergeable="CONFLICTING")
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    before = resume_rebase(monkeypatch, handoffs, pid, lambda *_: "Keep the draft?")
+    assert before["restack_attention"]
+    packet = next(p for p in snapshot(cfg)["packets"] if p["id"] == pid)
+    assert "Keep the draft?" in packet["restack_note"] and packet["app_actions"] == ["land"]
+    seq = core.store.max_seq()
+    plan = landing.preview(cfg, core.store, home, pid, cmd=gh)
+    assert "retry" in plan["prs"][0]["reason"]
+    assert core.store.max_seq() == seq and core._packet(pid) == before
+
+    # Even a clean GitHub status must go through the protected rebase again.
+    pr.update(mergeStateStatus="CLEAN", mergeable="MERGEABLE")
+    landing.approve(core, CHIEF.actor, plan, plan["revision"])
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    job = core._packet(pid)["restack_job"]
+    assert job["stage"] == "conflict" and job["run_id"] != before["restack_job"]["run_id"]
+    turns = []
+
+    def ask(plan, **kwargs):
+        plan.reply.before_send()
+        turns.append(plan.reply.client_id)
+        return agents.RunResult(plan.run_id, 0, "Where should I move the draft?", 1, turn_id="second")
+
+    monkeypatch.setattr(agents, "execute_app_thread", ask)
+    assert "waiting to verify" in dispatch_once(cfg, core.store, home, cmd=gh)
+    for _ in range(2):
+        core.store.rebuild_index()
+        harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
+        packet = next(p for p in snapshot(cfg)["packets"] if p["id"] == pid)
+        assert packet["landing"]["stage"] == "needs_you" and "land" in packet["app_actions"]
+        assert "Where should I move the draft?" in packet["landing"]["reason"]
+    assert not merges(gh) and turns == [job["run_id"]]
+    assert len(core.store.events(kinds=["pr_rebase_requested"])) == 2
+    with pytest.raises(PacketChanged):
+        landing.approve(core, CHIEF.actor, plan, plan["revision"])
+
+    git("stash", "push", "-u", cwd=draft.parent)
+    approve(handoffs, pid)
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    assert len(core.store.events(kinds=["pr_rebase_requested"])) == 3
+    assert merges(gh) == [2] and core._packet(pid)["state"] == "merged"
+    assert core.store.verify() == []
+
+
+def test_landing_cannot_retry_a_new_stop_after_restart(handoffs):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    original = landing.preview(cfg, core.store, home, pid, cmd=gh)
+    stop = {"attention": True, "job": {"stage": "manual", "reason": "Stopped"}, "note": "Check the thread"}
+    core.store.append("pr_restack_pending", actor="harvester", subject=pid, payload=stop)
+    with pytest.raises(PacketChanged):
+        landing.approve(core, CHIEF.actor, original, original["revision"])
+    approve(handoffs, pid)
+    # Simulate interruption after a retry stopped but before landing recorded needs_you.
+    core.store.append("pr_rebase_requested", actor=landing.ACTOR, subject=pid, payload={"job": {"stage": "requested"}})
+    core.store.append("pr_restack_pending", actor=landing.ACTOR, subject=pid, payload={**stop, "note": "New problem"})
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    after = core._packet(pid)
+    assert after["landing"]["stage"] == "needs_you" and "New problem" in after["landing"]["reason"]
+    assert len(core.store.events(kinds=["pr_rebase_requested"])) == 1 and not merges(gh)
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("member", ["parent", "child"])
+def test_land_retries_stopped_stack_members(stack, member):
+    cfg, core, home, gh, root, child = stack
+    pid = root if member == "parent" else child
+    p = core._packet(pid)
+    commit_file(gh.repo, "base", "advance")
+    git("push", "origin", "main", cwd=gh.repo)
+    core.store.append("pr_restack_pending", actor="harvester", subject=pid, payload={
+        "attention": True, "note": "Check the checkout", "job": None})
+    assert "Check the checkout" in next(p["restack_note"] for p in snapshot(cfg)["packets"] if p["id"] == pid)
+    approve(stack, child)
+    tick(stack)
+    request, = core.store.events(kinds=["pr_rebase_requested"])
+    assert request.subject == pid and request.payload["job"]["lease"] == p["pr_head"]
+    assert merges(gh) == [1, 2] and core.store.verify() == []
+
+
+def test_stopped_child_keeps_its_stop_if_review_policy_changes(stack):
+    cfg, core, home, gh, root, child = stack
+    core.store.append("pr_restack_pending", actor="harvester", subject=child,
+                      payload={"attention": True, "note": "Check the checkout"})
+    approve(stack, child)
+    cfg.project["merge_policy"] = "auto"
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert not core.store.events(kinds=["pr_rebase_requested"]) and not merges(gh)
+    assert core._packet(child)["restack_attention"] and core._packet(root)["landing"]["stage"] == "needs_you"
+
+
+@pytest.mark.parametrize("problem", ["busy", "destination", "branch", "pr_url", "thread_id"])
+def test_landing_retry_keeps_rebase_guards(handoffs, problem, monkeypatch):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    p = core._packet(pid)
+    commit_file(gh.repo, "base", "advance")
+    git("push", "origin", "main", cwd=gh.repo)
+    job = {"stage": "manual", "reason": "Stopped", "lease": p["pr_head"],
+           "pr_url": p["pr_url"], "branch": p["branch"], "thread_id": p["thread_id"]}
+    if problem == "busy":
+        job["sending"] = True
+        monkeypatch.setattr(codex_app, "latest_turn", lambda *args: {"status": "inProgress"})
+    else:
+        job[problem] = "another"
+    core.store.append("pr_restack_pending", actor="harvester", subject=pid,
+                      payload={"attention": True, "note": "Stopped", "job": job})
+    approve(handoffs, pid)
+    gh.calls.clear()
+    for _ in range(2):
+        landing.run_once(cfg, core.store, home, cmd=gh)
+        core.store.rebuild_index()
+    after = core._packet(pid)
+    assert after["landing"]["stage"] == "needs_you" and after["restack_job"]["stage"] == "manual"
+    assert after["landing"]["head"] == p["pr_head"]
+    if problem == "busy":
+        assert "may still be running" in after["landing"]["reason"] and after["restack_job"]["check_idle"]
+    assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
+    assert not merges(gh) and not any("push" in call or "rebase" in call for call in gh.calls)
+    assert len(core.store.events(kinds=["pr_rebase_requested"])) == 1 and core.store.verify() == []
+
+
+@pytest.mark.parametrize("kind", ["pr_feedback_finished", "pr_check_fix_finished"])
+def test_rebase_retry_cannot_override_another_question(handoffs, kind):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    core.store.append(kind, actor="harvester", subject=pid,
+                      payload={"outcome": "needs_decision", "reply": "Which behavior?"})
+    core.store.append("pr_restack_pending", actor="harvester", subject=pid,
+                      payload={"attention": True, "note": "Stopped"})
+    assert snapshot(cfg)["packets"][0]["app_actions"] == []
+    with pytest.raises(HandleError, match="Which behavior"):
+        approve(handoffs, pid)
+    assert not core.store.events(kinds=["pr_rebase_requested", "pr_landing_approved"])
+
+
+def test_mac_retry_receipt_cannot_approve_an_outside_push(handoffs, monkeypatch):
+    from starlette.testclient import TestClient
+    from shape_manipulator import client_service
+    from test_client_writes import decision, write_access
+
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    p = core._packet(pid)
+    core.store.append("pr_restack_pending", actor="harvester", subject=pid,
+                      payload={"attention": True, "note": "Stopped before landing"})
+    monkeypatch.setenv("SM_ROOT", str(home.parent))
+    monkeypatch.setattr(landing, "run_cmd", lambda *a, timeout, **kw: gh(*a, **kw))
+    path = f"projects/instance/packets/{pid}"
+    with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736/v1/") as client:
+        client.headers.update(write_access(client)[0])
+        view = client.get("projects/instance/snapshot").json()
+        assert view["packets"][0]["app_actions"] == ["land"]
+        assert "Stopped before landing" in view["packets"][0]["restack_note"]
+        plan = client.get(path + "/landing").json()
+        body = decision(view["through_seq"], "land", revision=plan["revision"])
+        receipt = client.post(path + "/decision", json=body).json()
+        assert receipt["state"] == "waiting"
+        advance(core, pid)
+        gh.calls.clear()
+        landing.run_once(cfg, core.store, home, cmd=gh)
+        after = core._packet(pid)["landing"]
+        assert after["stage"] == "needs_you" and after["head"] == p["pr_head"]
+        assert "head changed after approval" in after["reason"]
+        assert client.post(path + "/decision", json=body).json() == receipt
+        assert client.post(path + "/decision", json=dict(body, request_id="stale")).status_code == 409
+        assert core._packet(pid)["landing"] == after
+        assert not merges(gh) and not any("push" in call or "rebase" in call for call in gh.calls)
+        fresh = client.get(path + "/landing").json()
+        body = decision(fresh["through_seq"], "land", request_id="current", revision=fresh["revision"])
+        assert client.post(path + "/decision", json=body).json()["state"] == "waiting"
+        assert core._packet(pid)["landing"]["head"] == gh.head(p["branch"]) != p["pr_head"]
     assert core.store.verify() == []
 
 

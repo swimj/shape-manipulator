@@ -767,14 +767,14 @@ def test_agent_stop_is_stable_until_new_request(handoffs, caller, monkeypatch):
     after = resume_rebase(monkeypatch, handoffs, pid, lambda *_: "Should the draft be included?")
     assert after["restack_attention"] and after["restack_job"]["stage"] == "manual"
     note = after["restack_note"]
-    assert "dirty" in note and "Should the draft be included?" in note and "sm rebase" in note
+    assert "dirty" in note and "Should the draft be included?" in note and "Land again or ask Chief" in note
     assert not note.strip().endswith("failed:")
     core.store.rebuild_index()
     for _ in range(2):
         harvest_once(cfg, core.store, home, cmd=gh)
         assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
         assert core._packet(pid)["restack_note"] == note
-    assert snapshot(cfg)["packets"][0]["app_actions"] == ["rebase"]
+    assert snapshot(cfg)["packets"][0]["app_actions"] == ["land"]
     git("stash", "push", "-u", cwd=wt)
     commit_file(gh.repo, "later", "a newer target")
     git("push", "origin", "main", cwd=gh.repo)
@@ -816,7 +816,9 @@ def test_auto_rebase_shows_progress_until_the_agent_stops(handoffs, monkeypatch)
     assert snapshot(cfg)["packets"][0]["rebase_stage"] == "verify"
     harvest_once(cfg, core.store, home, cmd=gh)
     packet, = snapshot(cfg)["packets"]
-    assert "rebase_stage" not in packet and packet["app_actions"] == ["rebase"]
+    assert "rebase_stage" not in packet and packet["app_actions"] == []
+    assert "Need help with the draft" in packet["restack_note"]
+    assert "Ask Chief for a rebase" in packet["restack_note"] and "Land" not in packet["restack_note"]
     assert heartbeat(cfg)["needs_you"] != baseline
     assert "Need help with the draft" in cli.board(cfg, core.store, home)
     assert holds_handoff_lane(core.store, pid) and core.store.verify() == []
@@ -937,7 +939,7 @@ def test_recovery_rechecks_safety_before_resuming(pending_conflict, case, monkey
     dispatch_once(cfg, core.store, home, cmd=gh)
     after = core._packet(pid)
     assert after["restack_attention"] and not after["restack_job"].get("sending")
-    assert "sm rebase" in after["restack_note"]
+    assert "ask chief for a rebase" in after["restack_note"].lower()
     assert after["restack_job"]["stage"] == "manual" and gh.head(p["branch"]) == p["pr_head"]
     assert core.store.verify() == []
 
@@ -1380,7 +1382,8 @@ def test_pending_comment_can_be_acknowledged_after_child_merges(stack):
     assert core.store.events(kinds=["pr_restack_commented"])[-1].payload["restack_seq"] == seq
     assert len(gh.prs[1]["comments"]) == 1 and core.store.verify() == []
 
-@pytest.mark.parametrize(("policy", "caller"), [("review", "cli"), ("review", "chief"), ("auto", "cli")])
+@pytest.mark.parametrize("policy", ["review", "auto"])
+@pytest.mark.parametrize("caller", ["cli", "chief"])
 def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, caller, capsys):
     cfg, core, home, gh = handoffs
     cfg.project["merge_policy"] = policy
