@@ -2023,10 +2023,10 @@ queued and already queued PR, waits, failed checks and each refused target
 with its reason. A failed check requires no extra confirmation.
 
 Approval belongs to the packet and PR. The confirmation revision binds the
-project base, ordered packet IDs, PR URLs, branches and latest relevant
-decisions. Sample heads and checks again on confirmation. Check identity and
-decision history under the writer, including cancellations made through a
-different member of the path. Reject an obsolete revision or snapshot that
+project base, ordered packet IDs, PR URLs, branches, existing parent approvals
+and latest relevant decisions. Sample heads and checks again on confirmation.
+Check identity and decision history under the writer, including cancellations
+made through a different member of the path. Reject an obsolete revision or snapshot that
 predates a newer approval, cancellation or feedback. Accept ordinary progress
 and changed commits or check results. Preserve the v1 Mac confirmation and
 receipt format. A replay returns the saved result without new work.

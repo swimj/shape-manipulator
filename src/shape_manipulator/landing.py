@@ -167,7 +167,9 @@ def preview(cfg: Config, store: Store, home: Path, ref: str | int, *, cmd: Cmd |
         if member.get("existing") and p == path[-1] and cache is None:
             raise HandleError(f"{p['handle']} already has a landing · {p['pr_url']}")
         prs.append(member)
-    identities = [[pr[k] for k in ("id", "pr_url", "branch", "decision_seq")] for pr in prs]
+    # A join on another stack member can withdraw an existing parent
+    # without a cancellation event on this path. Never silently reapprove it.
+    identities = [[pr["id"], pr["pr_url"], pr["branch"], pr["decision_seq"], pr.get("existing")] for pr in prs]
     revision = hashlib.sha256(dumps([project.base, identities]).encode()).hexdigest()
     return {"base": project.base, "prs": prs, "revision": revision, "through_seq": through}
 

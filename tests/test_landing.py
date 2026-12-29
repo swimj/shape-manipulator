@@ -812,3 +812,18 @@ def test_confirmation_predating_cancellation_on_another_stack_member_is_stale(st
         with pytest.raises(PacketChanged):
             landing.approve(core, "human:app", current, revision, seen)
     assert not core._packet(root)["landing"] and core.store.verify() == []
+
+
+def test_offline_confirmation_cannot_restore_parent_withdrawn_by_join(stack):
+    cfg, core, home, gh, root, child = stack
+    sibling = open_layer(cfg, core, home, gh, "sibling", root)
+    first = approve(stack, child)
+    offline = landing.preview(cfg, core.store, home, sibling, cmd=gh)
+    assert offline["prs"][0]["existing"] == first["seq"]
+    core.store.append("run_joined", actor="human", subject=child)
+    core.store.rebuild_index()
+    current = landing.preview(cfg, core.store, home, sibling, cmd=gh)
+    with pytest.raises(PacketChanged):
+        landing.approve(core, "human:app", current, offline["revision"], offline["through_seq"])
+    assert not any(core._packet(pid)["landing"] for pid in (root, child, sibling))
+    assert core.store.verify() == []
