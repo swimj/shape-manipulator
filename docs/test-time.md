@@ -185,14 +185,16 @@ and takeover. Setup cost 37.7 s, but sharing state could hide bugs.
 This run includes one already-passing case and uses a different environment.
 Its time is excluded from the totals above.
 
-For the baseline outside the agent sandbox, run the following on the mini
+For a timing baseline outside the agent sandbox, run the following on the mini
 with Codex and Xcode Command Line Tools installed. The last command runs
-the two opt-in checks separately.
+only the two opt-in tests skipped by ordinary pytest. For a release, use the
+[release commands](../AGENTS.md#releasing) instead. They reserve the shared
+Mac scenarios for the recovery check.
 
 ```sh
 uv run --frozen playwright install chromium --only-shell
 uv run --frozen python ops/test-time.py --environment mini
-uv run --frozen python ops/test-research-browser.py
+uv run --frozen python ops/test-research-browser.py --mini-only
 ```
 
 <details>
