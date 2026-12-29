@@ -3850,16 +3850,17 @@ checks on every automatic attempt. A transport retry can rediscover and
 reconnect to a running Chief. It cannot resume a stopped host, take
 control from another device or resend a command.
 
-Before tagging each release, run the [release checks](../AGENTS.md#releasing).
-The Mac must recover both streams after silence, a usable path change, sleep
-and wake, a client service restart and a Chief handover, including a handover
-missed during downtime. Exercise both streams with a 300 ms round trip,
-missed pings and stalled sends under read load. Buffer the whole body
-and separately flush a prefix before buffering. Verify automatic recovery,
-slower retries, continued Work reads and interrupted replay across resets.
-The candidate must
-reopen the latest release’s paired device, grants and saved cursor, catch
-up and receive new live notices. A skipped scenario blocks release.
+Before tagging each release, run the automated Mac recovery check described in
+the [release instructions](../AGENTS.md#releasing), which also list its known
+limits. The check verifies recovery of both streams after silence, a simulated
+usable path change, simulated sleep and wake, a client service restart and a
+Chief handover, including a handover missed during downtime. It exercises both
+streams with a 300 ms round trip, missed pings and stalled sends under read
+load. It buffers the whole body and separately flushes a prefix before
+buffering. It verifies automatic recovery, slower retries, continued Work
+reads and interrupted replay across resets. The candidate must reopen the
+latest release’s paired device, grants and saved cursor, catch up and receive
+new live notices. A skipped scenario blocks release.
 
 **Preferences → Copy Connection Log** copies the last 200 events for
 service streams and reads on this Mac. Keep them across launches in
