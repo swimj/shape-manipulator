@@ -2,7 +2,7 @@ import Foundation
 
 enum BannerKind: String, CaseIterable {
     case onReturn
-    case question, proposal, plan, runFailure, serviceFailure, blockedMerge, mergeCheck, feedback
+    case question, checkIn, proposal, plan, runFailure, serviceFailure, blockedMerge, mergeCheck, feedback
     case research, firstTurn, sync, workProblem, merge, opened, revision, feedbackUpdate
 
     var label: String {
@@ -11,6 +11,7 @@ enum BannerKind: String, CaseIterable {
         case .question: "Blocked questions"
         case .proposal: "Proposal decisions"
         case .plan: "Attached plans"
+        case .checkIn: "Codex check-ins"
         case .runFailure: "Run failures"
         case .serviceFailure: "Service failures"
         case .blockedMerge: "Blocked merges"
@@ -36,6 +37,7 @@ enum BannerKind: String, CaseIterable {
     static func forNotice(_ notice: InboxNotice) -> BannerKind? {
         switch notice.kind {
         case "run_blocked":
+            if notice.checkInLink != nil { return .checkIn }
             // The original feed distinguishes plans only by their fixed label.
             return notice.execution == "attached" || notice.line == "Attached plan ready for you" ? .plan : .question
         case "packet_proposed", "packet_flagged", "packet_reproposed_after_go": return .proposal
@@ -101,7 +103,9 @@ struct Banner {
             if let seq = row.decision_seq, !waiting.contains(seq) || revisions[seq] != row.seq { return nil }
             let target = BannerTarget(connection: connection, packet: row.packet_id, sequence: row.seq,
                                       merge: kind == .merge ? true : nil)
-            let detail = [row.handle, row.title].compactMap { $0 }.joined(separator: " · ")
+            let detail = kind == .checkIn
+                ? ["sm: " + (row.title ?? ""), row.detail, row.reference].compactMap { $0 }.joined(separator: " · ")
+                : [row.handle, row.title].compactMap { $0 }.joined(separator: " · ")
             let request = row.class == .needsReply ? row.seq : row.decision_seq
             var covers = Set<BannerID>()
             if let request {

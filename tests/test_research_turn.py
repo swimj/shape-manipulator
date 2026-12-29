@@ -124,7 +124,7 @@ def local_provider(instance, codex_config, tool_calls, final_answer="Findings789
                          "name": "list_mcp_resources", "call_id": "call_1", "arguments": "{}"})
                 else:
                     release.wait(25)
-                    message("final_answer", final_answer)
+                    message("final_answer", final_answer(n) if callable(final_answer) else final_answer)
                     if complete is not None:
                         complete.wait()  # Also released on teardown if the terminal fails.
                 emit(type="response.completed", response={"id": f"resp_{n}", "usage": {

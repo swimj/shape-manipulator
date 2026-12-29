@@ -816,7 +816,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
-| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, terminal, `human:app`, harvester or `system:landing` for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
+| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, run_handback_requested, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), Chief (run_joined, run_blocked), Codex review or Justin (run_handback_requested), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, terminal, `human:app`, harvester or `system:landing` for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged, completion_recorded | dispatcher or harvester for the merge, completion worker with harvester actor for the record |
 | checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
@@ -954,7 +954,8 @@ Only a drop or the usual work outcomes resolve those waits early.
 
 Only with an arc, judge how much of Justin's attention an idea needs.
 Attached work, design, exploration and substantial input count as hands-on.
-Work needing only a quick go is hands-off, regardless of size. Never track
+Work needing only a quick go or a brief Codex check-in is hands-off,
+regardless of size. A check-in and its queued return consume no place. Never track
 time or infer availability. Use `hands_on` on capture. The attached label
 implies true. The shaper can classify open intake with `item_attention`.
 The Chief can also correct saved ideas. Apply the judgment in an
@@ -2126,7 +2127,7 @@ When you explicitly confirm that a failed packet’s PR was closed deliberately,
 
 After go, the shaper can revise an approved or queued packet up to the atomic `run_started` claim. A change within the existing goal and acceptance records `packet_revised_after_go`. The packet keeps its approval sequence, queue priority and decision note. A change to scope or acceptance records `packet_reproposed_after_go`, clears the approval sequence and returns the revised proposal to “Needs you” for a fresh decision. Either revision releases a queued claim. Dispatch selects again before sending a brief. If the run started first, the shaper follows the `run_steer` path for an active Codex hand-off.
 
-Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-offs.
+Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-off questions outside a check-in.
 
 For both hand-offs and attached packets, the shaper chooses a route name from `shaper_context.routes`, which lists `default`, `light` and `complex`. Proposals use the default when omitted. Revisions keep the existing route when omitted. A route change after approval requires a fresh go. On Justin’s word the chief can use `packet_route` before go or supply an override on go. The `route` argument selects a name. The `implementer` argument pins a catalog-valid model, reasoning effort or both. An empty pin restores the default. Changing execution on go keeps the route or pin unless the same decision overrides it. A shaper pair in an existing log reads as light when it matches the current light entry. Other pairs retain their explicit values, including chief pins that coincide with the light entry.
 
@@ -2303,15 +2304,88 @@ until verification and explain that it must be sent again. Joining withdraws
 approval through `run_joined`. Completed
 PRs stay merged. Mac cancellation checks the approval sequence even as progress changes.
 
+#### Codex check-ins
+
+For a brief look at options followed by independent delivery, the shaper or
+Chief suggests a hand-off. Write a `## Check-in` section in `body_md` with
+the stopping point, what to show and what Justin should decide. Choose
+attached for ongoing exploration or the reserved attached label. Keep the
+ordinary kickoff when the section is absent. The check-in requires the
+Codex app-server implementer.
+
+The agent prepares the options before committing and ends its turn with
+`SM_CHECK_IN` alone on the first line, followed by what to compare and
+how to see it. Use inline images and absolute paths in the checkout. Start
+and test any live preview before stopping. Bind to loopback only, serve
+only the preview, detach with a time limit and include the expiry, URL and
+static fallback. The app session can be offline. Keep its file, network and
+credential permissions unchanged.
+
+Record `run_blocked` with `stop_reason="check_in"`, the description,
+worktree, thread and turn. Project it as joined. Show a distinct request
+in notifications, Needs you, `sm status` and Chief's `check_ins` with
+`sm: <packet title>`, `codex://threads/<id>` and the viewing instructions.
+The Mac app links to Codex on the mini. Keep `sm attach` as the terminal
+fallback. This stop releases its lane, takes no hands-on slot and cannot
+become a shaper question or answer. Leave the thread, checkout and any
+PR with Justin. Suppress discovery, linking, landing, restacking, feedback,
+automatic fixes, steering and archiving during review.
+
+Justin discusses and adjusts the options in Codex. When he says he's
+happy the agent ends with exactly `SM_REVIEW_COMPLETE` as its final reply.
+It leaves the changes in place. Justin can leave without detaching. Harvest
+reads the newest turn directly from the recorded thread with
+`thread/turns/list`. Accept only the final assistant message of a new
+completed turn with an end time. Ignore user input, tools, commentary and
+the stop itself. The signal has no arguments, bearer or choice of packet.
+It grants no decisions. A PR alone has no effect. Chief receives no wake.
+
+Justin can instead explicitly request `handoff_control(id, action="hand_back")`
+from Chief or run `sm hand-back <handle>` for the last completed turn.
+These paths also work on joined Codex hand-offs. New terminal joins record
+the last observed turn to exclude stale signals. Joins without that boundary
+keep ordinary joined behavior until an explicit return. Exclude attached,
+shelved and terminal work.
+
+Under the writer recheck ownership and record `run_handback_requested`
+with the turn ID and a stable run ID. Keep this joined stop in
+`awaiting_resume` until the terminal has exited, Codex releases its writer
+and dispatch can claim a lane. Harvest wakes dispatch again for outstanding
+returns. Never time out ownership. Under the attach and join locks, verify
+the recorded thread, registered packet checkout, Git directories, starting
+revision and any existing PR. Allow local edits and a detached start.
+Acquire the writer with `thread/resume` and confirm the checkout, original
+workspace-write permissions, Git roots, network and approval policy. Verify
+the latest completed turn again before sending. On a changed turn or
+failed verification, keep the packet with Justin and show why. A busy
+writer waits. A new check-in or join supersedes an outstanding return.
+
+Commit `run_resumed` and `run_started` together before sending one
+continuation with the saved settings and run ID as `clientUserMessageId`.
+Use the ordinary reply recovery check for that receipt before any retry.
+The app-server inherits the implementer lock. Release the join fence at
+turn acceptance. On Justin's explicit `step_in` through Chief or a fresh
+terminal join, use `run_joined` to withdraw pending landing approval and
+release the lane. Interrupt a running continuation by its exact turn ID,
+retain the writer until the turn exits and discard late results.
+
+The continuation finishes the brief, commits and pushes. Reuse the existing
+PR if present. Verify an open or merged same-repository PR on the expected
+base and branch with the clean checkout's exact head and no conflicting
+packet ownership. Apply the same verification on later discovery. A missing
+PR, question or run failure uses the ordinary stop or failure path. Keep a
+new question visible even when a PR exists. After verification, use ordinary
+policy, archive, landing, rebase, check-fix and feedback handling.
+
 #### Hand-off merge policy and PR discovery
 
 At hand-off kickoff, sm names the selected target branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed implementation turns and harvest follow that choice. Questions after merge are read-only under both policies. For an unjoined hand-off with no recorded policy, PR open releases the lane.
 
 If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with its URL, head branch and reason. The reason includes GitHub's known merge impediment and an excerpt from the agent's final message when available. Harvest can record the same outcome if it discovers the PR after dispatch exits. The packet appears in the status digest, Work’s “Needs you” group and the configured notification command. Only an ordinary hand-off holds an ordinary lane until Justin joins or harvest records a merge or closure. Repeated harvests leave the alert in place. Justin can fix or merge the PR, or close it unmerged. Harvest records the terminal outcome and wakes a waiting hand-off if this releases the lane.
 
-A hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
+Outside a check-in, a hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
 
-If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. You can link a blocked or failed packet in either execution mode. A running packet must be attached or joined. Link checks that packet's locks and refuses while a dispatcher or PR turn owns its thread or an `sm attach` session is open. An idle archived thread can be linked directly.
+If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. You can link a blocked or failed packet in either execution mode outside review or hand-back verification. A running packet must be attached or joined. Link checks that packet's locks and refuses while a dispatcher or PR turn owns its thread or an `sm attach` session is open. An idle archived thread can be linked directly.
 
 The command looks up the PR in the instance's GitHub repository and records its URL, head branch and GitHub state in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest records `packet_merged` and queues its completion.
 
@@ -3212,6 +3286,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred packet in either execution mode before go. |
 | `packet_prioritize(id, urgent?, before?, run_next?)` | chief | On Justin’s word, use one option. “Run next” means `run_next=true` for first place among ordinary approvals. “Urgent” or “right now” means `urgent=true` for an independent start. Clear with `urgent=false`. Use `before` to move without changing urgency. Both packets in a move must be approved and unstarted. Returns the ordered queue with handles, titles, urgency and any waiting parent. |
+| `handoff_control(id, action)` | chief | On Justin's explicit word, `step_in` to a live Codex hand-off or `hand_back` after review. Return the thread link or queue state. |
 | `packet_shelve(id, reason, place?)` | chief | On Justin’s explicit word shelve started attached work or a joined hand-off, with an optional reminder at a later stage or after the arc. Return the attach command and PR warnings |
 | `packet_move_shelved(id, place)` | chief | Change the reminder on Justin’s word. Use null for no place |
 | `packet_drop_shelved(id, reason, ideas)` | chief | On his separate explicit decision end the packet. Require his choice of intake or drop for uncovered ideas. Report PRs still open |
@@ -3279,7 +3354,7 @@ Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
 - **Urgent hand-offs.** A cleared fast-lane hand-off or an approval explicitly marked urgent runs in a lane of its own under both merge policies. Several may run at once. Leave all running work alone. Urgent startups, running turns, replies, PR feedback and PRs awaiting auto merge never take or require an ordinary lane. Apply the same rule at wake, claim, kickoff and recovery. Preserve dependency, route and upgrade checks and show their reasons. Fresh urgent starts can proceed while harvest holds the lock for other work. Replies and PR turns still require safe access to their packet worktree.
-- **Ordinary hand-offs.** Each ordinary unjoined hand-off occupies one of the instance’s `policy.handoff_lanes` during eligible startup and while running. A stop for a question frees the lane under either merge policy. Recording a PR releases a review hand-off. An unjoined auto hand-off holds the lane in `pr_open` and `merge_blocked` until sm records a merge or closure. Joining releases the lane immediately in either merge policy.
+- **Ordinary hand-offs.** Each ordinary unjoined hand-off occupies one of the instance’s `policy.handoff_lanes` during eligible startup and while running. A stop for a question or check-in frees the lane under either merge policy. Recording a PR releases a review hand-off. An unjoined auto hand-off holds the lane in `pr_open` and `merge_blocked` until sm records a merge or closure. Joining releases the lane immediately in either merge policy.
 - **Attached work.** Every eligible approved attached packet can start its own planning turn, including while other packets are starting, planning, waiting for Justin or running with him.
 - **Dispatch order.** Dispatch recovers existing claims first. Fill ordinary lanes with queued replies in reply order, then queued open PR feedback, then eligible approvals. Post-merge questions run independently of lanes. Rebase turns and check fixes share three independent slots, with rebases first. List urgent approvals first. Keep ordinary work moving even when urgent work is waiting. The queue key defaults to the approval sequence, with creation as the fallback. A fresh go gets a new place in the queue.
 - **Dependency chains.** Among ordinary hand-offs, a child whose parent has started runs ahead of unrelated work as soon as it is eligible. The first run start, open PR or merge establishes the parent’s start. Competing chains use the parents’ queue keys. Siblings use their own keys. Each step applies the same rule. Status, `packet_prioritize` and Work show a waiting child in its expected place, following its parent when both await dispatch. Dispatch skips waiting packets and can use a free lane for other work.
@@ -4088,7 +4163,7 @@ without the command leaves recent merges available in Work.
 the list. Each row names its project. Show the newest first within each priority group.
 
 - **Needs you** starts with stuck work. Include blocked hand-off questions at the
-  exact stop, attached plans ready to join, open PR feedback problems and decisions,
+  exact stop, Codex check-ins, attached plans ready to join, open PR feedback problems and decisions,
   blocked merges, failed packets, current service failures and other current Work
   problems. Show an unhandled answer once, even if its original question is waiting.
   A queued answer leaves immediately. Combine simultaneous problems on one packet
@@ -4205,7 +4280,7 @@ A selection change keeps the session live. Save each page before considering
 banners. Use the final waiting set, current updates and Work problems across all
 pages. Subsequent reads announce new arrivals normally.
 
-- Count outstanding questions, attached plans, proposals, PR feedback requests,
+- Count outstanding questions, Codex check-ins, attached plans, proposals, PR feedback requests,
   blocked merges, due syncs, still-failed runs and other current Work problems.
   Exclude news and disabled kinds. Name the project and count. For one thing,
   name it too. A click opens its packet if available, otherwise the project's
@@ -4951,7 +5026,9 @@ restores `shelved_from` exactly, keeping a waiting plan or question available
 during the recap. Tracking resumes at the next harvest, including merges and
 closures during the pause.
 
-The `run_joined` event records the thread ID and actor `human:attach`. An ordinary join of a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
+Terminal `run_joined` records the thread ID and actor `human:attach`.
+For a [Codex check-in](#codex-check-ins), the link opens the recorded thread directly.
+Justin can step in again through Chief or `sm attach`, including after a hand-back. An ordinary join of a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following ordinary joined PRs outside a check-in or queued return.
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
@@ -5469,7 +5546,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry. Cleanup removes only a matching trust-only entry at that exact path. Repeated preparation reuses the entry.
 - For writable dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback, check fixes and rebase turns, and to external implementers such as `codex exec` and `claude -p`.
-- **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
+- **Runs that end without a PR.** Outside a [Codex check-in](#codex-check-ins), when a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
 - Headless Claude runs use `--output-format json`. Codex app-server runs use token usage notifications. Each run's exit, duration, tokens and available cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/.shell/` and `chief-code/` launch directories under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces a `run_recorded` event with role `chief` for each consecutive set of matching settings. Match the session and message timestamp to the launch diagnostics for the requested model and effort. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.

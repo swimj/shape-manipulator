@@ -18,6 +18,14 @@ for state in ["proposed", "discuss", "failed", "merge_blocked", "deferred"] {
     assert(snapshot.workProblems.isEmpty)
     if state == "deferred" { assert(snapshot.workUnits.map(\.group) == ["Deferred"]) }
 }
+var review = packet("blocked")
+review["stop_reason"] = "check_in"
+review["thread_id"] = "01a2c228-b59a-7c11-8125-ad7623e7b316"
+let checkIn = try view(4, review).packets[0]
+assert(checkIn.checkInLink != nil && checkIn.group == "Needs you" && checkIn.attentionReason == "Check-in in Codex")
+review["stop_reason"] = "handback"
+let returning = try view(5, review).packets[0]
+assert(returning.checkInLink == nil && returning.group == "Queued")
 var child = packet("approved")
 child["dependency_issue"] = "failed"
 child["builds_on"] = "pkt_parent"

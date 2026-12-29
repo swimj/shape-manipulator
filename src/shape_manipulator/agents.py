@@ -22,7 +22,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import holds, implementer_tools
+from . import checkins, holds, implementer_tools
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy, RoleSettings, load_for_server
@@ -166,7 +166,7 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
     if holds.review_candidates(store, cursor, as_of):
         return True
     if store.query_one("SELECT 1 FROM events WHERE kind IN ('packet_discuss', 'tension_resolved', 'run_blocked')"
-                       " AND seq > ? LIMIT 1", (cursor,)):
+                       " AND json_extract(payload,'$.stop_reason') IS NOT 'check_in' AND seq > ? LIMIT 1", (cursor,)):
         return True
     if store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} AND p.blocked_seq > ? LIMIT 1", (attempted_through,)):
         return True
@@ -217,6 +217,9 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
     from . import launchd
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
+    if name == "handoff_control":
+        launchd.kick_dispatcher(instance_dir)
+        return
     if name == "pr_land":
         if result.get("seq"):
             launchd.kick_worker(instance_dir, "harvester")
@@ -330,7 +333,8 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
         thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
         app_server_config=app_server_config, turn_timeout=turn_timeout,
         revision_note=packet["rationale"] if not amendment and packet.get("revision_kept_go") else None,
-        reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id) if amendment else None,
+        reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id,
+                        handback=bool(amendment.get("is_handback"))) if amendment else None,
     )
 
 
@@ -340,6 +344,8 @@ def kickoff_task(cfg: Config, packet: dict[str, Any], guidance: tuple[str, ...] 
         return prompt("implementer-attached.md").replace("{packet}", task.removesuffix("\n"))
     if is_app_server(cfg):
         task += f"\n{HANDOFF_INSTRUCTION}\n\n{INBOX_INSTRUCTION}\n"
+        if checkins.named(packet["body_md"]):
+            task += checkins.INSTRUCTION
     task += f"\n{CHECK_INSTRUCTION}\n"
     if packet.get("owned_branch"):
         task += f"\nUse the branch `{packet['owned_branch']}` for your changes. " \

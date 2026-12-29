@@ -1639,6 +1639,9 @@ private struct PacketTitle: View {
                packet.rebase_stage == nil, packet.restack_attention != 1 {
                 Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
             }
+            if packet.state == "blocked", packet.stop_reason == "check_in" || packet.stop_reason == "handback" {
+                Text(verbatim: packet.attentionReason).font(.caption).foregroundStyle(.secondary)
+            }
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
                 Text("Plan ready to join").font(.caption).foregroundStyle(.secondary)
             }
@@ -1783,6 +1786,11 @@ private struct PacketDetail: View {
             if let issue = packet.dependency_issue {
                 Text(verbatim: "Dependency issue · parent " + issue).foregroundStyle(.orange)
             }
+            if let link = packet.checkInLink {
+                Link(destination: link) { Text(verbatim: "Open in Codex · sm: " + packet.title) }
+                Text("With you until the agent signals review complete. You can also ask Chief to hand it back.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             if let command = packet.attach_command {
                 AttachCommandButton(command: command).id(command)
             }
@@ -1882,7 +1890,8 @@ private struct PacketDetail: View {
                 guidance
                 if let issue = packet.reply_issue { note("Needs you", issue) }
                 if let question = packet.question {
-                    note(packet.answered || packet.reply_issue != nil ? "Answered question" : "Question", question)
+                    let label = packet.answered || packet.reply_issue != nil ? "Answered question" : "Question"
+                    note(packet.stop_reason == "check_in" ? "Check-in" : packet.stop_reason == "handback" ? "Hand-back" : label, question)
                 }
                 if let failure = packet.failure, packet.rebase_stage == nil,
                    packet.state != "merge_blocked" || packet.restack_attention != 1 {
@@ -2560,6 +2569,10 @@ private struct InboxView: View {
             if let title = notice.title {
                 Text(verbatim: [notice.handle, title].compactMap { $0 }.joined(separator: " · "))
                     .lineLimit(isOpen ? nil : 2)
+            }
+            if let link = notice.checkInLink {
+                Link(destination: link) { Text(verbatim: "Open in Codex · sm: " + (notice.title ?? "")) }
+                if let detail = notice.detail { Text(verbatim: detail).lineLimit(3) }
             }
             if let source = notice.source_packet {
                 Text(verbatim: "\(source.handle) · \(source.title)")

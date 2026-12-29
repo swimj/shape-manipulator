@@ -89,12 +89,15 @@ def _requests(db: sqlite3.Connection, after: int):
             CASE WHEN state='failed' THEN 'Run failed'
                  WHEN state='merge_blocked' THEN 'PR merge blocked'
                  WHEN state='pr_open' THEN 'Restack needs attention'
+                 WHEN state='blocked' AND stop_reason='check_in' THEN 'Codex check-in'
                  WHEN state='blocked' AND stop_reason='plan_ready' THEN 'Attached plan ready'
                  WHEN state='blocked' THEN 'Blocked'
-                 ELSE 'Awaiting decision' END AS label, handle AS ref, title, NULL AS source_packet
+                 ELSE 'Awaiting decision' END AS label, handle AS ref,
+            CASE WHEN stop_reason='check_in' THEN 'sm: ' || substr(title,1,70) || ' · codex://threads/' || thread_id
+                 ELSE title END, NULL AS source_packet
         FROM packets p WHERE updated_seq > :after AND (
              (state='proposed' AND go_on_clear=0) OR (state='discuss' AND discussion_owner='human')
-             OR (state='blocked' AND (joined=0 OR (execution='attached' AND stop_reason='plan_ready'))
+             OR (state='blocked' AND (joined=0 OR stop_reason='check_in' OR (execution='attached' AND stop_reason='plan_ready'))
                  AND NOT ({replies.queued_sql(db)}))
              OR (state='pr_open' AND restack_attention=1 AND feedback_question IS NULL)
              OR state IN ('failed','merge_blocked'))

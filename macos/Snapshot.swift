@@ -22,6 +22,16 @@ struct InboxNotice: Codable, Equatable {
     var detail, reference: String?
     var source_packet: SourcePacket?
     var can_review: Bool?
+
+    var checkInLink: URL? {
+        guard kind == "run_blocked", let reference, reference.hasPrefix("codex://threads/") else { return nil }
+        return codexThread(String(reference.dropFirst("codex://threads/".count)))
+    }
+}
+
+private func codexThread(_ id: String?) -> URL? {
+    guard let id, UUID(uuidString: id) != nil else { return nil }
+    return URL(string: "codex://threads/\(id)")
 }
 
 enum HandinState: String, Codable {
@@ -198,6 +208,10 @@ struct Packet: Codable, Identifiable {
     let question, pr_url, pr_state, failure: String?
     let builds_on, parent_handle, waiting_on: String?
     var parent_state, dependency_issue: String?
+    var thread_id: String?
+    var checkInLink: URL? {
+        state == "blocked" && stop_reason == "check_in" ? codexThread(thread_id) : nil
+    }
     let stop_reason, attach_command, restack_note, rebase_stage, route_wait, dispatch_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
@@ -290,7 +304,7 @@ struct Packet: Codable, Identifiable {
 
     var group: String {
         if state == "shelved" { return "Shelved" }
-        if answered { return "Queued" }
+        if answered || stop_reason == "handback" { return "Queued" }
         if let landing { return landing.stage == "needs_you" ? "Needs you" : "In progress" }
         if feedback_stage != nil || check_fix?.stage != nil || rebase_stage != nil { return "In progress" }
         if check_fix?.attention != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
@@ -337,6 +351,8 @@ struct Packet: Codable, Identifiable {
         case "proposed": return "awaiting your go"
         case "discuss": return "needs discussion"
         case "merge_blocked": return failure ?? "hand-off PR still open"
+        case "blocked" where stop_reason == "check_in": return "Check-in in Codex"
+        case "blocked" where stop_reason == "handback": return "Review complete · waiting to resume"
         case "blocked" where stop_reason == "plan_ready": return "attached plan ready"
         case "blocked" where execution == "handoff" && question != nil: return "Hand-off question"
         default: return state

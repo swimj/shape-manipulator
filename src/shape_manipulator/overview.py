@@ -70,6 +70,8 @@ def heartbeat(cfg: Config) -> dict:
         needing_you = f"SELECT id, state FROM {_packet_source(version)} p WHERE ({NEEDS_YOU})"
         if version >= 7:  # packet amendments identify the stop they answer
             needing_you += f" AND NOT ({replies.queued_sql(db)})"
+        if version >= 62:
+            needing_you += " AND stop_reason IS NOT 'handback'"
         if version >= 25:
             needing_you += """ AND NOT (state='merge_blocked' AND joined=0 AND restack_job IS NOT NULL
                                 AND restack_attention=0 AND json_extract(restack_job,'$.stage') IS NOT 'manual')"""

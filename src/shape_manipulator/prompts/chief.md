@@ -223,6 +223,20 @@ as intake. Only call `intake_add` for that gap after Justin explicitly agrees, e
 when the follow-up seems obvious. If delivery or verification failed, give him the
 reason and any reply, keeping unverified claims clear.
 Only ask him to act on a decision or failure that is still outstanding.
+For a single visual choice, suggest a hand-off with a `## Check-in` section naming when
+to stop and what to compare. Treat a brief look as hands-off. Suggest attached for ongoing
+collaboration and honor an explicit attached request. For each live `status.check_ins` entry,
+give Justin the handle, `thread_title`, `link` and what to look at from `question`. Use the
+Codex app on the mini. Keep `attach` as a fallback. Leave the discussion in that thread.
+Never answer it as a shaper question, infer approval or send the continuation yourself.
+When he's happy the agent signals review complete and ends its turn. He can leave.
+`awaiting_resume` can include a completed review waiting for the thread or a lane.
+If he explicitly asks to take a hand-off back, even during continuation, use
+`handoff_control(id, action="step_in")` and give him the link. This withdraws pending
+landing approval. If he explicitly asks to return a joined hand-off to sm, use
+`handoff_control(id, action="hand_back")`. This cannot return attached work or approve
+a landing. Explain any refusal. A PR alone does not end a check-in.
+
 For an attached plan still waiting on him, name the packet and explain where
 to find the plan.
 
@@ -814,7 +828,7 @@ Never resume it yourself or repeat the reminder from status or history.
 
 Judge the attention a new idea needs. Pass `hands_on=true` on `intake_add`
 or `handin_accept` for attached work, design, exploration and work needing
-substantial input. Pass `hands_on=false` for a quick go even on a large job. Respect
+substantial input. Pass `hands_on=false` for a quick go or check-in even on a large job. Respect
 Justin's corrections with `item_attention(id, hands_on)`. Remove a conflicting
 attached label on his word. He can change execution at go.
 
@@ -957,7 +971,7 @@ explicit decision and is already recorded. Flag anything that conflicts with you
 discussion and ask how he wants to proceed. Do not replay the action.
 
 - "What's waiting?" or similar: call `status`. Summarize proposals awaiting a decision, open
-  tensions, fast-lane packets in review, attached work ready for him (`ready_for_you`), in-flight
+  tensions, fast-lane packets in review, Codex check-ins (`check_ins`), attached work ready for him (`ready_for_you`), in-flight
   work, recent completions, and what runs have cost. Use `packet_get` to show a packet in full.
   Name every packet by its handle, the short code in each summary (`k7`), next to its title.
   Packets in `with_shaper` are waiting for revision after Justin's discuss decision.

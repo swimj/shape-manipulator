@@ -11,10 +11,11 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryFile
 
+from .codex_app import AppServerError
 from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane
-from . import check_fix, chief_copy, implementer, launchd, merge_completion, pr_feedback
+from . import check_fix, checkins, chief_copy, implementer, launchd, merge_completion, pr_feedback
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
@@ -34,9 +35,9 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
     with store.transaction():
         # An approval may have arrived while ordinary harvest was reading
         # GitHub. Let its worker reconcile the head and merge first.
-        current = store.query_one("""SELECT 1 FROM packets WHERE id = ? AND state = ?
+        current = store.query_one("""SELECT 1 FROM packets WHERE id = ? AND state = ? AND joined = ? AND blocked_seq IS ?
                                   AND (landing IS NULL OR json_extract(landing,'$.stage') IN ('needs_you','confirmed'))""",
-                                  (packet["id"], packet["state"]))
+                                  (packet["id"], packet["state"], packet.get("joined", 0), packet.get("blocked_seq")))
         if current is None:
             return False, False  # abandoned, joined or otherwise moved on during lookup
         held_lane = holds_handoff_lane(store, packet["id"])
@@ -53,6 +54,8 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
     # The dispatcher also takes this lock before resuming a blocked packet.
     with locked(instance_dir, "harvester"), ExitStack() as locks:
         packet = Core(store)._packet(packet_ref)
+        if packet["stop_reason"] == "check_in" or (packet["handback"] or {}).get("stage") in ("queued", "running", "verify"):
+            raise ValueError("Finish the review and let sm verify the hand-off PR")
         if packet["state"] == "running":
             if packet["execution"] != "attached" and not packet["joined"]:
                 raise ValueError(f"packet {packet['handle']} is an unjoined running hand-off")
@@ -196,7 +199,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> 
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
     finished: list[str] = []
-    wake_dispatcher = False
+    # A crash between the event and the kick must not strand a continuation.
+    wake_dispatcher = bool(store.query_one(
+        "SELECT 1 FROM packets WHERE json_extract(handback,'$.stage') IN ('queued','running') LIMIT 1"))
     # A failed run Justin continues in its thread or worktree still delivers its PRs.
     # An auto worker gets its full turn to merge, even if Justin joins during the turn.
     eligible = ("state IN ('blocked', 'pr_open', 'merge_blocked', 'failed') OR "
@@ -223,6 +228,21 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> 
     checks = {}
     for packet in candidates:
         pid = packet["id"]
+        review = (packet["handback"] or {}).get("stage")
+        if review == "user":
+            try:
+                if checkins.request(cfg, store, packet):
+                    notes.append(f"{pid}: review complete · queued for hand-back")
+                    wake_dispatcher = True
+                    continue
+            except (AppServerError, OSError, KeyError, TypeError, ValueError) as exc:
+                notes.append(f"{pid}: could not check for hand-back: {exc}")
+            if packet["stop_reason"] == "check_in":
+                continue
+        if review == "verify" and (packet["state"] == "running" or packet["handback"].get("asked")):
+            continue  # An open PR cannot answer a new question.
+        if review in ("running", "queued"):
+            continue
         job = packet["restack_job"] or {}
         stage = job.get("stage")
         feedback = job.get("kind") == "feedback"
@@ -242,6 +262,10 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> 
                 continue  # Retry a busy worktree, delayed PR head or unavailable GitHub next pass.
         if (packet["execution"] == "handoff" and packet["state"] == "running"
                 and packet["thread_id"] and not packet["joined"]):
+            # Dispatch must check the final message for the named stop first, even after a crash.
+            if checkins.named(packet["body_md"]):
+                wake_dispatcher = True
+                continue
             # A surviving app-server inherits this lock if its dispatcher exits.
             try:
                 with locked(instance_dir, f"implementer-{pid}"):
@@ -261,7 +285,10 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> 
                                            " ORDER BY seq DESC LIMIT 1", (pid,))
                 if snapshot:
                     known.extend(json.loads(snapshot[0])["branches"])
-            prs = find_prs(target, pid, worktree, known, cmd, base_commit=packet["base_commit"], checks=True)
+            if review == "verify":
+                prs = checkins.delivery(Restack(target, store, instance_dir, cmd, actor), packet, finished=True)
+            else:
+                prs = find_prs(target, pid, worktree, known, cmd, base_commit=packet["base_commit"], checks=True)
         except CommandError as exc:
             notes.append(f"{pid}: could not read PRs: {exc}")
             continue

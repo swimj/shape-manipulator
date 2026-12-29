@@ -697,6 +697,40 @@ of `sm serve`. Use `SM_SERVICE_DATA_DIR` and `SM_SERVICE_LOG_DIR` for persistent
 files outside the three retained releases. To retire the job, run
 `sm -i demo config service.runbook --clear` followed by `sm -i demo install-launchd`.
 
+### A quick check-in in Codex
+
+When one look will settle a choice, ask Chief for a hand-off with a check-in.
+Use attached work when you want to stay involved throughout. In a brief, use
+a section like this one.
+
+```markdown
+## Check-in
+Stop when both layouts work on the same data. Show me the narrow and wide
+versions, and tell me how to try them.
+```
+
+Open `sm: <packet title>` from **Needs you** on the mini. The notice, Chief
+and `sm status` give you the Codex link and what to compare. The agent can
+show images in the thread, link files in the checkout or leave a short-lived
+local preview running. Use the static images if the server has expired.
+The check-in frees the hand-off lane and takes no hands-on slot.
+
+Discuss the options in that thread. When you're happy, say so and leave.
+The agent replies `SM_REVIEW_COMPLETE`. sm waits for the turn to finish,
+Codex to release the thread and a free lane. It continues in the same checkout
+to commit, push and deliver the PR under the original merge policy. A PR
+opened during the review stays with you until hand-back.
+
+If the packet still says **with you**, ask Chief to hand it back or ask the
+agent for that exact reply. You can also run `sm -i <project> hand-back <handle>`.
+A failed check tells you what to fix. To step in again, even while the return
+is queued or running, ask Chief to let you back into the hand-off. This
+withdraws pending landing approval. Give an active turn time to stop.
+
+The terminal fallback is `sm -i <project> attach <handle>`. A hand-off joined
+that way can return by the same signal or manual request. Exit the terminal
+session to release the thread. Attached packets stay with you.
+
 ### Hand-off merges
 
 When an implementation turn ends with its PRs closed and at least one merged,
@@ -803,6 +837,9 @@ can resolve the conflict without losing either version.
 
 ### Joining a packet from the Codex desktop or phone app
 
+For a [check-in](#a-quick-check-in-in-codex), follow the link in Needs you.
+For a terminal transfer, start on the mini.
+
 1. In a terminal on the Mac mini, run `sm -i <project> attach <handle>`. This resumes the packet's thread with its Git writable roots and model settings.
 2. When you're ready to leave the terminal, type `/app` in that Codex session to open the thread in the mini's desktop app.
 3. Exit the terminal Codex session to give the app control. While the terminal session is open, the app reports that another app is controlling the thread.
@@ -833,7 +870,7 @@ repeats or held up work and there's no existing report. An uncertain diagnosis
 leaves the PR alone.
 
 **Work** and `sm status` show failures, queued and running fixes and the diagnosis.
-Attached work, threads you joined and PRs without a resumable Codex hand-off show
+Attached work, threads still with you and PRs without a resumable Codex hand-off show
 failures without starting a turn. sm sends once per head. After two consecutive
 turns, another failure goes to **Needs you** with the latest diagnosis. Passing
 checks or your feedback reset the count. Your feedback replaces a queued fix.
@@ -843,7 +880,7 @@ If a fix is running, wait for its result before sending feedback.
 
 Tell the chief “On k7’s PR, why did you choose Apply?” or run
 `sm -i <project> feedback k7 "Why did you choose Apply?"`. Your exact words go to the
-original Codex thread for a hand-off you haven't joined.
+original Codex thread for a hand-off sm currently controls.
 
 **After merge**, you can still ask why the implementer made a choice or ask it to
 check the code. sm restores the thread and gives it read-only access to the
@@ -1438,7 +1475,7 @@ For SSH reads, allow one **SSH auto-refresh** interval (5 minutes by default)
 plus read time. The selected project can update sooner. Quit with ⌘Q to stop updates.
 
 - By default, banners name the project for blocked questions, proposal decisions
-  (including flags and fresh decisions after go), attached plans, run or service failures,
+  (including flags and fresh decisions after go), attached plans, Codex check-ins, run or service failures,
   blocked merges, failed checks after merge, PR feedback needing you, research answers, finished or failed first
   turns and due syncs. Work problems such as a closed parent or an answer that couldn’t
   be passed on also get banners.
@@ -1555,7 +1592,7 @@ To move one approval before another, ask the Chief to “run hx before yg” or 
 
 Once a parent starts, its hand-off children run ahead of unrelated ordinary hand-offs as soon as they are ready. Work and `sm status` show waiting children in their expected queue positions and name the parent. To interrupt a chain, use **Run next** or move another approval before the child after the parent starts.
 
-Open **Recent activity** for events, hand-off steers and run costs. To join a packet, click the attach command on its page to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
+Open **Recent activity** for events, hand-off steers and run costs. For a check-in, open the Codex link directly. To join another packet, click the attach command on its page to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 
 **Chief** opens the Mac app's experimental chat view for the selected project.
 On the mini, the project's chief host (`sm chief-host`) runs Claude and keeps the

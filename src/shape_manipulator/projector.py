@@ -212,7 +212,8 @@ CREATE TABLE IF NOT EXISTS packets (
     harness       TEXT NOT NULL DEFAULT 'codex',
     joined        INTEGER NOT NULL DEFAULT 0,
     route_wait    TEXT,                  -- approved, awaiting Codex settings
-    stop_reason   TEXT,                  -- plan_ready identifies a planned attached stop
+    stop_reason   TEXT,
+    handback      TEXT,                  -- JSON: review owner and continuation receipt
     question      TEXT,                  -- what a blocked run asks Justin
     blocked_seq   INTEGER,               -- identifies this particular stop, even after a restart
     blocked_turn_id TEXT,
@@ -426,7 +427,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 61
+INDEX_VERSION = 62
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -510,6 +511,16 @@ def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
             SELECT 1 FROM packets WHERE id=? AND {arcs.PACED_PACKET})""", (e.seq, e.subject))
     if "state" in cols and cols["state"] != "pr_open":
         cols["landing"] = None
+    if cols.get("state") in ("merged", "abandoned", "dismissed", "shelved"):
+        cols["handback"] = None
+    elif cols.get("state") in ("pr_open", "merge_blocked"):
+        # Ordinary terminal joins can discover a PR while Justin is still working.
+        conn.execute("UPDATE packets SET handback=NULL WHERE id=? AND joined=0", (e.subject,))
+    elif cols.get("state") in ("blocked", "failed"):
+        # A later PR discovery must pass the same checks as the continuation.
+        conn.execute("""UPDATE packets SET handback=?
+                        WHERE id=? AND json_extract(handback,'$.stage') IN ('running','verify')""",
+                     (_json({"stage": "verify", "asked": bool(e.payload.get("asked"))}), e.subject))
     terminal = cols.get("state") in ("failed", "merged", "abandoned", "dismissed")
     if "check_fix" not in cols and (terminal or cols.get("pr_head")):
         # Findings describe one open head. Keep the diagnosis across later
@@ -1024,8 +1035,20 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE packets SET updated_seq = ? WHERE id = ?", (e.seq, e.subject))
 
 
+@_on("run_handback_requested")
+def _handback_requested(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, state="blocked", joined=1, blocked_seq=e.seq, reply_deferred=None,
+                stop_reason="handback", blocked_turn_id=_str(e.payload.get("turn_id")),
+                question="Review complete · waiting for Codex and any terminal to release the thread and a free lane",
+                handback=_json({"stage": "queued", "seq": e.seq, "run_id": _str(e.payload.get("run_id"))}))
+
+
 @_on("run_resumed")
 def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
+    if e.payload.get("handback"):
+        conn.execute("""UPDATE packets SET handback=json_set(handback,'$.stage','running'),
+                          pr_url=coalesce(?,pr_url), branch=coalesce(?,branch), failure=NULL
+                        WHERE id=?""", (e.payload.get("pr_url"), e.payload.get("branch"), e.subject))
     _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts,
                 joined=0, awaiting_turn=1, steer_turn_id=None, stop_reason=None, question=None,
                 model=None, reasoning_effort=None, service_tier=None)
@@ -1110,7 +1133,11 @@ def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("""UPDATE packets SET landing=NULL, updated_seq=?
         WHERE json_extract(landing,'$.seq')=(SELECT json_extract(landing,'$.seq') FROM packets WHERE id=?)
           AND json_extract(landing,'$.stage') NOT IN ('submitted','confirmed')""", (e.seq, e.subject))
-    _set_packet(conn, e, joined=1, awaiting_turn=0)
+    at_stop = conn.execute("SELECT 1 FROM packets WHERE id=? AND state='blocked' AND stop_reason='check_in'",
+                           (e.subject,)).fetchone()
+    review = ({"stage": "user", "after_turn": e.payload.get("after_turn")}
+              if at_stop or e.payload.get("after_turn") else None)
+    _set_packet(conn, e, joined=1, awaiting_turn=0, handback=_json(review) if review else None)
     _end_pending_steers(conn, e, "Justin joined the thread before delivery")
     # A return starts with a recap. Keep even the exact waiting stop until
     # Justin continues it. A joined hand-off now counts as hands-on too.
@@ -1123,6 +1150,8 @@ def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
                      (e.seq, e.subject))
         conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
         return  # Live coverage on both sides.
+    if at_stop:
+        return
     # A terminal or PR thread can be reopened without changing the packet's outcome.
     conn.execute("""UPDATE packets SET state='running', question=NULL, failure=NULL, blocked_seq=NULL,
                         blocked_turn_id=NULL, reply_deferred=NULL, stop_reason=NULL
@@ -1640,6 +1669,10 @@ def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="blocked", question=_str(p.get("question")) or None,
                 blocked_seq=e.seq, blocked_turn_id=_str(p.get("turn_id")) or None, reply_deferred=None,
                 stop_reason=_str(p.get("stop_reason")) or None)
+    if p.get("stop_reason") == "check_in":
+        _set_packet(conn, e, joined=1, handback=_json({"stage": "user", "after_turn": p.get("turn_id")}))
+        if branch := _str(p.get("review_branch")):
+            conn.execute("UPDATE packets SET branch=? WHERE id=? AND branch IS NULL", (branch, e.subject))
     for col in ("thread_id", "worktree"):
         if p.get(col):
             _set_packet(conn, e, **{col: _str(p.get(col))})

@@ -73,6 +73,8 @@ class Steering:
     run_id: str
     actor: str
     runs_dir: Path
+    continuation: bool = False
+    interrupted: bool = field(default=False, init=False)
     awaiting_ack: dict[int, Row] = field(default_factory=dict, init=False)
 
     def _event(self, kind: str, steer: Row | None = None, **payload) -> None:
@@ -103,6 +105,15 @@ class Steering:
         self._log(steer, status, reason)
 
     def poll(self, turn_id: str, server: AppServer) -> None:
+        if not self.interrupted:
+            owner = self.store.query_one(
+                "SELECT thread_id FROM packets WHERE id=? AND run_id=? AND joined=1 AND (? OR stop_reason='check_in')",
+                (self.packet_id, self.run_id, self.continuation))
+            if owner:
+                # Only interrupt our own live turn. Keep Codex's writer through turn/completed.
+                server.start_request("turn/interrupt", {"threadId": owner[0], "turnId": turn_id})
+                self.interrupted = True
+                return
         pending = self.store.query("SELECT seq FROM run_steers WHERE run_id=? AND turn_id=? AND status='pending'"
                                    " ORDER BY seq", (self.run_id, turn_id))
         for (seq,) in pending:

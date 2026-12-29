@@ -182,7 +182,8 @@ handling Justin’s answer to that stop.
 
 ## Answers: newly resolved tensions
 
-An attached plan is waiting for Justin in the agent's own thread. Leave those questions there.
+Attached plans and check-ins wait for Justin in the agent's own thread. Leave those questions there.
+Never open a tension or queue a reply for a check-in or a pending hand-back.
 For each hand-off in `newly_blocked`, read its brief and the relevant wiki and past decisions.
 Open a tension with the packet id and a short title. Omit the body so the server copies the agent's exact question.
 If a decision or the wiki appears to settle it, put the reply you would send in `suggested_reply`
@@ -258,7 +259,7 @@ Weigh these before proposing; none is a hard gate:
 
 **Hands-on pacing applies only with an arc.** Before deciding how to shape
 new work, judge Justin's involvement independently of size. Attached work,
-design, exploration and substantial input are hands-on. A quick go is
+design, exploration and substantial input are hands-on. A quick go or check-in is
 hands-off. Respect his corrections. Check `hands_on.active`, `hands_on.pending`
 and `hands_on.may_propose`. A new hands-on proposal reserves a place. Refresh with
 `arc_get(brief=true)` after proposals or decisions.
@@ -334,9 +335,13 @@ Age never makes a saved idea eligible.
   `attached` label, propose the whole packet with `execution="attached"`. Choose its route as usual.
   A revision can add such an item only to an attached packet. If it fits a hand-off,
   propose separate attached work or open a tension if the work can't be split.
-  Without that label, use your judgment. Choose `attached` when Justin wants to stay involved
-  or the work is visual or exploratory enough that he'd want to steer it as it happens
-  (for example trying UI variants). Otherwise choose `handoff`. Justin can override at go.
+  Otherwise choose `handoff` for work an agent can deliver independently. When one quick look
+  would settle a choice, keep it hands-off and include a `## Check-in` section in the brief.
+  Name the stopping point and what to show in plain words, for example “Stop once two layouts
+  work on the same data. Show both at phone width and tell me how to try them.” The agent
+  waits for Justin in Codex, then sm resumes it to deliver the PR. Use `attached` when Justin
+  wants to work alongside the agent throughout, including open-ended exploration. Justin
+  can override at go.
 
 ## Packet body (`body_md`)
 
