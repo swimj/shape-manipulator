@@ -518,6 +518,30 @@ across its runs. Briefs sm files at merge are separate from that limit.
 Look for the source packet and its PR in
 the Mac Inbox or `sm status`. Questions that block the work still wait for your answer.
 
+### Send a message to another project
+
+Tell Chief “Send the stuck PR details and this screenshot to sm-dev.”
+Chief can find the other projects on this mini by name. When you ask or
+your intent clearly calls for sharing something with another project,
+Chief sends it without another approval and tells you what went where.
+
+The other project's Inbox shows **Message from** and the sending instance.
+sm supplies that name. An outside brief's source label cannot identify a
+project for replies. Review the message as any hand-in. It stays pending
+until you accept it, file it as a reference or dismiss it. It never starts
+work or prompts an automatic answer.
+
+Ask the receiving Chief to reply, even after review. You can ask either
+Chief to show the exchange. Each reads its own records. The sender keeps
+the text, destination, delivery status and a copy of any files. A retry
+uses the saved message and cannot create a second hand-in. Ask to send
+it again as a new message if you want a second copy.
+
+Messages use a one-line summary of up to 280 characters, up to 32 KiB of
+text and up to 10 Chief-readable files (10 MiB each, 32 MiB total).
+The receiving server can be stopped. Both instances need compatible stores
+under the same local sm root. See [project messages](docs/spec.md#project-messages).
+
 ### Hand a thread’s findings to the chief
 
 From a shape-manipulator checkout on the mini, install the shared skill for the agents
