@@ -12,7 +12,7 @@ from ..inspection import public_identifier
 from . import Flow, Grant, Model, ModelError, ToolNames, default_model, resolve
 
 FLOWS = {"headless"}
-CAPABILITIES = {"web search", "published code", "packet files", "named sm tools"}
+CAPABILITIES = {"web search", "offline", "published code", "packet files", "named sm tools"}
 MODEL_ID = r"[a-zA-Z0-9][\w./+~-]*"
 
 
@@ -38,7 +38,7 @@ def _validate(cfg: Config, entries: list[dict], selection: RoleSettings) -> None
 
 
 def policy(cfg: Config, flow: Flow) -> headless_codex.Policy:
-    return headless_codex.Policy(web_search=True, max_responses=flow.max_responses,
+    return headless_codex.Policy(web_search="web search" in flow.capabilities, max_responses=flow.max_responses,
                                  servers=("sm_research", "packet_files"), check_models=partial(_validate, cfg))
 
 
