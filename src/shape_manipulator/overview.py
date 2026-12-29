@@ -258,7 +258,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         if index_version >= 7:
             run_fields += f",blocked_seq,reply_deferred,{replies.stage_sql(db)} AS reply_stage"
         # Packet pages keep these details when the packet moves to Recently merged.
-        detail_fields = "p.decision_note"
+        detail_fields = "p.decision_note,p.updated_seq"
         if index_version >= 15:
             detail_fields += ",p.model,p.reasoning_effort,p.service_tier"
         revision_flag = "revision_kept_go" if index_version >= 16 else "0 AS revision_kept_go"

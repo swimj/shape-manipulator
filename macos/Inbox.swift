@@ -44,6 +44,8 @@ struct InboxItem: Identifiable {
 struct NoticeArchive: Codable {
     static let historyLimit = 200
     var through = 0
+    // During paging the cursor can be ahead of the last complete Needs you list.
+    var currentThrough: Int?
     var fetchedAt: Date?
     var notices: [InboxNotice] = []
     var read: Set<Int> = []
@@ -85,7 +87,7 @@ struct NoticeArchive: Codable {
         }
     }
 
-    func items(for connection: Connection, now: Date) -> [InboxItem] {
+    func items(for connection: Connection, now: Date, effects: [DecisionEffect] = []) -> [InboxItem] {
         var rows = current
         for problem in attention ?? [] {
             // A returned answer and the original stop are one problem.
@@ -93,6 +95,21 @@ struct NoticeArchive: Codable {
             rows.append(InboxNotice(seq: 0, ts: "", kind: "work_problem", project: connection.instance,
                                     line: problem.reason, packet_id: problem.packet_id, handle: problem.handle,
                                     title: problem.title, class: .needsReply))
+        }
+        for effect in effects where effect.applies(through: currentThrough ?? 0) {
+            switch effect.target {
+            case .handin(let id):
+                rows.removeAll { $0.kind == "handin_received" && $0.reference == id }
+            case .packet(let id):
+                rows.removeAll { $0.packet_id == id && effect.clearsRequest(id, seq: $0.seq) }
+                // Like a work problem this local row has no notice to mark.
+                if effect.packet == .undefer && !rows.contains(where: { $0.packet_id == id }) {
+                    rows.append(InboxNotice(seq: 0, ts: "", kind: "packet_proposed", project: connection.instance,
+                                            line: "Awaiting decision", packet_id: id, handle: nil,
+                                            title: effect.title, class: .needsReply))
+                }
+            case .settings: break
+            }
         }
         // An open PR can need feedback and have a blocked merge at the same time.
         var waiting: [InboxItem] = []
@@ -207,6 +224,10 @@ actor NoticeStore {
             changed = true
         }
         if !page.has_more {
+            if archive.currentThrough != page.through_seq {
+                archive.currentThrough = page.through_seq
+                changed = true
+            }
             if archive.needsYou != page.needs_you || archive.attention != page.attention || archive.recovered != recovered {
                 archive.recovered = recovered
                 archive.needsYou = page.needs_you
@@ -279,10 +300,12 @@ final class InboxModel: ObservableObject {
         self.defaults = defaults
         self.read = read
         results = ReadTransport.shared.resolved.sink { [weak self] change, reply in
-            guard let self, case .handin(let id) = change.target, let host = ReadTransport.shared.host else { return }
+            guard let self, change.target != .settings, let host = ReadTransport.shared.host else { return }
             let connection = Connection(host: host, instance: change.project)
-            for review in self.reviews.values where review.connection == connection && review.id == id {
-                review.received(reply)
+            if case .handin(let id) = change.target {
+                for review in self.reviews.values where review.connection == connection && review.id == id {
+                    review.received(reply)
+                }
             }
             self.changed(connection)
         }
@@ -294,7 +317,10 @@ final class InboxModel: ObservableObject {
     }
 
     func items(for connections: [Connection], now: Date = Date()) -> [InboxItem] {
-        connections.flatMap { archives[$0]?.items(for: $0, now: now) ?? [] }.sorted {
+        connections.flatMap { connection in
+            let effects = ReadTransport.shared.effects(for: connection)
+            return archives[connection]?.items(for: connection, now: now, effects: effects) ?? []
+        }.sorted {
             if $0.rank != $1.rank { return $0.rank.rawValue < $1.rank.rawValue }
             if $0.notice.ts != $1.notice.ts { return $0.notice.ts > $1.notice.ts }
             if $0.notice.seq != $1.notice.seq { return $0.notice.seq > $1.notice.seq }
@@ -321,9 +347,9 @@ final class InboxModel: ObservableObject {
     }
 
     func canReview(_ connection: Connection, id: String) -> Bool {
-        verified([connection]) && archives[connection]?.needsYou?.contains {
-            $0.reference == id && $0.can_review == true
-        } == true
+        verified([connection]) && items(for: [connection]).contains {
+            $0.notice.reference == id && $0.notice.can_review == true
+        }
     }
 
     func refreshAfterReview(_ connection: Connection) async {
@@ -414,10 +440,20 @@ final class InboxModel: ObservableObject {
     func ready(_ banner: Banner) -> Banner? {
         let connection = banner.target.connection
         guard banner.kind.enabled(in: defaults), let archive = archives[connection] else { return nil }
+        let effects = ReadTransport.shared.effects(for: connection)
+        func cleared(_ candidate: Banner) -> Bool {
+            guard let packet = candidate.target.packet,
+                  [.proposal, .runFailure, .workProblem].contains(candidate.kind) else { return false }
+            return effects.contains {
+                $0.applies(through: archive.currentThrough ?? 0)
+                    && $0.clearsRequest(packet, seq: candidate.target.sequence ?? 0)
+            }
+        }
         if banner.kind == .onReturn {
             return sessions[connection]?.summary(for: connection, covered: archive.covered ?? [],
-                                                  defaults: defaults, original: banner)
+                                                  defaults: defaults, original: banner, excluding: cleared)
         }
+        if cleared(banner) { return nil }
         if let request = banner.request, archive.waiting?.contains(request) != true { return nil }
         return banner
     }
@@ -487,6 +523,7 @@ final class InboxModel: ObservableObject {
                     }
                     errors[connection] = nil
                     complete.insert(connection)
+                    ReadTransport.shared.savedInbox(connection, through: archive.through)
                     for (key, review) in reviews where key.connection == connection && !review.sending {
                         let pending = canReview(connection, id: review.id)
                         if ReadTransport.shared.unfinished(connection.instance, .handin(review.id)) != nil { continue }
@@ -564,6 +601,13 @@ final class HandinReview: ObservableObject, Identifiable {
         wording = saved?.value.summary ?? ""
     }
 
+    var expected: HandinState? {
+        guard outcome == nil, !invalidated else { return nil }
+        return ReadTransport.shared.effects(for: connection).first {
+            $0.target == .handin(id) && $0.history == detail?.history_id
+        }?.review
+    }
+
     var canSubmit: Bool {
         detail?.state == .pending && outcome == nil && !sending && !uncertain && !invalidated
             && ReadTransport.shared.unfinished(connection.instance, .handin(id)) == nil
@@ -576,9 +620,12 @@ final class HandinReview: ObservableObject, Identifiable {
 
     func received(_ reply: ChangeReply) {
         switch reply {
-        case .success(_, let result?):
+        case .success(_, let result?, _):
             outcome = result
             cache.remove(.handin, for: Self.key(connection, id))
+        case .unknown(let message):
+            changeError = message
+            Task { await load() }
         case .refused(let message, let current):
             if let current, current.state != .pending {
                 outcome = current

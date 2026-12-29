@@ -53,10 +53,12 @@ final class ReadStore: Sendable {
 
     func flush() { queue.sync {} }
 
-    func save<Value>(_ read: SavedRead<Value>, as kind: Kind, for connection: Connection) {
+    func save<Value>(_ read: SavedRead<Value>, as kind: Kind, for connection: Connection,
+                     saved: (@MainActor @Sendable () -> Void)? = nil) {
         queue.async { [self] in
             do {
                 try writePrivate(JSONEncoder().encode(read), to: path(kind, for: connection))
+                if let saved { Task { @MainActor in saved() } }
             } catch {
                 // Disk failure must not invalidate a successful live read.
                 NSLog("Could not update the %@ cache.", kind.rawValue)

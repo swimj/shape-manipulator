@@ -511,7 +511,9 @@ private struct Overview: View {
     @ViewState private var settings = false
     @ViewState private var workspace = Workspace()
     private var connection: Connection { Connection(host: host, instance: instance) }
-    private var snapshot: Snapshot? { snapshots[connection]?.value }
+    private var snapshot: Snapshot? {
+        snapshots[connection]?.value.displaying(transport.effects(for: connection), selected: workspace[connection].packetID)
+    }
 
     private var discoveryReady: Bool { streamReady && discovered != nil && discoveryError == nil }
 
@@ -557,13 +559,9 @@ private struct Overview: View {
                 return true
             }
             if !elsewhere.isEmpty {
-                ScrollView {
-                    ForEach(elsewhere) { change in
-                        DeliveryControls(change: change, showTitle: true)
-                    }
-                }.frame(height: min(100, CGFloat(elsewhere.count * 36)))
+                DeliverySummary(changes: elsewhere)
             }
-            if let notice = transport.notices.last {
+            if let notice = transport.notices.last(where: { !$0.routine }) {
                 HStack {
                     Text(verbatim: notice.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -704,7 +702,7 @@ private struct Overview: View {
         .onReceive(monitor.resets) { resetView($0) }
         .onReceive(monitor.batches) { apply($0) }
         .onReceive(transport.resolved) { change, _ in
-            guard case .packet = change.target else { return }
+            guard change.target != .settings else { return }
             if change.project == instance {
                 snapshots.invalidate()
                 refresh(discoverProjects: false)
@@ -1175,6 +1173,37 @@ private struct Overview: View {
     }
 }
 
+// Keep the workspace steady during a burst of confirmations. Expand only
+// the changes that need attention, including those no longer in Work.
+private struct DeliverySummary: View {
+    let changes: [PendingChange]
+    @ObservedObject private var transport = ReadTransport.shared
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let prompts = changes.filter {
+                transport.expired($0) || $0.delivery?.unresolved != nil || !transport.enabled
+            }
+            let waiting = changes.count - prompts.count
+            if waiting > 0 {
+                HStack {
+                    Text(transport.deliveryProblem == nil
+                         ? "Waiting for the mini to confirm \(waiting) \(waiting == 1 ? "change" : "changes")…"
+                         : "Delivery paused. Check the connection and write access.")
+                    Spacer()
+                }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 4)
+            }
+            if !prompts.isEmpty {
+                ScrollView {
+                    ForEach(prompts) { change in
+                        DeliveryControls(change: change, showTitle: true)
+                    }
+                }.frame(height: min(100, CGFloat(prompts.count * 36)))
+            }
+        }
+    }
+}
+
 private struct DeliveryLabel: View {
     let project: String
     let target: ChangeTarget
@@ -1183,7 +1212,9 @@ private struct DeliveryLabel: View {
     var body: some View {
         if let change = transport.waiting(project, target), change.delivery != nil {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                Text(transport.expired(change) ? "Needs confirmation" : "Sending…").font(.caption)
+                let paused = !transport.enabled || transport.deliveryProblem != nil || change.delivery?.unresolved != nil
+                Text(transport.expired(change) ? "Needs confirmation" : paused ? "Check delivery" : "Confirming…")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -1218,14 +1249,13 @@ private struct DeliveryControls: View {
                             } else {
                                 Text("Five minutes passed. The mini may have received this.")
                                 Button("Check receipt") { transport.checkReceipt(change.id) }
-                                    .disabled(!transport.enabled || transport.writeProblem != nil)
+                                    .disabled(transport.waitingForWriteAccess || transport.writeProblem != nil)
                             }
                         }
+                    } else if !transport.enabled || transport.deliveryProblem != nil {
+                        Text("Delivery paused. Check the connection and write access.").font(.caption)
                     } else {
-                        Text("Sending…").font(.callout)
-                        if delivery.phase == .waiting {
-                            Button("Cancel") { transport.cancel(change.id) }
-                        }
+                        Text("Waiting for the mini to confirm…").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                 }
@@ -2122,6 +2152,7 @@ struct WorkView: View {
 }
 
 private struct MergeText: View {
+    @ObservedObject private var transport = ReadTransport.shared
     let item: MergeItem
     let live: Bool
 
@@ -2129,7 +2160,8 @@ private struct MergeText: View {
         let entry = item.entry
         VStack(alignment: .leading, spacing: 6) {
             if let concerns = entry.concerns, !concerns.isEmpty {
-                ForEach(concerns, id: \.handin_id) { concern in
+                ForEach(concerns, id: \.handin_id) { original in
+                    let concern = original.displaying(transport.effects(for: item.connection))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: concern.summary).fontWeight(.medium)
                         HStack(spacing: 5) {
@@ -2143,6 +2175,7 @@ private struct MergeText: View {
                             if live || concern.state != .pending {
                                 Text(verbatim: "· \(concern.outcome)")
                             }
+                            DeliveryLabel(project: item.connection.instance, target: .handin(concern.handin_id))
                         }
                         .font(.callout).foregroundStyle(.secondary)
                     }
@@ -2351,6 +2384,7 @@ private struct ArchivedMerge: View {
 }
 
 private struct InboxView: View {
+    @ObservedObject private var transport = ReadTransport.shared
     @ObservedObject var model: InboxModel
     @Binding var reveal: InboxItem.ID?
     @Binding var currentOnly: Bool
@@ -2597,10 +2631,13 @@ private struct HandinSheet: View {
             if let error = review.changeError {
                 Text(verbatim: error).foregroundStyle(.orange).textSelection(.enabled)
             }
-            if let change = transport.waiting(review.connection.instance, .handin(review.id)), change.delivery != nil {
-                DeliveryControls(change: change)
-            } else if let result = review.outcome {
+            if let result = review.outcome {
                 Label(message(result), systemImage: "checkmark.circle")
+            } else if let change = transport.waiting(review.connection.instance, .handin(review.id)), change.delivery != nil {
+                if let expected = review.expected {
+                    Text(expected == .accepted ? "Accepted into intake." : "Dismissed.")
+                }
+                DeliveryControls(change: change)
             } else {
                 if !review.sending { WritePrompt(blocked: blocked) }
                 if review.uncertain {
