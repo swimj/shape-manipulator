@@ -4054,9 +4054,10 @@ checks on every automatic attempt. A transport retry can rediscover and
 reconnect to a running Chief. It cannot resume a stopped host, take
 control from another device or resend a command.
 
-Before tagging each release, run the automated Mac recovery check described in
-the [release instructions](../AGENTS.md#releasing), which also list its known
-limits. The check verifies recovery of both streams after silence, a simulated
+The [release procedure](#release-cut-off) requires the automated Mac recovery
+check on the same commit as the full suite. See the
+[release instructions](../AGENTS.md#releasing) for commands and known limits.
+The check verifies recovery of both streams after silence, a simulated
 usable path change, simulated sleep and wake, a client service restart and a
 Chief handover, including a handover missed during downtime. It exercises both
 streams with a 300 ms round trip, missed pings and stalled sends under read
@@ -4834,6 +4835,28 @@ the new name literally. Generated commands, LaunchAgents and command history use
 The chief shell stays bound to its own instance. The launcher computes the shortest
 unique prefix at startup and checks any explicit `-i` on the read socket. It always
 runs the CLI against the full instance name and directory.
+
+### Release cut-off
+
+On Justin's go, squash-merge the version-bump PR into `main` before running
+the long release checks. Its squash commit is the cut-off. Record the full SHA
+from the merged PR and check it out detached. An untagged version on `main`
+is fine. Later merges go into the next release without interrupting testing
+or triggering another run.
+
+For every release, including wheel-only releases, run the full test suite and
+the Mac recovery check once each on that SHA. Follow the
+[release commands](../AGENTS.md#releasing) outside the agent sandbox on the mini.
+Run the two opt-in browser tests only in their disposable environment.
+Run the ten shared recovery cases only in the recovery check, alongside
+the previous-release upgrade. Keep every other test in the ordinary suite.
+
+Require the complete suite and all 11 named recovery passes before tagging
+or publishing. A skip or missing result leaves the checks incomplete.
+If a check fails, fix it through a PR to `main`. Use the fix PR's squash
+commit as the new cut-off, including any intervening merges. Reuse the
+untagged version and run both checks once on the new SHA. Tag only the
+saved SHA that passed, regardless of where `main` points.
 
 Every `vX.Y.Z` release publishes a Python wheel. The release also publishes a Mac ZIP and updates the signed Sparkle feed for the first app, or when `macos/` or the snapshot and heartbeat producers (`overview.py` and the snapshot's activity reader in `activity.py`) differ from the tag currently offered by the feed. A wheel-only release leaves that app available. Set `SM_FORCE_APP=1` on the release command to publish an app for a change outside those paths. The mini serves the feed and ZIP over private HTTPS.
 
