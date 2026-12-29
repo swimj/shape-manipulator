@@ -132,3 +132,20 @@ def test_playwright_junit_without_sidecars(tmp_path):
     assert "unknown     1  checkout.spec.ts::receipt" in output
     assert "phases unknown" in output and "causes unknown" in output and "1 skipped" in output
     assert "No comparable run" in output and "Completion unknown" in output
+
+
+def test_saved_junit_comparison_skips_different_outcomes(tmp_path):
+    for minute, duration, result in [(0, 5, ""), (1, 1, "<skipped/>"), (2, 45, "")]:
+        path = tmp_path / f"run-{minute}"
+        path.mkdir()
+        meta = dict(started=f"2026-02-01T12:0{minute}:00+00:00", project="example", runner="vitest",
+                    environment="local", machine="one", concurrency=1, coverage="full", finished=True)
+        (path / "run.json").write_text(json.dumps(meta))
+        (path / "results.xml").write_text(f"""
+            <testsuite name="demo.test.ts" time="{duration}">
+              <testcase name="renders" time="{duration}">{result}</testcase>
+            </testsuite>""")
+    output = invoke(tmp_path, "--report", tmp_path / "run-2")
+    assert "Compared with run-0" in output
+    assert "45.000s (+40.000s)     1  demo.test.ts" in output
+    assert "phases unknown" in output
