@@ -124,6 +124,23 @@ def _is_collection(spec) -> bool:
     return isinstance(spec, dict) and spec.get("kind") == "collection"
 
 
+def _resolve_url(cfg: Config, spec: dict, key: str) -> str:
+    """Expand paths literally before URL validation. Never let a path replace the authority."""
+    url = spec.get(key)
+    if not isinstance(url, str):
+        raise DiagnosticError("Expected a diagnostic URL or path")
+    if not url.startswith("/"):
+        return url
+    credential = spec.get("credential")
+    if not _text(credential) or not NAME.fullmatch(credential):
+        raise DiagnosticError("Set credential in the declaration to use a root-relative path")
+    # validate_settings ensures a credential belongs to at most one origin.
+    for origin, names in cfg.diagnostics["origins"].items():
+        if credential in names:
+            return origin + url
+    raise DiagnosticError("Approve the credential in [diagnostics.origins] in private config.toml")
+
+
 def _refusal(cfg: Config, spec: dict, origin: str) -> str | None:
     approvals = cfg.diagnostics["origins"]
     if "credential" in spec and (not _text(spec["credential"]) or not NAME.fullmatch(spec["credential"])):
@@ -143,13 +160,15 @@ def collection(cfg: Config, name: str) -> dict:
     if (not _is_collection(spec) or set(spec) - {"kind", "read", "confirm", "credential"}
             or not all(_text(spec.get(key)) for key in ("read", "confirm"))):
         raise DiagnosticError("Expected a declared collection with read and confirm URLs")
-    origin = origin_of(spec["read"])
-    if (not origin.startswith("https://") or origin_of(spec["confirm"]) != origin
-            or _address(spec["read"]) == _address(spec["confirm"])):
+    read = _resolve_url(cfg, spec, "read")
+    confirm = _resolve_url(cfg, spec, "confirm")
+    origin = origin_of(read)
+    if (not origin.startswith("https://") or origin_of(confirm) != origin
+            or _address(read) == _address(confirm)):
         raise DiagnosticError("Use distinct read and confirm URLs on the same HTTPS origin")
     if refusal := _refusal(cfg, spec, origin):
         raise DiagnosticError(refusal)
-    return {**spec, "origin": origin}
+    return {**spec, "read": read, "confirm": confirm, "origin": origin}
 
 
 def _address(url: str) -> str:
@@ -157,7 +176,8 @@ def _address(url: str) -> str:
     return origin_of(url) + (urlsplit(url).path or "/")
 
 
-def _endpoints(cfg: Config) -> dict:
+def _endpoints(cfg: Config) -> dict[str, tuple[dict, str | None]]:
+    """Keep the public listing separate from the private request URL."""
     declaration = _declaration(cfg)
     # Don't offer a collection through a diagnostic alias, even before opt-in.
     reserved = set()
@@ -165,7 +185,7 @@ def _endpoints(cfg: Config) -> dict:
         if _is_collection(spec):
             for key in ("read", "confirm"):
                 try:
-                    reserved.add(_address(spec.get(key)))
+                    reserved.add(_address(_resolve_url(cfg, spec, key)))
                 except DiagnosticError:
                     pass  # An invalid URL can't be called, even as a diagnostic.
     endpoints = {}
@@ -176,19 +196,25 @@ def _endpoints(cfg: Config) -> dict:
                 or set(spec) - {"purpose", "when", "url", "params", "credential"}
                 or not all(_text(spec.get(key)) for key in ("purpose", "when", "url"))):
             raise DiagnosticError("Each named diagnostic needs purpose, when and url, with optional params and credential")
-        if _address(spec["url"]) in reserved:
-            continue
+        try:
+            url = _resolve_url(cfg, spec, "url")
+        except DiagnosticError as exc:
+            url = None
+            spec["refusal"] = str(exc)
+        else:
+            if _address(url) in reserved:
+                continue
+            if refusal := _refusal(cfg, spec, origin_of(url)):
+                spec["refusal"] = refusal
         params = spec.setdefault("params", {})
         if not isinstance(params, dict) or not all(NAME.fullmatch(k) and _text(v) for k, v in params.items()):
             raise DiagnosticError("Diagnostic params must map parameter names to descriptions")
-        if refusal := _refusal(cfg, spec, origin_of(spec["url"])):
-            spec["refusal"] = refusal
-        endpoints[name] = spec
+        endpoints[name] = spec, url
     return endpoints
 
 
 def list_endpoints(cfg: Config) -> list[dict]:
-    return [{"endpoint": name, **spec} for name, spec in _endpoints(cfg).items()]
+    return [{"endpoint": name, **spec} for name, (spec, _) in _endpoints(cfg).items()]
 
 
 def token_for(cfg: Config, name: str) -> str:
@@ -212,10 +238,12 @@ def token_for(cfg: Config, name: str) -> str:
 
 
 def call(cfg: Config, endpoint: str, params: dict[str, str] | None) -> dict:
-    if not isinstance(endpoint, str) or not (spec := _endpoints(cfg).get(endpoint)):
+    if not isinstance(endpoint, str) or not (entry := _endpoints(cfg).get(endpoint)):
         raise DiagnosticError("Undeclared diagnostic name. Check diagnostic_list")
+    spec, url = entry
     if refusal := spec.get("refusal"):
         raise DiagnosticError(refusal)
+    assert url is not None
     if params is None:
         params = {}
     if not isinstance(params, dict) or params.keys() - spec["params"].keys():
@@ -226,7 +254,7 @@ def call(cfg: Config, endpoint: str, params: dict[str, str] | None) -> dict:
     if len(query) > 4096:
         raise DiagnosticError("Diagnostic query exceeds 4096 bytes")
     token = token_for(cfg, spec["credential"]) if "credential" in spec else None
-    status, body = request(spec["url"], token, query=query)
+    status, body = request(url, token, query=query)
     try:
         text = body.decode()
     except UnicodeError:

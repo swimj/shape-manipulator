@@ -496,3 +496,64 @@ def test_unique_key_per_collection_and_rollback(app, monkeypatch):
             receive_handin(*args, collection="one", entry_id="43", attachments=files)
     assert sorted((home / "handins").iterdir()) == [home / "handins" / first]
     assert not list(home.glob(".handoff-*")) and store.verify() == []
+
+
+def test_private_origin_collection_saves_image_and_confirms(app):
+    publish(app.cfg, routes(""))
+    app.entries = [entry("142", "/image")]
+    assert cli.main(["collect"]) == 0
+    assert app.confirmations == [["142"]]
+    receipt, = receipts(app)
+    file, = app.core.handin_get(CHIEF, receipt.subject)["attachments"]
+    assert Path(file["path"]).read_bytes() == app.fixed["/image"][1]
+    assert app.origin in inbox(app)[0]["detail"]
+
+
+def test_mixed_collection_routes_are_reserved_before_opt_in(app):
+    enable(app)
+    mixed = routes("").replace('"/confirm"', f'"{app.origin}/confirm"')
+    alias = declaration(app.origin + "/entries").replace("[activity]", "[alias]")
+    publish(app.cfg, mixed + alias + declaration("/confirm"))
+    assert cli.main(["collect"]) == 0 and not app.requests
+    assert not app.core.diagnostic_list(CHIEF)
+    for name in ("alias", "activity"):
+        with pytest.raises(HandleError, match="Undeclared"):
+            app.core.diagnostic_call(CHIEF, name)
+    assert not app.requests
+    enable(app, ["reports"])
+    app.entries = [entry("1")]
+    assert cli.main(["collect"]) == 0 and app.confirmations == [["1"]]
+
+
+def test_collection_paths_require_binding_and_distinct_https_routes(app, monkeypatch):
+    monkeypatch.setattr(diagnostics, "request", lambda *a, **kw: pytest.fail("unexpected request"))
+    for spec, reason in [
+        (routes("").replace('credential = "stats"', ""), "credential"),
+        (routes("").replace('"stats"', '"unknown"'), "diagnostics.origins"),
+        (routes("").replace("/confirm", app.origin + "/entries"), "distinct"),
+        (routes("").replace("/confirm", "https://example.org/confirm"), "same HTTPS origin"),
+        (routes("").replace("/entries", "//example.org/entries"), "path"),
+    ]:
+        publish(app.cfg, spec)
+        assert cli.main(["collect"]) == 0
+        assert reason in state(app)["problem"] and app.origin not in state(app)["problem"]
+    enable(app, ["reports"], {"http://127.0.0.1": ["stats"]})
+    publish(app.cfg, routes(""))
+    assert cli.main(["collect"]) == 0 and "HTTPS" in state(app)["problem"]
+
+
+def test_moving_private_binding_stops_before_next_request(app, monkeypatch):
+    publish(app.cfg, routes(""))
+    app.entries = [entry("1", "/image")]
+    request = diagnostics.request
+
+    def move(url, *args, **kwargs):
+        assert url == app.origin + "/entries"
+        reply = request(url, *args, **kwargs)
+        enable(app, ["reports"], {app.origin: [], "https://example.org": ["stats"]})
+        return reply
+
+    monkeypatch.setattr(diagnostics, "request", move)
+    assert cli.main(["collect"]) == 0
+    assert "changed" in state(app)["problem"]
+    assert app.requests == [("GET", "/entries")] and not receipts(app)
