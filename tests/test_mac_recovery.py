@@ -1,5 +1,6 @@
 """Run the Mac streams through the upgrade restart sequence on a disposable mini."""
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -22,6 +23,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Mac app and UR
 SERVER = r"""
 import asyncio
 import json
+import os
+import socket
 import time
 from pathlib import Path
 import uvicorn
@@ -132,11 +135,18 @@ async def app(scope, receive, send):
             return await serve(scope, observe_request, forward)
     await serve(scope, receive, send)
 
-uvicorn.run(app, host=bind.host, port=bind.port, access_log=False, log_level="error", timeout_graceful_shutdown=1)
+options = dict(host=bind.host, port=bind.port, access_log=False, log_level="error", timeout_graceful_shutdown=1)
+if listener := os.getenv("SM_TEST_LISTENER"):
+    uvicorn.Server(uvicorn.Config(app, **options)).run(sockets=[socket.socket(fileno=int(listener))])
+else:
+    uvicorn.run(app, **options)
 """
 
 
 def port():
+    if listener := os.getenv("SM_TEST_LISTENER"):
+        with socket.fromfd(int(listener), socket.AF_INET, socket.SOCK_STREAM) as sock:
+            return sock.getsockname()[1]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]

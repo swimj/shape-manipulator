@@ -1,8 +1,11 @@
 """Drive the Mac's real URLSession reader and stream against a disposable mini."""
 
+import fcntl
+import hashlib
 import json
 import os
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -118,8 +121,10 @@ uvicorn.run(app, host=bind.host, port=bind.port, access_log=False, log_level="er
 @contextmanager
 def running(path, script=SERVER, *, python=sys.executable):
     bind = client_service.settings()
+    listener = os.getenv("SM_TEST_LISTENER")
     with (path / "server.log").open("ab") as log:
-        server = subprocess.Popen([python, "-c", script], cwd=path, stdout=log, stderr=log)
+        server = subprocess.Popen([python, "-c", script], cwd=path, stdout=log, stderr=log,
+                                  pass_fds=(int(listener),) if listener else ())
         try:
             for _ in range(200):
                 if client_service.healthy(bind):
@@ -148,6 +153,49 @@ def add_notice(cfg, subject):
         db.append("research_finished", actor="test", subject=subject, payload={"state": "answered"})
 
 
+def compile_client(compiler, script, log, binary):
+    # Publish only a completed build. A failed build is final too.
+    output = binary.with_name("building")
+    with log.open("x") as errors, subprocess.Popen(
+            [*compiler, script, "-o", output], cwd=script.parent,
+            stdout=errors, stderr=subprocess.STDOUT) as build:
+        try:
+            build.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            # Let swiftc interrupt its separately grouped frontend.
+            build.send_signal(signal.SIGINT)
+            try:
+                build.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                build.kill()
+            pytest.fail("Swift client compilation timed out after 90 seconds")
+    if build.returncode == 0:
+        output.replace(binary)
+
+
+def swift_command(script, source, options):
+    builds = os.getenv("SM_TEST_SWIFT_BUILD")
+    if not builds:
+        return ["xcrun", "swift", *options, script]
+
+    # One private cache per release check. A tagged checkout and the candidate
+    # are distinct even when all their Swift files happen to match.
+    compiler = ["xcrun", "swiftc", "-Onone", "-module-name", "client", *options]
+    key = hashlib.sha256(json.dumps([str(source.resolve()), compiler]).encode())
+    key.update(script.read_bytes())
+    folder = Path(builds) / key.hexdigest()
+    folder.mkdir(parents=True, exist_ok=True)
+    binary = folder / "client"
+    log = folder / "build.log"
+    with (folder / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not log.exists():
+            compile_client(compiler, script, log, binary)
+        if not binary.exists():
+            pytest.fail("Swift client compilation failed:\n" + log.read_text(errors="replace"), pytrace=False)
+    return [binary]
+
+
 @contextmanager
 def swift_client(tmp_path, test, *, extra=(), source=ROOT):
     script = tmp_path / "client.swift"
@@ -159,9 +207,10 @@ def swift_client(tmp_path, test, *, extra=(), source=ROOT):
     script.write_text("".join((source / "macos" / f"{name}.swift").read_text() for name in files)
                       + Path(__file__).with_name("client_fixture.swift").read_text()
                       + Path(__file__).with_name(test).read_text())
+    options = ["-D", "SM_CLIENT_TESTS", "-module-cache-path",
+               os.getenv("SM_TEST_MODULE_CACHE", str(ROOT / "dist/swift-module-cache"))]
     with (tmp_path / "swift.log").open("a") as log:
-        app = subprocess.Popen(["xcrun", "swift", "-D", "SM_CLIENT_TESTS", "-module-cache-path",
-                                os.getenv("SM_TEST_MODULE_CACHE", str(ROOT / "dist/swift-module-cache")), script],
+        app = subprocess.Popen(swift_command(script, source, options),
                                env=dict(os.environ, CFFIXED_USER_HOME=str(tmp_path)),
                                cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
 
