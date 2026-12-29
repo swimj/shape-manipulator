@@ -1543,11 +1543,14 @@ refreshes the affected projects, including their background snapshots while
 the window is open. Work refreshes active runs every 15 seconds and Project
 Settings refreshes every minute while visible.
 
-While live updates are unavailable or still catching up, the app reads the
-selected project about every 15 seconds with the window open and the Mac
-awake. Work stays current as long as those reads succeed. The extra reads
-stop when live updates return. If the mini has replaced the project, the
-app clears its old saved views and Inbox before showing the new history.
+The mini checks projects about once a second and wakes connected devices
+as soon as it publishes a change. While live updates are unavailable or
+still catching up, visible Work checks the selected project about five
+seconds after each successful read finishes. The app waits 15 seconds
+after a failed read or in other views. These extra reads run only while
+the window is open and the Mac is awake. They stop when live updates
+return. If the mini has replaced the project, the app clears its old
+saved views and Inbox before showing the new history.
 
 **Refresh** (⌘R) and **Retry** also read the selected project while live
 updates are down. Look below the project name for **Refreshing…** and then

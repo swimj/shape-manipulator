@@ -241,7 +241,8 @@ final class SnapshotRefresh: ObservableObject {
         guard let idle = idleSince else { return nil }
         if serviceFailure != nil { return idle + .seconds(15) }
         if needsRead { return idle }
-        if !delivering || work?.value.hasActiveRun == true { return idle + .seconds(15) }
+        if !delivering { return idle + .seconds(work == nil ? 15 : 5) }
+        if work?.value.hasActiveRun == true { return idle + .seconds(15) }
         if let work, let expiry = work.value.override_expires_at.flatMap(snapshotDate) {
             return idle + .seconds(max(15, expiry.timeIntervalSince(work.fetchedAt) + 1))
         }

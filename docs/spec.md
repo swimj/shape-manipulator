@@ -440,6 +440,13 @@ startup before serving. A quiet restart retains the cursor. Several commits
 between scans or while stopped produce one high water per affected project.
 Clients fetch the actual facts from the read API.
 
+After a scan commits a batch, wake every update stream on the service
+event loop. Each stream takes the current signal before reading so a
+publication during a read or send also triggers another pass. Replay
+from the stored cursor even when several publications share one wakeup.
+Recheck access and the log at least once a second while idle to catch
+revocations, grant changes and missed signals.
+
 * Open `GET /v1/updates` for Server-Sent Events. Without a cursor the first
   event is `ready`, containing the same baseline as the project list. Fetch
   views **after** taking this baseline. Alternatively read the list first
@@ -4078,13 +4085,14 @@ invalidate in-flight reads and clear only that project's snapshot, wiki,
 settings, Merges and Inbox archives before saving the checkpoint. Seed
 its new Inbox silently.
 
-While the Mac is awake with the window open, read the selected project's
-snapshot about every 15 seconds until the stream has delivered an event
-and finished replay. Cover a pending or failed connection, silence and
-partial replay. Keep the stream retrying independently. A disconnect leaves
-the read and its result alone. Limit fallback reads to the selected project.
-Stop the extra reads on recovery. Keep one selected read in flight and
-coalesce requests during a read into one follow-up.
+While the Mac is awake with the window open, poll the selected project's
+snapshot until the stream delivers an event and finishes replay. Cover a
+pending or failed connection, silence and partial replay. With Work visible,
+start the next read about five seconds after a successful read finishes.
+Wait 15 seconds after a failure or while another view is visible. Stream
+retries run independently and leave the read, its result and its deadline
+alone. Stop the extra reads on recovery. Keep one selected read in flight
+and coalesce requests during a read into one follow-up.
 
 Check the snapshot's `history_id` and sequence against the paired service's
 observed project list. Use the list from stream setup even during replay.

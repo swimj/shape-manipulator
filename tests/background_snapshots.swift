@@ -103,3 +103,20 @@ do {
 _ = try await switched.value
 _ = try await queued.value
 precondition(started.count == 4 && Set(started.suffix(2)) == [b, c])
+
+// Only visible Work with a stalled stream uses the faster fallback. Changing
+// delivery state cannot move the reference time of the last completed read.
+let service = SnapshotRefresh()
+let idle = service.idleSince!
+let work = SavedRead(snapshot)
+let runningData = Data(#"""
+{"version":1,"project":"demo","through_seq":9,"events":[],"runs":[],"tensions":[],"wiki_seq":0,
+ "packets":[{"id":"p","title":"Run","handle":"h","state":"running","execution":"handoff","body_md":"Brief","go_on_clear":0}]}
+"""#.utf8)
+let running = SavedRead(try Snapshot.decode(runningData))
+precondition(service.serviceDeadline(delivering: true, needsRead: false, work: work) == nil)
+precondition(service.serviceDeadline(delivering: false, needsRead: false, work: work) == idle + .seconds(5))
+precondition(service.serviceDeadline(delivering: false, needsRead: false, work: nil) == idle + .seconds(15))
+precondition(service.serviceDeadline(delivering: true, needsRead: false, work: running) == idle + .seconds(15))
+precondition(service.serviceDeadline(delivering: false, needsRead: false, work: running) == idle + .seconds(5))
+precondition(service.serviceDeadline(delivering: false, needsRead: true, work: work) == idle)

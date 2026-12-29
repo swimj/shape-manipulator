@@ -1,94 +1,100 @@
-# Why Work can lag behind the mini
+# How quickly outside changes reach Work
 
-**First, wake the stream when the mini publishes a change.** In the median
-300 ms trial, two polls accounted for 1.15 of the 1.72 seconds Work took
-to update. With the stream buffered, the fallback timer dominated.
+At a **simulated 300 ms round trip**, median time from an outside commit to
+Work fell from **1.68 s to 1.11 s** with live updates and from **8.33 s
+to 2.04 s** with a buffered stream. Healthy updates used the same two GETs.
+Faster fallback cost 17 extra snapshot reads across five stalls.
 
-**Earlier laptop measurements** showed about 287 ms per round trip. Five
-small HTTPS requests took 0.83–3.21 s, sometimes over a second connecting,
-versus about 1 ms on the mini. Those predate the recovery changes. We have
-no current overseas timings.
+These are loopback simulations. Earlier laptop measurements showed about
+287 ms per round trip. Five small HTTPS requests took 0.83–3.21 s,
+sometimes over a second connecting, versus about 1 ms on the mini. Those
+predate the recovery changes. We have no current overseas timings.
 
-## Simulated journeys
+## Outside change to Work
 
-Measured on main at `04d64ff61e9a35fa086652ab0fed7fece7d32469`. Figures are
-**median / slowest of five runs**, in milliseconds, from commit or submission.
-Each Go column starts at the same instant.
+The same benchmark ran on `b2fb0f0` and with the service and Mac changes
+on that base. Times are **median / slowest of five runs** in milliseconds
+from commit to layout. Launch and commit offsets match across builds.
 
-| Path | Outside change → Work | Go → Queued | Go → acknowledgement | Go → fresh Work |
+| Simulated path | Before | After |
+| --- | ---: | ---: |
+| Loopback | 1,187 / 1,729 | 560 / 964 |
+| 300 ms | 1,677 / 2,070 | 1,113 / 1,518 |
+| 300 ms + simulated loss | 2,837 / 3,231 | 2,326 / 2,689 |
+| 300 ms + buffered stream | 8,329 / 16,001 | 2,044 / 5,427 |
+
+**Healthy stream.** At 300 ms, the [mini](../src/shape_manipulator/client_service.py)
+took a median 553 ms before and 559 ms after to notice and publish the change.
+From publication to the outgoing frame, the median fell from 581 ms to
+2.1 ms and the maximum from 976 ms to 6.4 ms. Each stream now wakes on
+publication. The one-second timeout still checks access and catches
+missed signals. Median time to apply the event on the Mac fell from
+1,285 ms to 713 ms. Work then fetched the snapshot in parallel with
+Inbox. The snapshot alone held up Work.
+
+**Buffered stream.** Only headers and a blank line got through.
+[Visible Work](../macos/SnapshotRefresh.swift) scheduled a read five
+seconds after each successful read finished. A failed read still waits
+15 seconds. The runner commits 0.05, 3.55, 7.05, 10.55 and 14.05 seconds
+after initial layout. Those offsets sample different parts of each timer
+cycle. A read already in flight can pick up a commit in transit. In
+that case the runner reports a negative timer offset from commit.
+The first change, just after a read, took 16.00 s before and 5.43 s
+after. The last offset favored the longer timer (1.52 s before and
+2.04 s after). Five samples give a comparison at these offsets only.
+
+## What the faster updates cost
+
+Healthy figures cover the outside change alone, from commit until Go.
+For buffered streams we count the entire stall from launch to the
+burst after the second silent drop (about 30 seconds per trial). That
+includes startup, one outside change, one Go and idle time, so it counts
+extra reads even when nothing changed. Totals span all five trials.
+
+| 300 ms path | Requests before → after | Response body bytes before → after |
+| --- | ---: | ---: |
+| Healthy, snapshot and Inbox | 10 → 10 | 98,490 → 98,490 |
+| Buffered, snapshots during stall | 20 → 37 | 350,635 → 649,691 |
+| Buffered, all requests during stall | 50 → 67 | 378,060 → 677,116 |
+
+Each healthy change also delivered one 172-byte event on the open stream,
+excluding keepalives. Each buffered change reached Work via a snapshot
+GET alone. The two buffered stream opens per trial each delivered one
+blank byte. Uploads stayed at 1,300 bytes across the five buffered trials.
+During longer quiet stalls, the five-second timer can nearly triple the
+read rate when requests finish quickly. Real HTTPS connection setup could add time.
+
+## Go and recovery with both changes
+
+Each Go column starts at submission. At 300 ms each single Go still used
+five exchanges. One POST sent 260 bytes and returned 44. Acknowledgement
+and stream delivery each triggered snapshot and Inbox GETs (18,076 +
+1,739 bytes per pair). Simulated loss added a receipt-only POST.
+
+| Median / slowest ms | Go → Queued | Go → acknowledgement | Go → fresh Work |
+| --- | ---: | ---: | ---: |
+| Loopback | 7 / 30 | 10 / 35 | 25 / 53 |
+| 300 ms | 18 / 21 | 325 / 332 | 718 / 751 |
+| 300 ms + simulated loss | 22 / 28 | 646 / 657 | 1,664 / 1,684 |
+| 300 ms + buffered stream | 23 / 68 | 337 / 404 | 749 / 821 |
+
+We then queued eight Go decisions together. On the buffered path we
+waited for the second silent disconnect first. We stopped injecting
+faults once all eight POSTs reached the wrapper. Controls use that same
+point. Peak concurrency excludes the open subscription.
+
+| Median / slowest ms | Burst → last ack | Burst → fresh Work | Peak requests | Restore → last response |
 | --- | ---: | ---: | ---: | ---: |
-| Loopback | 1,094 / 1,693 | 23 / 24 | 27 / 28 | 39 / 44 |
-| 300 ms | 1,719 / 2,118 | 23 / 27 | 335 / 342 | 760 / 772 |
-| 300 ms + simulated loss | 2,922 / 3,295 | 25 / 30 | 649 / 660 | 1,660 / 1,687 |
-| 300 ms + buffered stream | 8,444 / 15,400 | 27 / 28 | 339 / 344 | 753 / 760 |
+| Loopback control | 76 / 103 | 112 / 128 | 5 | 794 / 817 |
+| 300 ms control | 688 / 744 | 785 / 1,172 | 5 | 1,228 / 1,284 |
+| Loss → 300 ms | 1,287 / 1,321 | 1,390 / 1,434 | 5 | 1,422 / 1,432 |
+| Buffered → 300 ms | 722 / 828 | 813 / 1,247 | 6 | 5,624 / 5,679 |
 
-**Outside change.** In the median 300 ms trial, the
-[observer](../src/shape_manipulator/client_service.py#L311) took 960 ms
-to notice and publish the commit. The [stream](../src/shape_manipulator/client_service.py#L239)
-checked 193 ms later. Both poll once a second. One-way delivery took
-151 ms, so the Mac learned of the change after 1.30 s.
-
-The 172-byte event carried the new sequence. Work and Inbox fetched
-17,958 and 1,740 bytes in parallel on reused connections. Only the snapshot
-held up Work. Scheduling took 12 ms, round trip and transfer 374 ms,
-service work 17 ms and decoding through layout 13 ms. Simulated loss
-raised median event age to 1.90 s and snapshot time from 393 to 996 ms.
-
-**Buffered stream.** Only headers and a blank line got through. The
-[fallback](../macos/SnapshotRefresh.swift#L237) fetched Work alone about
-15 seconds after the previous read. Committing just after that read gave
-15.40 s of lag, versus 1.46 s when committing 14 s later. All five
-fallback GETs opened new connections. Real HTTPS setup could add time.
-
-**Go.** At 300 ms the [local save](../macos/ClientService.swift#L951)
-took a median 2 ms, allowing Work to predict Queued. Acknowledgement took
-335 ms (about 302 on the link, 11 on the mini, 22 on the client).
-A second round trip fetched Work through the confirmed sequence.
-
-Each single Go at 300 ms used five exchanges on reused connections.
-One POST sent 260 bytes and returned 44. Both [acknowledgement](../macos/ShapeMonitor.swift#L704)
-and [stream delivery](../macos/ShapeMonitor.swift#L783) triggered parallel
-snapshot and Inbox GETs (18,076 + 1,739 bytes per pair). A lost reply
-added a receipt-only POST.
-
-## Does recovery keep the link congested?
-
-**No sustained congestion in this test. The overseas case remains open.**
-We queued eight Go decisions together. On the buffered path we waited
-for the second silent disconnect first. We stopped injecting faults once
-all eight POSTs reached the wrapper. Controls use that same point.
-Peak concurrency excludes the open subscription.
-
-| Five runs per path, median / max ms | Burst → last ack | Burst → fresh Work | Peak requests | Restore → last response |
-| --- | ---: | ---: | ---: | ---: |
-| Loopback control | 107 / 156 | 113 / 170 | 5 | 783 / 1,787 |
-| 300 ms control | 684 / 693 | 786 / 1,174 | 5 | 1,496 / 2,493 |
-| Loss → 300 ms | 1,309 / 1,395 | 1,410 / 1,449 | 5 | 1,442 / 2,284 |
-| Buffered → 300 ms | 697 / 704 | 808 / 1,157 | 6 | 5,494 / 5,674 |
-
-After loss, eight receipt lookups doubled the POST count and delayed
-acknowledgements. The 12 follow-up snapshots took a median 394 ms versus
-395 ms for 17 control snapshots. Across bursts the longest wait in the
-shared response queue was 76.2 ms.
-
-After buffering, reads worked while the stream waited out its
-[five-second retry delay](../macos/ConnectionLog.swift#L146). Live updates
-resumed in 5.09 s median. The next outside change took 1.87 s versus
-1.88 s in the 300 ms control. A narrower link or more projects could
+There was no sustained congestion in this test. After loss, eight receipt
+lookups doubled the POST count. The 10 follow-up snapshots took a median
+390 ms versus 389 ms for 15 control snapshots. After buffering, live
+updates resumed in 5.21 s median. A narrower link or more projects could
 behave differently.
-
-## Recommendations in order, with estimated gains
-
-1. **Wake stream readers on publication.** Save about half a second
-   (second poll median 552 ms, max 992 ms at 300 ms). Retain timed access
-   checks and replay to cover revocation and missed wakeups.
-2. **Poll visible Work every five seconds while streams stall but reads
-   succeed.** With evenly timed changes, save five seconds on average
-   and ten at worst. Snapshot traffic could triple. Back off on read failures.
-3. **Skip redundant reads after confirmation.** Save up to two GETs
-   and 20 KB per Go here, with little gain on first display. Equal sequences
-   can hide settings changes. Verify history, settings and both views'
-   coverage first.
 
 ## A few minutes on the distant laptop
 

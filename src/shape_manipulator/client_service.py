@@ -9,7 +9,6 @@ import re
 import stat
 import time
 import tomllib
-from collections.abc import Callable
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
@@ -74,7 +73,7 @@ def _database(cfg: config.Config) -> os.stat_result:
     return info
 
 
-def _observe(store: ClientStore) -> None:
+def _observe(store: ClientStore) -> bool:
     positions = {}
     for name in config.instances(include_unreadable=True):
         path = config.root() / name / "config.toml"
@@ -89,7 +88,7 @@ def _observe(store: ClientStore) -> None:
         except (Exception, SystemExit):
             # Includes obsolete configurations. Do not serialize or log parser errors.
             positions[name] = {"status": "unavailable", "through_seq": None}
-    store.observe(positions)
+    return store.observe(positions)
 
 
 def _error(status: int, error: str, **extra) -> Response:
@@ -236,15 +235,44 @@ async def _projects(store: ClientStore, session: dict, *, phone: bool = False) -
     return projects
 
 
-async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: Callable[[], bool], *,
+class _Observer:
+    def __init__(self, store: ClientStore):
+        self.store = store
+        self.last_scan = 0.0
+        self.published = asyncio.Event()
+
+    def fresh(self) -> bool:
+        return time.monotonic() - self.last_scan < 10
+
+    async def scan(self):
+        changed = await asyncio.to_thread(_observe, self.store)
+        self.last_scan = time.monotonic()
+        if changed:
+            # Back on the service loop after commit. Never clear an event a
+            # reader might still be about to wait on.
+            self.published.set()
+            self.published = asyncio.Event()
+
+    async def watch(self):
+        while True:
+            await asyncio.sleep(POLL_SECONDS)
+            with suppress(Exception):
+                await self.scan()
+
+
+async def _events(observer: _Observer, digest: bytes, cursor: str | None, *,
                   report_access: bool = False, include_baseline: bool = False):
+    store = observer.store
     if cursor is None:
         baseline = await asyncio.to_thread(store.projects)
         cursor = baseline["cursor"]
         yield {"event": "ready", "id": cursor, "data": json.dumps(baseline)}
     touched = time.monotonic()
     access = None
-    while fresh():
+    while observer.fresh():
+        # Capture before reading. A publication during the read or send
+        # leaves this event set, even if several batches have arrived.
+        published = observer.published
         checked = time.monotonic()
         touch = time.monotonic() - touched >= 60
         if report_access:
@@ -274,7 +302,10 @@ async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: 
                 checked = time.monotonic()
             yield {"event": "changes", "id": cursor, "data": changes}
         if len(rows) < BATCH:
-            await asyncio.sleep(POLL_SECONDS)
+            # Other processes can change access or publish without signaling.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(POLL_SECONDS):
+                    await published.wait()
 
 
 def _stream(events, *, phone: bool) -> EventSourceResponse:
@@ -289,7 +320,7 @@ def application(bind: Settings) -> Router:
     store = ClientStore()
     app = client_phone.App()
     push = Push(store, bind.serve_host)
-    last_scan = 0.0
+    observer = _Observer(store)
     # Reserve the default executor for discovery, authentication and stream checks.
     # Catalog probes can start provider processes. Bound them separately.
     reads = asyncio.Semaphore(6)
@@ -300,24 +331,10 @@ def application(bind: Settings) -> Router:
     sends: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
     uploads: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    def fresh() -> bool:
-        return time.monotonic() - last_scan < 10
-
-    async def scan():
-        nonlocal last_scan
-        await asyncio.to_thread(_observe, store)
-        last_scan = time.monotonic()
-
-    async def watch():
-        while True:
-            await asyncio.sleep(POLL_SECONDS)
-            with suppress(Exception):
-                await scan()
-
     @asynccontextmanager
     async def lifespan(app):
-        await scan()
-        tasks = [asyncio.create_task(watch())]
+        await observer.scan()
+        tasks = [asyncio.create_task(observer.watch())]
         if bind.serve_host:
             await push.scan(startup=True)
             tasks.append(asyncio.create_task(push.run()))
@@ -412,7 +429,7 @@ def application(bind: Settings) -> Router:
         if request.method == "POST" and path == "/v1/pair" and not query:
             return await _pair(request, store, phone=phone)
         if not phone and request.method == "GET" and path == "/v1/health" and not query:
-            if not fresh():
+            if not observer.fresh():
                 return _error(503, "unavailable")
             return JSONResponse({"service": "sm-client", "version": 1, "mini_id": store.mini_id}, headers=NO_STORE)
         if phone:
@@ -474,7 +491,7 @@ def application(bind: Settings) -> Router:
         if path in ("/v1/projects", "/v1/updates"):
             if query:
                 return _error(400, "invalid_parameters")
-            if not fresh():
+            if not observer.fresh():
                 return _error(503, "unavailable")
             if path == "/v1/projects":
                 return JSONResponse(await _projects(store, session, phone=phone), headers=NO_STORE)
@@ -482,7 +499,7 @@ def application(bind: Settings) -> Router:
             if len(cursors) > 1:
                 return _error(400, "invalid_cursor")
             # Older native readers reject unrecognized event names.
-            events = _events(store, digest, cursors[0] if cursors else None, fresh,
+            events = _events(observer, digest, cursors[0] if cursors else None,
                              report_access=phone or request.headers.get("x-sm-access") == "1",
                              include_baseline=not phone and bool(cursors) and request.headers.get("x-sm-baseline") == "1")
             return _stream(events, phone=phone)
