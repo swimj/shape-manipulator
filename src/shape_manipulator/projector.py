@@ -414,7 +414,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 58
+INDEX_VERSION = 59
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -1478,12 +1478,21 @@ def _landing_cancelled(conn: sqlite3.Connection, e: Event) -> None:
 @_on("pr_landing_progress")
 def _landing_progress(conn: sqlite3.Connection, e: Event) -> None:
     stage = _str(e.payload.get("stage"))
-    if stage not in ("waiting", "landing", "resolving", "submitted", "confirmed", "needs_you"):
+    if stage not in ("waiting", "landing", "resolving", "fixing", "submitted", "confirmed", "needs_you"):
         return
-    conn.execute("""UPDATE packets SET updated_seq=?,
-        landing=json_set(landing,'$.stage',?,'$.reason',?,'$.progress_seq',?)
-        WHERE id=? AND json_extract(landing,'$.seq')=?""",
-                 (e.seq, stage, _str(e.payload.get("reason")), e.seq, e.subject, _seq(e.payload.get("approval_seq"))))
+    row = conn.execute("SELECT landing FROM packets WHERE id=? AND json_extract(landing,'$.seq')=?",
+                       (e.subject, _seq(e.payload.get("approval_seq")))).fetchone()
+    if not row:
+        return
+    approval = json.loads(row[0])
+    approval.update(stage=stage, reason=_str(e.payload.get("reason")), progress_seq=e.seq)
+    if e.payload.get("blocked") is True:
+        approval.setdefault("blocked_since", e.ts)
+    elif e.payload.get("blocked") is False:
+        approval.pop("blocked_since", None)
+    if stage == "submitted" and e.payload.get("accepted") is True:
+        approval["accepted"] = True
+    _set_packet(conn, e, landing=_json(approval))
 
 
 @_on("pr_rebase_requested", "pr_restack_pending", "pr_feedback_progress")
@@ -1524,7 +1533,8 @@ def _follow_push(conn: sqlite3.Connection, e: Event) -> None:
         approval = json.loads(row[0])
         head = landing_head(approval, e)
         if head != approval["head"]:
-            conn.execute("UPDATE packets SET landing=json_set(landing,'$.head',?) WHERE id=?", (head, e.subject))
+            conn.execute("UPDATE packets SET landing=json_remove(json_set(landing,'$.head',?), '$.blocked_since')"
+                         " WHERE id=?", (head, e.subject))
 
 
 @_on("pr_restacked")

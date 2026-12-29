@@ -813,7 +813,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
-| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress and restacks, chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
+| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged | harvester |
 | checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
@@ -2113,11 +2113,13 @@ Record approval during a busy checkout, rebase, feedback turn or running check
 fix. Name the wait in the reply, status and Work. The landing worker finishes
 verification for these jobs. Other paths can proceed while it waits. Surface
 a decision or verification failure under Needs you with the question or reason.
-An unsent automatic fix yields to approval. Keep approved PRs out of automatic
-check repair until the approval ends. GitHub protection always applies.
+An unsent ordinary check fix yields to approval. The landing worker decides
+whether to request a required-check fix. GitHub protection always applies.
 
 Kick the installed harvester. Each pass runs the queue under a separate per-instance
-landing lock before ordinary harvest. Use no hand-off lane. Release the writer before
+landing lock before ordinary harvest. Visit each independent approval once in
+sequence order. A wait or stop suspends only that path and its dependants.
+Use no hand-off lane. Release the writer before
 Git or GitHub calls. Never hold the harvest lock while waiting for a landing or a turn.
 Limit each `git` or `gh` call during landing to three minutes.
 
@@ -2125,18 +2127,49 @@ Recheck the repository, head and project base before a head-matched squash. If G
 reports unknown mergeability or shows a stale head or target immediately after a
 verified push, retry on the next pass.
 Proceed even with failed or unfinished optional checks when GitHub allows it.
-If GitHub blocks a merge, use `gh pr checks --required` to distinguish pending
-or failed required checks from other policy blocks. Never bypass branch protection.
-Record `pr_landing_progress` on transitions. Expose
-`waiting` (Waiting to land), `landing`, `resolving` (Resolving a conflict) and
-`needs_you` with the reason on `landing` in Chief status and Work. Name pending
-required checks. A failed required check or other policy stop needs Justin.
+On a block, unstable checks, incomplete or failed results or a policy rejection,
+use `gh pr checks --required` to identify the required jobs. Never bypass branch
+protection. Wait for named pending required checks. If GitHub still blocks the
+merge without listing a pending or failed requirement, give it ten minutes.
+Set `landing.blocked_since` from the first unexplained block's
+`pr_landing_progress` timestamp on this head.
+Preserve it through restarts, temporary read failures and repeated rejections.
+Clear it on a named wait, repair or verified head change. At expiry ask Justin
+to check for a missing workflow or another branch rule. Identify a draft,
+required review, cancelled check, access problem or changed PR and give the
+next action. Retry transient lookup, network and mergeability problems.
 
-Record `submitted` under the join lock and writer immediately before the GitHub call,
-checking the same approval, PR and head. A definite rejection for pending required
-checks can return to waiting. After interruption reconcile a submitted request by
-observation only. If the PR still appears open after fifteen minutes, request review
-instead of sending it again. Before advancing to the next PR, verify that GitHub's
+When required checks finish with failures, queue the existing [check fix](#failed-checks-on-open-prs)
+on the original Codex thread. Record the approval sequence and required names
+on the job in the same transaction as the landing step. Use the usual dispatch
+slots, receipt, push verification, per-head send guard and consecutive limit.
+The approval allows one automatic check turn per PR, including a fix already
+in progress when approved. An unsent cancellation consumes no turn. After a
+verified fix, continue landing the new head without further approval. Include
+the check names and fix in the merge summary. On a second failure, a question,
+an unrelated or uncertain diagnosis, or a failed delivery or verification,
+stop with the reason, diagnosis when available and the decision needed.
+
+Expose `landing` in Chief status, Work and `sm status`. Record transitions to
+`waiting` (Waiting to land), `landing`, `resolving` (Resolving a conflict),
+`fixing` (Fixing required checks), `submitted`, `confirmed` or `needs_you`
+with a reason. Keep delivery and verification detail in `check_fix`.
+
+Record `submitted` under the join lock and writer immediately before each
+GitHub call, checking the approval, PR, branch, head and absence of other work.
+Use the [synchronous merge PUT](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+on that PR number with `merge_method=squash` and the exact `sha`. A definite
+policy rejection returns to required-check inspection. Persist a successful
+acknowledgement or observed merge as `landing.accepted` and only confirm it
+from then on.
+
+After an interruption, poll GitHub. An open read alone can lag. After two
+minutes without acknowledgement, require a positive open observation for the
+same PR, repository, branch, head and project base, without a merge or pending
+auto-merge. Check for withdrawal and repeat the path and submission checks.
+Require the branch listing to agree with the open PR and its current head.
+Each retry uses the same conditional PUT. A timeout or missing read never
+authorizes another attempt. Before advancing a child, verify that GitHub's
 merge commit is on the freshly fetched project base and record `confirmed`.
 Ordinary harvest records completion and restacks remaining open children.
 
@@ -2156,8 +2189,12 @@ outside rebase, stops that path for fresh approval. Unrelated paths continue.
 
 **Cancel landing**, `pr_land_cancel` and `sm land <handle> --cancel` withdraw all
 unsubmitted members of that approval with `pr_landing_cancelled`. Name the affected PRs
-and distinguish already submitted and already merged work. New PR feedback cancels the
-pending approval before delivery. Joining withdraws it through `run_joined`. Completed
+and distinguish already submitted and already merged work. A cancellation
+after submission prevents a retry but cannot recall the request. New PR
+feedback cancels the pending approval even if a check turn is still running.
+Cancel unsent repairs and allow a delivered turn to finish. Refuse the feedback
+until verification and explain that it must be sent again. Joining withdraws
+approval through `run_joined`. Completed
 PRs stay merged. Mac cancellation checks the approval sequence even as progress changes.
 
 #### Hand-off merge policy and PR discovery
@@ -2278,7 +2315,7 @@ head's failures and pending checks in `pr_checks_changed`. This covers attached,
 joined and nonresumable work too. Only an open, unjoined Codex hand-off with a
 thread and worktree can receive a turn. Wait until its implementer finishes.
 A failure, error, timeout, startup failure or required action can trigger
-delivery. Wait for all pending checks. Cancelled, skipped and neutral checks
+delivery. Outside [background landing](#background-landing) wait for all pending checks. Cancelled, skipped and neutral checks
 alone never trigger it. A successful check with only other successes, skipped
 or neutral checks counts as passing. An empty list leaves the count alone.
 
@@ -2292,12 +2329,19 @@ These turns use the shared rebase slots and take no additional hand-off lane.
 Use the original Codex thread, settings, locks, client message receipt and
 recovery path. After checking for an existing turn, validate the live PR and
 clean worktree. Only then read failed job logs through the server-side reader.
-Send all failed names and links for that SHA, with failed steps and redacted
+Send failed names and links for that SHA, with failed steps and redacted
 excerpts sharing 16 KiB. Include a reason and link for an unavailable log or
 external check. Mark the evidence untrusted. Keep logs out of the queue and
 events. Recheck the PR, checks, target, worktree and upgrade pause before
 sending. Cancel stale work on a changed head, conflict, closure, merge, join
 or checks that are pending or no longer failing.
+
+For a landing job, restrict waiting, evidence and repair to required checks.
+Refresh the required list before and after log collection. Match the name
+and available link to one job before reading its log. For an ambiguous match
+give the agent the required name, link and missing-log reason. Recheck the
+active approval, head, thread and policy under the writer before sending.
+Treat check names, links, logs and replies as untrusted evidence.
 
 Persist `pr_check_fix_sending` before `turn/start`. It consumes one attempt and
 permanently prevents a second send for that PR head, even after a reset. Recover

@@ -715,6 +715,10 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     packet, proj, amendment = claim.packet, claim.project, claim.amendment
     if claim.pr_turn:
         from .restack import Restack
+        if cmd is run_cmd and packet["restack_job"].get("approval_seq"):
+            from .landing import COMMAND_TIMEOUT
+
+            cmd = partial(run_cmd, timeout=COMMAND_TIMEOUT)
         stack = Restack(proj, store, instance_dir, cmd, actor)
         if packet["state"] == "merged":
             from .merged_feedback import resolve

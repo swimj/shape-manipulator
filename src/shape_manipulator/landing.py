@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
-from . import agents, implementer, inspection, launchd, pr_checks, projector, squash
+from . import agents, check_fix, implementer, inspection, launchd, pr_checks, projector, squash
 from .config import Config
 from .core import Core, HandleError, PacketChanged, _rows
 from .dispatch import Cmd, CommandError, Project, run_cmd
@@ -17,8 +17,11 @@ from .restack import Restack, RetryLater
 from .store import Store, dumps
 
 COMMAND_TIMEOUT = 180
+RETRY_AFTER = timedelta(minutes=2)
+CHECK_GRACE = timedelta(minutes=10)
 ACTOR = "system:landing"
 LABELS = {"waiting": "Waiting to land", "landing": "Landing", "resolving": "Resolving a conflict",
+          "fixing": "Fixing required checks",
           "needs_you": "Needs you", "submitted": "Landing", "confirmed": "Merged"}
 CHANGED = ("PR head changed after approval. sm couldn't verify a push by the packet's agent or an sm rebase. "
            "Review the outside push and approve again.")
@@ -67,7 +70,10 @@ def _question(p: dict) -> str | None:
         return p["restack_note"] or "Rebase needs attention"
     checks = p["check_fix"] or {}
     if checks.get("attention") and not checks.get("limited"):
-        return "Check fix · " + checks["attention"]
+        reason = checks["attention"]
+        if checks.get("diagnosis") and checks["diagnosis"] != reason:
+            reason += " · " + checks["diagnosis"]
+        return "Check fix · " + reason + " Send feedback or check the original thread before landing again."
     return None
 
 
@@ -316,9 +322,15 @@ def cancel(core: Core, actor: str, ref: str, seen_through: int | None = None, *,
         urls = [m["pr_url"] for m in members if m["landing"]["stage"] not in ("submitted", "confirmed")]
         result = {"state": "already submitted" if p["pr_url"] in sent else "cancelled",
                   "prs": urls, "submitted": sent}
-        if urls:
+        if urls or sent:
+            for m in members:
+                job = core._packet(m["id"])["restack_job"] or {}
+                if job.get("approval_seq") == landing["seq"] and job["stage"] == "queued":
+                    core.store.append("pr_check_fix_cancelled", actor=actor, subject=m["id"],
+                                      payload={"request_seq": job["request_seq"], "reason": reason})
             event = core.store.append("pr_landing_cancelled", actor=actor, subject=p["id"],
-                                      payload={"approval_seq": landing["seq"], "reason": reason, "prs": urls})
+                                      payload={"approval_seq": landing["seq"], "reason": reason, "prs": urls,
+                                               "submitted": sent})
             result["seq"] = event.seq
         return result
 
@@ -334,17 +346,22 @@ def _active(store: Store, pid: str, seq: int) -> dict:
     return p
 
 
-def _progress(store: Store, pid: str, seq: int, stage: str, reason: str = "", *, head: str | None = None) -> None:
+def _progress(store: Store, pid: str, seq: int, stage: str, reason: str = "", *, head: str | None = None,
+              blocked: bool | None = None, accepted: bool = False) -> None:
     with store.transaction():
         p = _active(store, pid, seq)
         current = p["landing"]
-        if head is not None and (head != current["head"] or p["joined"] or p["restack_job"]
+        if head is not None and (head != current["head"] or p["joined"] or p["restack_job"] or p["state"] != "pr_open"
                                  or p["pr_url"] != current["pr_url"] or p["branch"] != current["branch"]
-                                 or current["stage"] not in ("waiting", "landing", "resolving")):
+                                 or current["stage"] not in ("waiting", "landing", "resolving", "fixing")):
             raise Withdrawn
-        if (current["stage"], current["reason"]) != (stage, reason):
+        if ((current["stage"], current["reason"]) != (stage, reason)
+                or (accepted and not current.get("accepted"))
+                or (blocked is not None and blocked != bool(current.get("blocked_since")))):
             store.append("pr_landing_progress", actor=ACTOR, subject=pid,
-                         payload={"approval_seq": seq, "stage": stage, "reason": reason})
+                         payload={"approval_seq": seq, "stage": stage, "reason": reason,
+                                  **({"blocked": blocked} if blocked is not None else {}),
+                                  **({"accepted": True} if accepted else {})})
 
 
 def _stop(store: Store, seq: int, handle: str, reason: str) -> None:
@@ -367,6 +384,16 @@ def _settled(stack: Restack, p: dict, seq: int, *, rebase: bool = False) -> bool
         if question := _question(p):
             raise CommandError(question)
         job = p["restack_job"] or {}
+    if job.get("approval_seq") == seq and job.get("kind") == "check_fix":
+        _progress(stack.store, pid, seq, "fixing", p["landing"]["reason"])
+        if job["stage"] == "queued":
+            launchd.kick_dispatcher(stack.home)
+        return False
+    checks = p["check_fix"] or {}
+    if (checks.get("outcome") in ("unrelated", "undetermined") and stack.store.query_one(
+            "SELECT 1 FROM events WHERE subject=? AND kind='pr_check_fix_finished' AND seq>?", (pid, seq))):
+        raise CommandError(f"Check failure {checks['outcome']}. Decide whether to rerun it or request changes. "
+                           + (checks.get("diagnosis") or ""))
     if not job.get("kind") and job.get("stage") in ("agent", "conflict", "verify"):
         _progress(stack.store, pid, seq, "resolving", p["restack_note"] or "Verifying the agent's push")
         if job["stage"] == "conflict":
@@ -379,6 +406,47 @@ def _settled(stack: Restack, p: dict, seq: int, *, rebase: bool = False) -> bool
     return True
 
 
+def _resume_open(store: Store, pid: str, seq: int) -> None:
+    """A cancellation can't recall a PUT, but it rules out any future PUT."""
+    with store.transaction():
+        item = _active(store, pid, seq)["landing"]
+        _progress(store, pid, seq, "waiting", "GitHub did not merge the PR. Rechecking the approval.")
+        if store.query_one("""
+            SELECT 1 FROM events WHERE seq>? AND (
+                (kind='pr_landing_cancelled' AND json_extract(payload,'$.approval_seq')=?)
+                OR (kind='run_joined' AND subject IN (
+                    SELECT json_extract(member.value,'$.id') FROM events a,json_each(a.payload,'$.prs') member
+                    WHERE a.seq=?)))
+        """, (item["progress_seq"], seq, seq)):
+            cancel(Core(store), ACTOR, pid, reason="Cancelled before merge retry")
+    _active(store, pid, seq)  # Raise Withdrawn only after the cancellation commits.
+
+
+def _reconcile(stack: Restack, member: dict, seq: int) -> None:
+    """Reopen an uncertain submission only on positive evidence of the same open PR."""
+    store, pid, item = stack.store, member["id"], member["landing"]
+    if item["stage"] != "submitted" or item.get("accepted"):
+        return
+    ts, = store.query_one("SELECT ts FROM events WHERE seq=?", (item["progress_seq"],))
+    if datetime.now(UTC) - datetime.fromisoformat(ts) < RETRY_AFTER:
+        return
+    p = _active(store, pid, seq)
+    pr = stack.view(p, ",autoMergeRequest,mergedAt")
+    if pr["headRefOid"] != item["head"] or pr["isCrossRepository"] is not False:
+        raise CommandError(CHANGED)
+    if pr["state"] == "MERGED":
+        _progress(store, pid, seq, "submitted", "Confirming merge on the project base", accepted=True)
+        return
+    if pr["state"] != "OPEN" or pr.get("mergedAt") or pr.get("mergeCommit") or pr.get("autoMergeRequest"):
+        return
+    if pr["baseRefName"] != item["base"]:
+        raise CommandError("PR target changed during submission. Check the PR before approving again.")
+    # Re-enter the ordinary path so children and busy checkouts are checked
+    # afresh. A crash here resumes the same approval.
+    _resume_open(store, pid, seq)
+    member["landing"] = _active(store, pid, seq)["landing"]
+
+
 def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
     """Take one runnable step. Never sleep for mergeability, checks or a turn."""
     store = stack.store
@@ -388,7 +456,7 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
         raise CommandError("The project merge policy or base changed. Review again.")
     if (p["joined"] or p["state"] != "pr_open" or p["execution"] != "handoff" or p["merge_policy"] != "review"
             or p["pr_url"] != item["pr_url"] or p["branch"] != item["branch"]):
-        raise CommandError("This PR no longer matches the approved review hand-off.")
+        raise CommandError("This PR no longer matches the approved review hand-off. Review its branch and ownership.")
     sent = item["stage"] == "submitted"
     if not sent:
         if not _settled(stack, p, seq):
@@ -406,13 +474,10 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
             _progress(store, pid, seq, "waiting", squash.MERGEABILITY)
             return False
         raise CommandError(CHANGED)
-    if sent and pr["state"] == "OPEN":
-        # An interrupted send can leave no acknowledgement in either direction.
-        # Never issue a second request from this approval, even after a timeout.
-        ts, = store.query_one("SELECT ts FROM events WHERE seq=?", (item["progress_seq"],))
-        if datetime.now(UTC) - datetime.fromisoformat(ts) >= timedelta(minutes=15):
-            raise CommandError("Could not confirm the merge. Check GitHub and approve again if the PR is still open.")
-        return False
+    if pr["state"] == "MERGED" and pr["isCrossRepository"] is False and not item.get("accepted"):
+        _progress(store, pid, seq, "submitted", "Confirming merge on the project base", accepted=True)
+    if sent and pr["state"] == "OPEN" and pr["baseRefName"] == item["base"] and pr["isCrossRepository"] is False:
+        return False  # Preserve the original submission time across polls.
     if not sent and pr["state"] == "OPEN":
         # Restack a child after the parent's verified squash. An independent
         # PR only needs Git work if GitHub requires it or reports a conflict.
@@ -435,30 +500,45 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
                 return False
 
     def mark_submission() -> None:
-        # Linearize against cancellation and feedback while the join lock is
-        # held. A crash after this commit permits observation only.
+        # Linearize each attempt against cancellation and feedback under the join lock.
         _progress(store, pid, seq, "submitted", "Confirming merge on GitHub", head=item["head"])
 
-    merge = squash.Merge(item["head"], before_submit=mark_submission, submitted=sent,
-                         waited_for_checks=item["reason"].startswith("waiting for required checks"))
+    merge = squash.Merge(item["head"], before_submit=mark_submission,
+                         on_rejection=partial(_resume_open, store, pid, seq), submitted=sent)
     wait = merge.step(cfg, stack, p, pr)
     if merge.submitted and wait and not sent and pr["state"] == "OPEN":
+        _progress(store, pid, seq, "submitted", wait, accepted=True)
         wait = merge.step(cfg, stack, p, stack.view(p, squash.MERGE_FIELDS))
     if wait:
-        _progress(store, pid, seq, "submitted" if merge.submitted else "waiting", display(cfg, wait)[:1000])
+        if merge.failed:
+            with store.transaction():
+                current = _active(store, pid, seq)
+                if current["restack_job"] or current["joined"] or current["landing"]["head"] != item["head"]:
+                    raise Withdrawn
+                check_fix.for_landing(stack, current, pr, merge.failed)
+                _progress(store, pid, seq, "fixing", display(cfg, ", ".join(merge.failed))[:500], blocked=False)
+            launchd.kick_dispatcher(stack.home)
+            return False
+        if (merge.blocked and item.get("blocked_since")
+                and datetime.now(UTC) - datetime.fromisoformat(item["blocked_since"]) >= CHECK_GRACE):
+            raise CommandError("GitHub still blocks the merge after 10 minutes without listing a pending or failed "
+                               "required check. Check for a missing workflow or another PR rule before approving again.")
+        _progress(store, pid, seq, "submitted" if merge.submitted else "waiting", display(cfg, wait)[:1000],
+                  blocked=merge.blocked, accepted=merge.submitted)
         return False
     _progress(store, pid, seq, "confirmed", "Awaiting harvest")
     return True
 
 
-def _path_waiting(cfg: Config, stack: Restack, seq: int) -> bool:
-    """Preserve FIFO except for paths stopped for Justin or an agent turn."""
+def _advance_path(cfg: Config, stack: Restack, seq: int) -> None:
+    """Respect dependencies inside this path. Every other path gets its own pass."""
     store = stack.store
     members = [m for m in _members(store, seq) if m["landing"]["stage"] != "confirmed"]
     for index, m in enumerate(members):
         pid = m["id"]
         handle = m["handle"]
         try:
+            _reconcile(stack, m, seq)
             # Before changing a parent, check the rest of the reviewed path.
             # Preserve an existing child boundary while its parent still has
             # the reviewed head. Re-check each member again at its own turn.
@@ -470,47 +550,43 @@ def _path_waiting(cfg: Config, stack: Restack, seq: int) -> bool:
                         if approval.get("seq") != parent_seq or approval["stage"] == "needs_you":
                             raise CommandError(f"Parent {parent['handle']}'s landing stopped. Review and approve again.")
                         _progress(store, pid, seq, "waiting", f"Waiting for parent {parent['handle']} to land")
-                        return False
+                        return
                 for child in reversed(members[1:]):
                     handle = child["handle"]
                     p = _active(store, child["id"], seq)
                     if not _settled(stack, p, seq):
                         _progress(store, pid, seq, "waiting", f"Waiting for {p['handle']}'s PR work")
-                        return False
+                        return
                     p = _active(store, child["id"], seq)
                     head = p["landing"]["head"]
                     pr = stack.view(p)
                     if (pr["state"] != "OPEN" or pr["isCrossRepository"] is not False
                             or pr["baseRefName"] not in (p["base_branch"], stack.project.base)):
-                        _stop(store, seq, p["handle"], "The approved PR is no longer open on the expected target.")
-                        return False
+                        _stop(store, seq, p["handle"], "PR closed or retargeted. Check the stack before approving again.")
+                        return
                     if pr["headRefOid"] != head:
                         _stop(store, seq, p["handle"], CHANGED)
-                        return False
+                        return
                     if stack.stacked(p) and p["pr_head"] and p["pr_head"] != head:
                         if note := stack.sync(p["id"], expected_head=head, observe_only=True):
                             if _active(store, p["id"], seq)["restack_attention"]:
                                 _stop(store, seq, p["handle"], note)
-                                return False
+                                return
                             _progress(store, pid, seq, "waiting", note)
-                            return True
+                            return
             handle = m["handle"]
             if _advance(cfg, stack, pid, seq):
                 continue
         except agents.LockBusy:
             if _active(store, pid, seq)["landing"]["stage"] != "submitted":
                 _progress(store, pid, seq, "waiting", BUSY)
-            return False
-        except (RetryLater, OSError, ValueError, subprocess.TimeoutExpired):
+        except (RetryLater, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
             current = _active(store, pid, seq)["landing"]
             if current["stage"] != "submitted":
                 _progress(store, pid, seq, "waiting", "Waiting for GitHub or the checkout. Will retry.")
         except CommandError as exc:
             _stop(store, seq, handle, display(cfg, str(exc))[:1000])
-            return False
-        current = _active(store, pid, seq)
-        return not (current["restack_job"] or current["landing"]["reason"] == BUSY)
-    return False
+        return
 
 
 def run_once(cfg: Config, store: Store, home: Path, *, cmd: Cmd | None = None) -> None:
@@ -524,7 +600,6 @@ def run_once(cfg: Config, store: Store, home: Path, *, cmd: Cmd | None = None) -
             WHERE json_extract(landing,'$.stage') NOT IN ('confirmed','needs_you') ORDER BY 1""")
         for (seq,) in queue:
             try:
-                if _path_waiting(cfg, stack, seq):
-                    break
+                _advance_path(cfg, stack, seq)
             except Withdrawn:
                 continue

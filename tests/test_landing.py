@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from datetime import timedelta
 
 import pytest
 
@@ -15,7 +16,7 @@ from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, git, world
 from test_restack import (
-    advance, approve_landing as approve, commit_file, handoffs, open_handoff, open_layer, push_head, stack, tick,
+    advance, approve_landing as approve, commit_file, handoffs, merge_number, open_handoff, open_layer, push_head, stack, tick,
 )
 
 
@@ -25,7 +26,7 @@ def no_launchd(monkeypatch):
 
 
 def merges(gh):
-    return [int(a[3]) for a in gh.calls if a[:3] == ["gh", "pr", "merge"]]
+    return [n for a in gh.calls if (n := merge_number(a))]
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -128,8 +129,8 @@ def test_feedback_with_parent_already_submitted(stack):
     approve(stack, child)
 
     def delay(argv, **kwargs):
-        if argv[:3] == ["gh", "pr", "merge"]:
-            assert argv[3] == "1"
+        if merge_number(argv):
+            assert merge_number(argv) == 1
             raise CommandError("connection closed while reading response")
         return gh(argv, **kwargs)
 
@@ -151,7 +152,7 @@ def test_resume_after_crash_during_submission(stack):
     def crash(argv, **kwargs):
         with agents.locked(home, "harvester"):
             result = gh(argv, **kwargs)
-        if argv[:3] == ["gh", "pr", "merge"]:
+        if merge_number(argv):
             assert core._packet(root)["landing"]["stage"] == "submitted"
             raise SystemExit
         return result
@@ -177,18 +178,19 @@ def test_required_checks_and_order(handoffs, failed):
     def run(argv, **kwargs):
         if argv[:3] == ["gh", "pr", "checks"]:
             assert "--required" in argv
-            data = [{"name": "unit", "bucket": "fail" if failed else "pending", "state": "PENDING"}]
-            raise CommandError("gh pr checks", returncode=1 if failed else 8, stdout=json.dumps(data))
+            data = json.dumps([{"name": "unit (no required checks reported)",
+                                "bucket": "fail" if failed else "pending", "state": "PENDING"}])
+            raise CommandError("gh pr checks failed: " + data, returncode=1 if failed else 8, stdout=data)
         return gh(argv, **kwargs)
 
     landing.run_once(cfg, core.store, home, cmd=run)
     item = core._packet(b)["landing"]
-    assert item["stage"] == ("needs_you" if failed else "waiting") and "unit" in item["reason"]
+    assert item["stage"] == ("fixing" if failed else "waiting") and "unit" in item["reason"]
+    assert merges(gh) == [1]
     if not failed:
-        assert not merges(gh)
         gh.prs[1]["mergeStateStatus"] = "CLEAN"
         landing.run_once(cfg, core.store, home, cmd=run)
-    assert merges(gh) == ([1] if failed else [2, 1])
+    assert merges(gh) == ([1] if failed else [1, 2])
     assert core.store.verify() == []
 
 
@@ -350,23 +352,25 @@ def test_reject_child_push_before_squashing_parent(stack):
     assert core.store.verify() == []
 
 
-def test_restart_with_lagging_merge_and_open_github_reads(stack):
+def test_restart_with_lagging_merge_and_open_github_reads(stack, monkeypatch):
     cfg, core, home, gh, root, child = stack
     approve(stack, root)
     calls = []
+    monkeypatch.setattr(landing, "RETRY_AFTER", timedelta(0))
 
     def delay(argv, **kwargs):
-        if argv[:3] == ["gh", "pr", "merge"]:
+        if merge_number(argv):
             assert not calls
             calls.append(argv)
-            return ""
+            return 'HTTP/2 200 OK\n\n{"merged":true}'
         return gh(argv, **kwargs)
 
     for _ in range(2):
         core.store.rebuild_index()
         landing.run_once(cfg, core.store, home, cmd=delay)
-        assert len(calls) == 1 and core._packet(root)["landing"]["stage"] == "submitted"
-        assert core.pr_land_cancel(CHIEF, root)["state"] == "already submitted"
+        item = core._packet(root)["landing"]
+        assert len(calls) == 1 and item["stage"] == "submitted" and item["accepted"]
+    assert core.pr_land_cancel(CHIEF, root)["state"] == "already submitted"
     gh.squash(gh.prs[0])
     tick(stack)
     assert core.pr_land_cancel(CHIEF, root)["state"] == "already merged"
@@ -416,19 +420,19 @@ def test_chief_mcp_direct_approval_and_cancel(handoffs, monkeypatch):
 
 
 @pytest.mark.parametrize("block", ["pending", "failed", "policy", "rejected", "stale"])
-def test_stack_required_checks_and_policy(stack, block):
+def test_stack_required_checks_and_policy(stack, block, monkeypatch):
     cfg, core, home, gh, root, child = stack
     parent = gh.prs[0]
-    parent.update(mergeStateStatus="UNSTABLE" if block == "rejected" else "BLOCKED",
-                  statusCheckRollup=[{"context": "optional", "state": "PENDING"}])
+    parent.update(mergeStateStatus="CLEAN" if block == "rejected" else "BLOCKED",
+                  statusCheckRollup=[] if block == "rejected" else [{"context": "optional", "state": "PENDING"}])
     approve(stack, child)
     lookups = []
 
     def run(argv, **kwargs):
-        if argv[:3] == ["gh", "pr", "merge"]:
+        if merge_number(argv):
             assert "--admin" not in argv and "--auto" not in argv
             if block == "rejected" and not lookups:
-                raise CommandError("the base branch policy prohibits the merge")
+                raise CommandError("the base branch policy prohibits the merge", stdout="HTTP/2 405\n\n{}")
         if argv[:3] == ["gh", "pr", "checks"]:
             assert "--required" in argv and argv[3] == "1"
             lookups.append(argv)
@@ -437,7 +441,7 @@ def test_stack_required_checks_and_policy(stack, block):
             if block == "failed":
                 return json.dumps([{"name": "unit", "bucket": "fail", "state": "FAILURE"}])
             if block != "stale" or len(lookups) == 2:
-                parent["mergeStateStatus"] = "UNSTABLE"
+                parent.update(mergeStateStatus="CLEAN", statusCheckRollup=[])
             if len(lookups) == 2:
                 return json.dumps([{"name": "unit", "bucket": "pass", "state": "SUCCESS"}])
             return json.dumps([{"name": "unit", "bucket": "pending", "state": "IN_PROGRESS"}])
@@ -446,18 +450,26 @@ def test_stack_required_checks_and_policy(stack, block):
     landing.run_once(cfg, core.store, home, cmd=run)
     item = core._packet(root)["landing"]
     assert not merges(gh)
-    if block in ("failed", "policy"):
-        reason = "Required checks failed: unit" if block == "failed" else "BLOCKED"
-        assert item["stage"] == "needs_you" and reason in item["reason"]
+    if block == "failed":
+        assert item["stage"] == "fixing" and "unit" in item["reason"]
+        assert core._packet(root)["restack_job"]["required"] == ["unit"]
+        assert core._packet(child)["landing"]["stage"] == "waiting"
+    elif block == "policy":
+        assert item["stage"] == "waiting" and "required checks to appear" in item["reason"]
+        core.store.rebuild_index()
+        monkeypatch.setattr(landing, "CHECK_GRACE", timedelta(0))
+        landing.run_once(cfg, core.store, home, cmd=run)
+        item = core._packet(root)["landing"]
+        assert item["stage"] == "needs_you" and "missing workflow" in item["reason"]
         assert core._packet(child)["landing"]["stage"] == "needs_you"
     else:
         assert item["stage"] == "waiting" and "waiting for required checks: unit" in item["reason"]
         if block == "stale":
             landing.run_once(cfg, core.store, home, cmd=run)
-            assert core._packet(root)["landing"]["reason"] == "waiting for mergeability"
+            assert "protection to clear" in core._packet(root)["landing"]["reason"]
         landing.run_once(cfg, core.store, home, cmd=run)
         assert merges(gh) == [1, 2]
-    assert len(lookups) == (2 if block == "stale" else 1)
+    assert len(lookups) == (2 if block in ("stale", "policy") else 1)
     assert core.store.verify() == []
 
 
@@ -827,3 +839,172 @@ def test_offline_confirmation_cannot_restore_parent_withdrawn_by_join(stack):
         landing.approve(core, "human:app", current, offline["revision"], offline["through_seq"])
     assert not any(core._packet(pid)["landing"] for pid in (root, child, sibling))
     assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("outcome", [
+    "retry", "accepted", "stale view", "outside", "target", "cancel", "unavailable", "auto-merge",
+])
+def test_lost_merge_response_reconciles_before_retry(handoffs, monkeypatch, outcome):
+    cfg, core, home, gh = handoffs
+    a, b = [open_handoff(handoffs, n) for n in ("one", "two")]
+    first = approve(handoffs, a)
+    approve(handoffs, b)
+    prior = json.dumps(gh.prs[0])
+    attempts = []
+
+    def disconnect(argv, **kwargs):
+        with agents.locked(home, "harvester"):
+            assert not core.store.in_transaction
+            if merge_number(argv) == 1:
+                attempts.append(argv)
+                if len(attempts) == 1:
+                    if outcome in ("accepted", "stale view"):
+                        gh(argv, **kwargs)
+                    raise subprocess.TimeoutExpired(argv, 180)
+            return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=disconnect)
+    assert core._packet(a)["landing"]["stage"] == "submitted"
+    assert core._packet(b)["landing"]["stage"] == "confirmed"
+    assert len(attempts) == 1
+    if outcome == "outside":
+        advance(core, a)
+    elif outcome == "target":
+        gh.prs[0]["baseRefName"] = "other"
+    elif outcome == "cancel":
+        assert core.pr_land_cancel(CHIEF, a)["state"] == "already submitted"
+    elif outcome == "auto-merge":
+        gh.prs[0]["autoMergeRequest"] = {"enabledAt": "now"}
+
+    def unreadable(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "view"]:
+            if outcome == "stale view":
+                return prior
+            raise CommandError("HTTP 502")
+        return disconnect(argv, **kwargs)
+
+    monkeypatch.setattr(landing, "RETRY_AFTER", timedelta(0))
+    store = Store(cfg.db_path)
+    try:
+        store.rebuild_index()
+        if outcome in ("unavailable", "stale view"):
+            landing.run_once(cfg, store, home, cmd=unreadable)
+            assert core._packet(a)["landing"]["stage"] == ("waiting" if outcome == "stale view" else "submitted")
+            assert len(attempts) == 1
+        landing.run_once(cfg, store, home, cmd=disconnect)
+        store.rebuild_index()
+        landing.run_once(cfg, store, home, cmd=disconnect)
+    finally:
+        store.close()
+    item = core._packet(a)["landing"]
+    if outcome in ("retry", "unavailable", "accepted", "stale view"):
+        assert item["stage"] == "confirmed" and item["seq"] == first["seq"]
+        assert len(attempts) == (1 if outcome in ("accepted", "stale view") else 2)
+        assert all(a == attempts[0] for a in attempts)
+        assert merges(gh).count(1) == 1
+        assert git("log", "--format=%s", "main", cwd=gh.repo).splitlines().count("PR 1") == 1
+    else:
+        assert len(attempts) == 1 and merges(gh) == [2]
+        if outcome == "cancel":
+            assert item is None
+        else:
+            assert item["stage"] == ("submitted" if outcome == "auto-merge" else "needs_you")
+    assert core.store.verify() == []
+
+
+def test_late_required_check_and_transient_read_do_not_stall_queue(handoffs, monkeypatch):
+    cfg, core, home, gh = handoffs
+    a, b = [open_handoff(handoffs, n) for n in ("one", "two")]
+    pr = gh.prs[0]
+    pr.update(mergeStateStatus="BLOCKED", required=[])
+    approve(handoffs, a)
+    approve(handoffs, b)
+
+    def poll(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "checks"]:
+            raise CommandError("HTTP 503")
+        return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=poll)
+    assert merges(gh) == [2] and "retry" in core._packet(a)["landing"]["reason"]
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    since = core._packet(a)["landing"]["blocked_since"]
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=poll)
+    assert core._packet(a)["landing"]["blocked_since"] == since
+    pr["required"] = [{"name": "late build", "bucket": "pending", "state": "IN_PROGRESS"}]
+    monkeypatch.setattr(landing, "CHECK_GRACE", timedelta(0))
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    item = core._packet(a)["landing"]
+    assert "late build" in item["reason"] and "blocked_since" not in item
+    pr.update(mergeStateStatus="CLEAN", required=[])
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert merges(gh) == [2, 1] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("blocked", ["permission", "cancel", "checks"])
+def test_conditional_put_rejection(handoffs, blocked):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    approve(handoffs, pid)
+    pr, = gh.prs
+
+    def reject(argv, **kwargs):
+        if merge_number(argv):
+            assert core._packet(pid)["landing"]["stage"] == "submitted"
+            if blocked == "permission":
+                raise CommandError("access denied", stdout="HTTP/2.0 403 Forbidden\n\n{}")
+            if blocked == "cancel":
+                core.pr_land_cancel(CHIEF, pid)
+            pr.update(mergeStateStatus="BLOCKED", required=[{"name": "unit", "bucket": "fail", "state": "FAILURE"}])
+            raise CommandError("policy", stdout="HTTP/2.0 405 Method Not Allowed\n\n{}")
+        return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=reject)
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    p = core._packet(pid)
+    assert not merges(gh)
+    if blocked == "cancel":
+        assert not p["landing"] and not p["restack_job"]
+    elif blocked == "permission":
+        assert p["landing"]["stage"] == "needs_you" and "access" in p["landing"]["reason"]
+    else:
+        assert p["landing"]["stage"] == "fixing" and p["restack_job"]["required"] == ["unit"]
+    assert core.store.verify() == []
+
+
+def test_legacy_submitted_requires_fresh_preflight_of_children(stack):
+    cfg, core, home, gh, root, child = stack
+    seq = approve(stack, child)["seq"]
+    core.store.append("pr_landing_progress", actor="system:landing", subject=root,
+                      payload={"approval_seq": seq, "stage": "submitted", "reason": "Confirming merge on GitHub"},
+                      ts="2025-01-01T00:00:00Z")
+    advance(core, child)
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert not merges(gh)
+    assert all(core._packet(pid)["landing"]["stage"] == "needs_you" for pid in (root, child))
+    assert core.store.verify() == []
+
+
+def test_repeated_policy_rejections_share_one_grace_period(handoffs, monkeypatch):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    approve(handoffs, pid)
+
+    def rejected(argv, **kwargs):
+        if merge_number(argv):
+            raise CommandError("policy", stdout="HTTP/2 405\n\n{}")
+        return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=rejected)
+    since = core._packet(pid)["landing"]["blocked_since"]
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=rejected)
+    assert core._packet(pid)["landing"]["blocked_since"] == since
+    monkeypatch.setattr(landing, "CHECK_GRACE", timedelta(0))
+    landing.run_once(cfg, core.store, home, cmd=rejected)
+    item = core._packet(pid)["landing"]
+    assert item["stage"] == "needs_you" and "10 minutes" in item["reason"]
+    assert not merges(gh) and core.store.verify() == []

@@ -182,6 +182,7 @@ var landingPacket = list[1]
 landingPacket["state"] = "pr_open"
 landingPacket["app_actions"] = ["cancel-landing"]
 for (stage, label) in [("waiting", "Waiting to land"), ("landing", "Landing"),
+                       ("fixing", "Fixing required checks"),
                        ("resolving", "Resolving a conflict"), ("needs_you", "Needs you")] {
     landingPacket["landing"] = ["stage": stage, "reason": "unit", "prs": ["https://example.org/pull/1"]]
     let view = try workSnapshot([landingPacket], seq: 10)

@@ -1458,16 +1458,26 @@ Exclude phone turns, joined and attached work and auto PRs.
 Queue open parents first and only once. Keep independently named and shared
 parents separate. Run the durable queue outside the harvest lock and hand-off
 lanes. Wait for busy checkouts, rebases, check fixes and earlier feedback.
-Verify those turns while ordinary harvest skips the packet. Surface the agent's
-question. Supersede unsent automatic fixes and keep approved PRs out of repair.
+Verify those turns while ordinary harvest skips the packet. Give each independent
+approval a pass even when another is waiting for GitHub or the user. Supersede
+unsent ordinary fixes. For a failed required check use the original thread's
+`check_fix` once per PR and approval. Recheck required jobs around log reads.
+Keep optional jobs out of the evidence. Respect the per-head send receipt and
+the consecutive limit. Show Fixing required checks. Stop with the diagnosis on
+another failure, an unrelated or uncertain cause, or a question. Include verified
+repairs in merge summaries.
 Transfer the pinned head only from a matching PR, branch and lease via sm's
 verified rebase or the original turn's verified push. Require Git push evidence
 from that turn. An outside or uncertain push needs fresh approval. Let unrelated
 work continue. Use `squash.Merge.step` for head-matched squash and fetched-base
-confirmation. Proceed with optional check failures when allowed. Name required
-checks. Honor branch protection. Record submission before sending, then
-reconcile without resending. On Justin's word use `pr_land_cancel(id)`.
-New feedback and joining cancel unsubmitted work even while waiting.
+confirmation. Proceed with optional check failures when allowed. Name pending
+required checks. Allow ten minutes for unexplained GitHub blocks on a head.
+Honor branch protection. Record submission before each conditional squash
+PUT. Observe positive acknowledgements through confirmation. After two minutes
+without a receipt, require the same open PR, target and SHA and repeat the
+preflight before retrying. On Justin's word use `pr_land_cancel(id)`. Withdraw
+future attempts on cancellation. New feedback and joining cancel unsubmitted
+work even during a fix. A running turn can finish before he sends feedback again.
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
@@ -1506,7 +1516,7 @@ in `status.merge_check_failures`. Only on Justin's word dismiss by that entry's
 `seq` with `merge_check_dismiss(seq)`. Clear on an explicit passing rerun or
 pass on a later base commit. Replay must keep dismissals and skip unmarked merges.
 
-Harvest reports failed checks on open PRs. Once checks finish, queue `check_fix` on an
+Outside landing, harvest reports failed checks on open PRs. Once checks finish, queue `check_fix` on an
 idle, unjoined Codex hand-off. Recheck the PR before and after collecting bounded,
 redacted logs. Send names, links, SHA and untrusted evidence or the missing-log reason.
 Record sending before delivery. Never resend for that PR head, even after a reset.
