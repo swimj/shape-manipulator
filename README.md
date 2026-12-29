@@ -1356,10 +1356,16 @@ or the hand-in was already reviewed. If so, check the latest version.
 
 With the **client service**, a verified Mac with write access can take
 these actions offline. Update sm on the mini and refresh once to give saved
-copies a project history. **Sending…** means the Mac has saved your choice
-and is waiting for the mini. You can **Cancel** until the request might
-have reached the mini. If a reply goes missing, the app checks the receipt
-before trying again. Closing the app preserves the choice.
+copies a project history. Once the Mac saves your choice, **Go** moves
+the packet from **Needs you** to **Queued**. You can keep deciding while
+**Confirming…** is visible. Defer and Undefer move the packet right away.
+No-go and Dismiss take it out of Work. Reviewing a hand-in clears its Inbox
+request and shows the outcome in the sheet and on linked merges. The mini
+reports when a worker starts and how a rebase or landing turns out.
+
+Confirming commits your choice. The app keeps it across restarts and checks
+the receipt before retrying a lost request. If the packet changed elsewhere
+first, the app tells you the decision wasn’t applied and refreshes the packet.
 
 After **five minutes**, including sleep and time with the app closed, the
 app pauses. Choose **Send now** for another five minutes or **Discard**.

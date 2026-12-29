@@ -746,12 +746,19 @@ Require receipt-only support and include the verified mini ID. For Mac
 decisions and reviews require `mac_delivery` and request `X-Sm-History: 1`
 on snapshots and hand-in reads. Save the last verified write grant for
 offline acceptance. Bind each action to its pairing, project history and
-absolute five-minute deadline. Save before showing Sending… and allow one
-unresolved action per target. Check live access and history before delivery.
-Offer Cancel until durably marking a possible send. After a lost reply or
-interrupted send use only `X-Sm-Replay: 1`. On a confirmed miss atomically
-replace the journal file with a waiting attempt under a fresh ID, keeping
-the deadline. Check the time immediately before each POST. Count sleep and
+absolute five-minute deadline. Allow one unresolved action per target.
+After the private save show the expected decision in Work, the packet page,
+Inbox, counts and linked hand-ins. Go shows Queued. Keep worker and PR
+progress authoritative. Keep projections out of saved reads. Use packet
+`updated_seq` for newer edits. Preserve confirmed results by history and
+receipt sequence until the relevant caches catch up independently. Restore
+the authoritative view and explain refusals and unknown outcomes.
+Use the live baseline and grant updates. Read projects before a first send
+only when evidence is missing or uncertain. Durably mark a possible send
+before posting. After a lost reply or interrupted send use only
+`X-Sm-Replay: 1`. On a confirmed miss atomically replace the journal file
+with a waiting attempt under a fresh ID, keeping the deadline.
+Check the time immediately before each POST. Count sleep and
 time closed. At expiry ask to send or discard. If uncertain, offer only a
 receipt check first. Never queue settings or repeat an uncertain restart.
 
@@ -830,7 +837,8 @@ with the saved merge and PR link available when the packet is outside the snapsh
 endpoint or `sm -i <project> notices --after SEQ --json`. Use waiting mode throughout a fresh
 archive's first fetch. Page by `through_seq` while `has_more` is true. Keep the
 event selection in `chief_events.py` shared with the live channel.
-Only the feed supplies Inbox rows. Keep notice reads independent of the snapshot queue.
+Keep local decision results out of the feed archive, including the temporary
+Undefer row. Keep notice reads independent of the snapshot queue.
 The feed skips CLI history and leaves all role cursors alone. Save notices, read
 state, cursor, first-fetch progress and `waiting_seqs` atomically per SSH host and
 instance in Application Support. Save the final page's `needs_you` and `attention`
