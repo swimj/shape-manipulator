@@ -70,6 +70,9 @@ def _requests(db: sqlite3.Connection, after: int):
             json_extract(e.payload,'$.name') || ' · ' || json_extract(e.payload,'$.pr_url'), NULL
             FROM merge_failures f JOIN events e ON e.seq=f.notice_seq JOIN packets p ON p.id=e.subject
             WHERE e.seq>:after AND f.cleared_seq IS NULL AND json_extract(e.payload,'$.prior_failure') IS NULL"""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 57:
+        checks += """ UNION ALL SELECT notice_seq, 'App collection problem', name, problem, NULL
+            FROM collection_state WHERE notice_seq>:after"""
     rows = db.execute(f"""
         SELECT CASE
             WHEN state='blocked' THEN max(blocked_seq, coalesce((

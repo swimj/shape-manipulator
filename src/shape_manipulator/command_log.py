@@ -22,7 +22,7 @@ MAX_BYTES = 256 * 1024
 CALLER_ENV = "_SM_CALLER"
 UPGRADE_START_ENV = "_SM_UPGRADE_START_NS"
 UNLOGGED_COMMANDS = {"client", "instances", "serve", "check-shaper", "tick", "record-chief", "dispatch", "harvest",
-                     "check-merges", "heartbeat", "snapshot", "notices", "merges"}
+                     "check-merges", "collect", "heartbeat", "snapshot", "notices", "merges"}
 REDACTED = "[redacted]"
 # These fields have choices enforced by the CLI parser.
 CHOICE_FIELDS = {

@@ -64,6 +64,8 @@ def _feedback_notice(payload: dict) -> str | None:
 
 
 def wakes_chief(kind: str, payload: dict) -> bool:
+    if kind == "collection_checked":
+        return payload.get("notify") is True
     if kind == "merge_check_failed":
         return not payload.get("notice_seq") and not payload.get("prior_failure")
     if kind == "pr_feedback_finished":
@@ -321,6 +323,13 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
             active.add(failure)
 
     items = []
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 57:
+        for seq, ts, name, problem in db.execute("""
+            SELECT e.seq, e.ts, c.name, c.problem FROM collection_state c JOIN events e ON e.seq=c.notice_seq
+        """):
+            items.append({"seq": seq, "ts": ts, "kind": "collection_checked", "project": project,
+                          "packet_id": None, "handle": None, "title": name, "class": "needs_reply",
+                          "line": "App collection problem", "detail": problem})
     if db.execute("PRAGMA user_version").fetchone()[0] >= 56:
         for failure in merge_checks.active(db):
             active.discard(failure["seq"])
@@ -449,6 +458,11 @@ def notices(store: Store, after: int, through: int, sent: set[int] | None = None
     rows = store.query(*_selection(after, through, inbox=False))
     groups = defaultdict(list)
     messages = _service_notices(store, after, through, sent)
+    for seq, name in store.query("SELECT notice_seq, name FROM collection_state WHERE notice_seq>? AND notice_seq<=?",
+                                 (after, through)):
+        if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", name):
+            sent.add(seq)
+            messages.append(f"sm event. App collection problem · {name}. See status.")
     for row in rows:
         kind = row["kind"]
         if kind == "run_recorded":

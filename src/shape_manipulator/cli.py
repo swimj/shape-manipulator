@@ -282,6 +282,17 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
 
         service = history(store)
         out.extend(["Needs you · service" if service["needs_you"] else "Service", f"  {describe(service)}", ""])
+    if collections := handins.collection_status(store.conn, cfg):
+        out.append("App collections")
+        for entry in collections:
+            last = entry["last_entry"] or "none"
+            if entry["entry_at"]:
+                last += f" at {entry['entry_at']}"
+            out.append(f"  {entry['name']}  · last successful check {entry['last_success'] or 'never'}"
+                       f"  · last entry {last}")
+            if entry["problem"]:
+                out.append(f"      {entry['problem']}")
+        out.append("")
     actions = unseen_app_actions(store)
     if actions:
         out.append("Mac app actions since the chief's last look")
@@ -1040,6 +1051,19 @@ def cmd_harvest(args: argparse.Namespace) -> int:
         print("\n".join(notes))
     elif sys.stdout.isatty():
         print("nothing to harvest")
+    return 0
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    from . import agents, collector
+
+    cfg = config.load()
+    try:
+        # Share the job lock with other passes, but exclude a launchd reload.
+        with agents.locked(cfg.instance_dir, "collect", shared=True), closing(_store(cfg)) as store:
+            collector.run_once(cfg, store)
+    except config.LockBusy:
+        pass
     return 0
 
 
@@ -2393,6 +2417,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
     command("check-merges", "one instance", "follow checks on merged PRs and base commits").set_defaults(func=cmd_check_merges)
+    command("collect", "one instance", "collect approved app entries into the Inbox").set_defaults(func=cmd_collect)
 
     p = command("dismiss-check", "one instance", "dismiss a check failure after merge")
     p.add_argument("seq", type=int, help="notice sequence shown by sm status")

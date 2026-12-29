@@ -880,7 +880,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "policy.research_thread_model", "policy.research_thread_effort",
          "policy.lesson_issue_repo", "policy.research_thread_timeout_seconds", "timer_seconds.reviewer", "timer_seconds.research"],
         ["policy.completion_agent", "policy.completion_model", "policy.completion_effort", "policy.harvest_interval_seconds",
-         "timer_seconds.check-merges"],
+         "timer_seconds.check-merges", "timer_seconds.collect"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
          "project.context_path"],
         ["server.host", "server.port", "server.db_path", "policy.notify_command_configured"],
