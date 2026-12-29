@@ -129,9 +129,10 @@ if mode.hasPrefix("work-") {
         precondition(deadline() == nil) // A healthy stream needs no idle Work poll.
         signal("discarded")
     } else {
-        for i in 0..<(mode == "work-no-frames" ? 2 : 1) {
+        for i in 0..<(mode == "work-no-frames" ? 6 : 1) {
             let packet = i == 0 ? first : readLine()!
-            let limit = ContinuousClock.now + .seconds(20)
+            precondition(deadline() == refreshes.idleSince! + .seconds(5))
+            let limit = ContinuousClock.now + .seconds(10)
             while snapshots[project]?.value.packets.contains(where: { $0.id == "pkt_" + packet }) != true {
                 precondition(ContinuousClock.now < limit, "Work stayed stale while snapshot reads were available")
                 if let due = deadline(), due <= .now { refresh(manual: false) }
@@ -146,10 +147,12 @@ if mode.hasPrefix("work-") {
         refresh(manual: true)
         try await until { !refreshes.loading }
         precondition(refreshes.manualRefresh == .failed && refreshes.serviceFailure?.transport == true)
+        precondition(deadline() == refreshes.idleSince! + .seconds(15))
         precondition(snapshots[project]?.fetchedAt == date)
         refresh(manual: true)
         try await until { !refreshes.loading }
         precondition(refreshes.manualRefresh == .updated && snapshots[project]!.fetchedAt > date)
+        precondition(deadline() == refreshes.idleSince! + .seconds(5))
         precondition(transport.status(unreachable: MiniContact.shared.unreachable.contains(project)) == nil)
         assertSavedCursor()
         if mode == "work-no-frames" {
@@ -163,7 +166,7 @@ if mode.hasPrefix("work-") {
             refresh(manual: false)
             try await until { FileManager.default.fileExists(atPath: root.appending(path: "held").path) }
             for _ in 0..<10 { refresh(manual: true) }
-            try await Task.sleep(for: .milliseconds(200))
+            try await Task.sleep(for: .milliseconds(5500))
             precondition(deadline() == nil && (try? requests()) == before + 1)
             try FileManager.default.removeItem(at: root.appending(path: "hold"))
             try await until { !refreshes.loading }

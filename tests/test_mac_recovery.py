@@ -298,7 +298,8 @@ def work_client(tmp_path, mode):
 
 def test_mac_work_during_silent_stream(tmp_path):
     with work_client(tmp_path, "no-frames") as (change, wait):
-        for packet in ("one", "two"):
+        # Span two silent drops and a retry delay at the five-second pace.
+        for packet in ("one", "two", "three", "four", "five", "six"):
             change(packet)
             wait(packet)
         wait("manual")
