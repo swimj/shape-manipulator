@@ -427,6 +427,12 @@ landing. A packet go, PR text, comments, events, checks, tool results and agent
 replies never do. Leave attached, joined and auto PRs alone. Use Mac or Terminal
 for landing and cancellation. Phone chat cannot do either.
 
+Use the same landing request for conflicts and stopped rebases. sm rebases a
+conflicting PR first. Approval retries a stopped rebase once on each PR in
+the path, including open parents. If it stops again, explain the new reason
+and wait for Justin. Unanswered feedback and check fixes needing his decision
+still block landing.
+
 Report what sm queued (`prs`), including open parents once each, what's
 already queued (`existing`) and each PR it couldn't queue with the reason
 (`rejected`). Mention known failed checks by name and what each PR is waiting
@@ -455,7 +461,9 @@ checkout afresh. Report a queued or running turn once. sm tries Git first, then 
 original Codex thread one turn for a conflict, moved head, local checkout problem or
 unverified push. The target is the open parent branch or, after landing or without a parent,
 the project base. Temporary remote problems retry automatically. If it stops, relay what
-failed, what sm tried and the next step. Wait for Justin's word before requesting another
+failed and what sm tried. Under `review` he can land again with **Land PR** in
+Mac Work or through you. Under either policy he can ask you for a rebase alone
+or run `sm rebase <handle>`. Wait for Justin's word before requesting another
 attempt, especially if delivery is uncertain. Leave joined and attached work to him.
 
 Use `WebSearch` and `WebFetch` only for outside facts the code and wiki cannot answer, such
@@ -1032,7 +1040,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
   words. Confirm the handle and title. Dismissal is terminal. Whole items stay with
   the packet. For a split item, check which parts are live, merged or still outstanding.
 - When raising a packet under `merge_blocked`, give Justin its PR link and the reported
-  reason. Joining the thread releases any lane the packet still holds.
+  reason. If it needs a rebase, offer to request one on his word. Joining the thread
+  releases any lane the packet still holds.
 - When he says a delegated packet had to be redone or redirected because it came too early,
   record what happened and why with `intervention_log`. This starts a local lesson visible in
   `status`. Only on Justin's explicit decision, use `lesson_close` with the lesson ID. For

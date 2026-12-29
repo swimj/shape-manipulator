@@ -879,9 +879,10 @@ and other contributors’ changes, and pushes only with a lease pinned to the in
 sm retries temporary GitHub and network problems without spending that turn.
 
 If the agent needs a decision or can’t finish, **Work** and `sm status` explain the stop.
-You can try again through the chief, **Rebase PR** in Work or `sm rebase`. Each new request
-checks GitHub and the checkout afresh. sm reports a queued or running turn and never
-automatically repeats a message whose delivery is uncertain.
+Under `review`, choose **Land PR** to retry and finish landing. Under either policy,
+ask the Chief for a rebase or run `sm -i <project> rebase <handle>` to retry the rebase
+on its own. Each new request checks GitHub and the checkout afresh. sm reports a queued
+or running turn and checks that the thread is idle if delivery was uncertain.
 
 Rebases take priority over automatic check fixes in three shared slots per project.
 During the rebase, Work shows the PR in **In progress**. Under `review`, the fix uses
@@ -902,6 +903,11 @@ In Mac Work, click **Land PR** and confirm once. In Terminal, run
 handles, PR numbers and PR links. Quote a number like `'#42'` to distinguish it
 from a numeric handle. You can close the terminal. Landing is available for
 open, unjoined `review` hand-offs from Mac or Terminal.
+
+Use the same approval for a conflicting PR. sm rebases it first. If a rebase
+already stopped on the PR or an open parent, approval gives that PR one fresh
+attempt. If it stops again, **Needs you** shows the new reason. Review it and
+land again when you’re ready.
 
 Follow progress in **Work**, in `sm status` or through the Chief. Each stack
 lands parent first. Unrelated PRs keep moving while one waits for a busy
@@ -1536,7 +1542,7 @@ still expanded. Back also works if the packet drops out of Work.
 
 On the packet page, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, or **Dismiss** on a failed packet. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
 
-An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden during a pending PR job and returns after a rebase stops for you. To update a clean PR, use `sm rebase <handle>`.
+For an open, unjoined `review` hand-off, choose **[Land PR](#approve-a-landing)** even if the PR conflicts or a rebase stopped. Under `auto`, Work shows why the PR is blocked. Ask the Chief for a rebase if it needs one.
 
 For an approved packet waiting to start, choose how soon you need it.
 

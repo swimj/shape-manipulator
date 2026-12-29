@@ -500,7 +500,7 @@ the unknown field even if it ignores the replay header after a downgrade.
 
 | Path | Additional fields |
 | --- | --- |
-| `packets/{id}/decision` | Full packet ID in path. Require `action` and integer `seen_through` from the snapshot's `through_seq`. Use `go`, `no-go`, `defer`, `undefer`, `dismiss`, `rebase`, `run-next`, `urgent`, `not-urgent`, `land` or `cancel-landing`. Both `run-next` and the v1 Mac action `urgent` mean Run next, including on offline delivery. Only land requires the confirmed `revision` from the Mac read `packets/{id}/landing`. Only no-go and defer take an optional string `note`. Dismiss requires a nonblank `note`. |
+| `packets/{id}/decision` | Full packet ID in path. Require `action` and integer `seen_through` from the snapshot's `through_seq`. Use `go`, `no-go`, `defer`, `undefer`, `dismiss`, `run-next`, `urgent`, `not-urgent`, `land` or `cancel-landing`. Accept `rebase` for saved Mac requests. Both `run-next` and the v1 Mac action `urgent` mean Run next, including on offline delivery. Only land requires the confirmed `revision` from the Mac read `packets/{id}/landing`. Only no-go and defer take an optional string `note`. Dismiss requires a nonblank `note`. |
 | `handins/{id}/review` | Full hand-in ID in path. Use `action: "accept"` with an optional clarified `summary` string, or `action: "dismiss"` with a `reason` string. A reason is optional on the Mac. The phone requires a nonblank reason. |
 | `settings` | Require the `revision` from GET settings and an `edits` object using the [public batch format](#saving-a-settings-batch). Optional boolean `restart` defaults to false and applies to the project's `sm serve`. |
 
@@ -816,7 +816,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
-| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
+| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, terminal, `human:app`, harvester or `system:landing` for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged, completion_recorded | dispatcher or harvester for the merge, completion worker with harvester actor for the record |
 | checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
@@ -2144,7 +2144,7 @@ Harvest uses its ordinary PR listing to record whether GitHub reports a conflict
 
 Every recorded merge schedules a conflict scan. Harvest checks the remaining open, unjoined hand-off PRs once for the batch. A conflict reported by GitHub starts a rebase. A clean PR stays as it is. An inconclusive answer or temporary lookup failure keeps that PR’s check pending for the next pass. The merge scan and outstanding checks have durable harvest cursors. If dispatch records a merge during a scan, leave that newer scan pending. A joined hand-off whose ordinary harvest lookup already shows a conflict appears in Work for Justin.
 
-Justin can ask the Chief for a rebase, use **Rebase PR** in Work, or run `sm rebase <handle-or-id>` or `sm decide <handle-or-id> rebase`. Both merge policies allow an explicit request even when the PR is simply behind. Record `pr_rebase_requested` before Git work. A fresh request replaces a stopped plan, preserving the recorded PR, branch, thread and destination. Recheck GitHub and the checkout. Report a queued, running or still-verifying turn instead of starting another. Replaying the same device request returns its receipt. Leave joined and attached work to Justin.
+Justin can ask the Chief for a rebase or run `sm rebase <handle-or-id>` or `sm decide <handle-or-id> rebase`. Both merge policies allow an explicit request even when the PR is simply behind. Record `pr_rebase_requested` before Git work. A fresh request replaces a stopped plan, preserving the recorded PR, branch, thread and destination. Recheck GitHub and the checkout. Report a queued, running or still-verifying turn instead of starting another. Replaying the same device request returns its receipt. Leave joined and attached work to Justin.
 
 Use the fetched project base for an ordinary PR and retarget the PR if necessary. The merge base of the target and PR head is its replay boundary. An open review parent supplies the target branch and tip for a stacked child. After the parent lands, the target is the fetched project base. A PR base change alone cannot establish the replay boundary. An already-current PR needs no push or comment.
 
@@ -2164,7 +2164,7 @@ Resume the original Codex thread with network access. Give it the failure, live 
 
 Harvest verifies the PR identity, branch, pushed head, target ancestry and absence of replaced parent commits from the recorded and final histories. GitHub retains the head after an auto merge even if the branch disappears. Record success with `pr_restacked` and retry comment delivery through `restack_comments`. Mechanical rebases leave merging to the existing flow. A review turn leaves the PR open. An auto turn follows its kickoff instruction to merge once checks pass.
 
-Allow one automatic agent turn per rebase attempt. If it cannot finish, needs a decision, or fails verification, keep a stopped `manual` job with `restack_attention`. State the failure, what was tried, the agent’s question when available and the next step. Harvest must not send another turn for the stop. Justin can request a fresh attempt.
+Allow one automatic agent turn per rebase attempt. If it cannot finish, needs a decision, or fails verification, keep a stopped `manual` job with `restack_attention`. State the failure, what was tried, the agent’s question when available and the next step. Harvest must not send another turn for the stop. For a review PR, tell Justin he can land again or ask the Chief for a rebase. For an auto PR, direct him to the Chief for a rebase.
 
 If a review parent closes unmerged, harvest blocks its stacked children and waiting review hand-offs with a question for the shaper. After the chief records Justin’s answer the shaper calls `restack_onto_base` to continue on the project base, or `packet_abandon` to retire the child. An unstarted child keeps its go when the dependency is cleared.
 
@@ -2192,7 +2192,7 @@ project base, ordered packet IDs, PR URLs, branches, existing parent approvals
 and latest relevant decisions. Sample heads and checks again on confirmation.
 Check identity and decision history under the writer, including cancellations
 made through a different member of the path. Reject an obsolete revision or snapshot that
-predates a newer approval, cancellation or feedback. Accept ordinary progress
+predates a newer approval, cancellation, feedback request or rebase stop. Accept ordinary progress
 and changed commits or check results. Preserve the v1 Mac confirmation and
 receipt format. A replay returns the saved result without new work.
 
@@ -2203,6 +2203,17 @@ confirmed merge. A stopped or withdrawn parent requires review of dependent
 work. Record valid paths together in request order even if another target
 fails. Sequence orders approvals. Preserve each approval and its progress on
 replay, including records without wait reasons or separate parent approvals.
+
+A landing preview leaves stopped rebases intact. Approving a path authorizes
+one fresh attempt for each rebase already stopped on that path, including
+open parents. This applies to Mac Work, the Chief and `sm land`, even if
+GitHub now reports a clean PR. Keep unanswered feedback and check fixes
+requiring a decision as blockers. Under the writer, verify the active approval
+and that the stop predates it. Record `pr_rebase_requested` with the approved
+head and the stopped job's protected identity. Require an idle thread after
+uncertain delivery before changing the checkout or starting a turn. If the
+attempt stops, mark the path `needs_you` with the new reason. Require fresh
+approval to retry that stop, even after a worker restart.
 
 Record approval during a busy checkout, rebase, feedback turn or running check
 fix. Name the wait in the reply, status and Work. The landing worker finishes
@@ -3800,7 +3811,8 @@ through the service, atomically save the target and serialized body in a
 private 0700 directory scoped to SSH host, origin, verified mini and device.
 Keep tokens out of it and request contents out of logs. If saving fails, say
 so and send nothing. Allow one unresolved change per project and target.
-Allow long waits for rebase and restart. Keep settings saves online
+Allow long waits for restart. Preserve the wait setting and serialized body of
+each saved request through recovery. Keep settings saves online
 and recover a lost reply only by [receipt
 lookup](#retry-and-recovery). Never repeat a save or restart.
 
@@ -4558,16 +4570,26 @@ Each packet row is a compact summary. Clicking it opens the packet page within W
 
 Opening a packet by ID selects Work. Switching projects or views and returning restores that project’s open page. Each refresh resolves the ID against the current snapshot while keeping the page’s scroll position. The app passes the open packet ID as `selected_packet` on service reads or `SM_SNAPSHOT_PACKET` on slim SSH reads. After a no-go the snapshot returns that packet as a read-only `selected_rejection` with its brief and decision note, outside the Work list. If the packet leaves the snapshot, the page says it is no longer available. Back to Work or Esc returns to the list at its previous position with the same sections and questions expanded.
 
-Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted ordinary packets offer Run next to move to the front of the ordinary queue. Omit Run next on the first ordinary approval when ready, regardless of lane count. A parent or route wait leaves Run next available on the approvals behind it. Mark urgent work in Work, Chief status and `sm status`. Offer Clear urgent on unclaimed urgent approvals. Chief status supplies `can_clear_urgent`. A pending upgrade appears as `upgrade_pending` in status and `dispatch_wait` on waiting packets in Work. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending PR job hides the button. A stopped rebase makes it available again. During an active rebase the snapshot supplies `rebase_stage`. Show the packet in In progress even under `auto`. If the PR still needs merging after a successful rebase, show it in Needs you again. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the page without decision buttons.
+Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted ordinary packets offer Run next to move to the front of the ordinary queue. Omit Run next on the first ordinary approval when ready, regardless of lane count. A parent or route wait leaves Run next available on the approvals behind it. Mark urgent work in Work, Chief status and `sm status`. Offer Clear urgent on unclaimed urgent approvals. Chief status supplies `can_clear_urgent`. A pending upgrade appears as `upgrade_pending` in status and `dispatch_wait` on waiting packets in Work.
 
-For background landing, offer Land PR on eligible review hand-offs and Cancel landing
-for an unsubmitted approval. Show the optional `landing` stage and reason on the row and
-packet page. Show a stop under Needs you and active work under In progress. The Land PR
+Snapshot version 1 lists buttons in the optional per-packet `app_actions`
+field. An absent field leaves the page without decision buttons. Omit `rebase`
+under both policies and ignore it in cached action lists. Honor confirmed
+requests saved by released Macs through the usual delivery and receipt checks.
+Keep the optional `pr_conflicting` flag and use `rebase_stage` to show active
+rebases in In progress even under `auto`. If an auto PR still needs merging,
+show it in Needs you with the reason and direct Justin to the Chief for a rebase.
+
+For background landing, offer Land PR on eligible review hand-offs even when
+the PR conflicts or a rebase stopped. Keep the reason visible and offer Land PR
+again after a failed retry. Offer Cancel landing for an unsubmitted approval.
+Show the optional `landing` stage and reason on the row and packet page.
+Show a stop under Needs you and active work under In progress. The Land PR
 sheet loads the live preview from the service or `sm land <id> --preview` over SSH
 and shows waits and failed checks. Offer it during PR work. Send the revision
 for the PR identities and decisions on confirmation. Cancellation lists remaining PRs.
 
-Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app posts the full packet ID and `seen_through` to the service decision endpoint or runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|land|cancel-landing|urgent|not-urgent> [--note TEXT] [--revision REVISION]` once over SSH with `--seen-through`. Both use the packet’s original displayed snapshot sequence. Packet updates require a fresh look except for the [landing and cancellation rules](#background-landing). Rebase uses the existing PR and head checks. Rebase PR over SSH has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
+Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app posts the full packet ID and `seen_through` to the service decision endpoint or runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|land|cancel-landing|urgent|not-urgent> [--note TEXT] [--revision REVISION]` once over SSH with `--seen-through`. Both use the packet’s original displayed snapshot sequence. Packet updates require a fresh look except for the [landing and cancellation rules](#background-landing). Land PR over SSH has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
 
 The Mac v1 action `urgent` always means Run next over HTTPS and over SSH with `--seen-through`. Preserve that interpretation for saved offline actions. The Mac offers no action to grant an extra lane. From the terminal, `sm -i <project> decide hx urgent` grants an extra lane and `not-urgent` returns the packet to the ordinary queue. Use `run-next` to move to the front of ordinary approvals or `before yg` to move before yg without changing urgency. A supplied `--seen-through` checks both packets in a move. The command shares the chief’s decision, priority, landing and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted.
 
