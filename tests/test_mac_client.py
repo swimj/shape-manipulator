@@ -54,6 +54,9 @@ async def app(scope, receive, send):
         if scope["path"] in ("/v1/gateway", "/v1/unavailable"):
             error = "project_unavailable" if scope["path"].endswith("unavailable") else "gateway"
             return await JSONResponse({"error": error}, status_code=503)(scope, receive, send)
+        if scope["path"] == "/v1/projects" and Path("missing-project").exists():
+            await asyncio.sleep(.1)
+            return await JSONResponse(json.loads(Path("missing-project").read_bytes()))(scope, receive, send)
         if scope["path"] == "/v1/updates":
             if not Path("gateway").exists():
                 Path("gateway").touch()
@@ -71,12 +74,17 @@ async def app(scope, receive, send):
             replay = dict(scope["headers"]).get(b"x-sm-replay")
             with open("deliveries", "a") as log:
                 print(scope["path"], "lookup" if replay == b"1" else "send", file=log)
+            if Path("latency").exists():
+                await asyncio.sleep(.3)
+                Path("answering").touch()
             fault = Path("fault")
             if fault.exists() and not replay:
                 mode = fault.read_text()
                 fault.unlink()
                 if mode == "forbidden":
                     return await JSONResponse({"error":"write_forbidden"}, status_code=403)(scope, receive, send)
+                if mode == "unknown":
+                    return await JSONResponse({"error":"receipt_missing"}, status_code=409)(scope, receive, send)
                 if mode == "gateway":
                     return await Response(status_code=502)(scope, receive, send)
                 if mode == "delay":
@@ -319,6 +327,69 @@ if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
         assert issued["token"] not in log and "private-words" not in log
 
 
+def test_immediate_decisions_during_slow_and_stale_reads(tmp_path):
+    cfg = project("alpha")
+    with closing(Store(cfg.db_path)) as db:
+        for name in ("park", "reject", "back", "failed", "stale", "denied", "unknown"):
+            db.append("packet_proposed", actor="shaper", subject="pkt_" + name,
+                      payload={"handle": name, "title": name, "body_md": "Brief"})
+        db.append("packet_proposed", actor="shaper", subject="pkt_merge",
+                  payload={"handle": "merge", "title": "Merge", "body_md": "Brief"})
+        db.append("handin_received", actor="harvester:test", subject="hin_merge",
+                  payload={"packet_id": "pkt_merge", "source": "Review", "summary": "Concern", "body": "Details"})
+        db.append("packet_merged", actor="harvester", subject="pkt_merge",
+                  payload={"completion": {"summary": "Done", "concerns": [
+                      {"handin_id": "hin_merge", "summary": "Concern"}]}})
+        db.append("packet_deferred", actor="chief", subject="pkt_back")
+        db.append("run_failed", actor="dispatcher", subject="pkt_failed")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    issued = registry.exchange(registry.pair("Decisions"))
+    assert registry.set_write(issued["device_id"], True)
+    (tmp_path / "latency").touch()
+    with running(tmp_path), swift_client(tmp_path, "client_decisions.swift") as (app, send, wait):
+        for value in (f"http://127.0.0.1:{port}", issued["device_id"], issued["token"], registry.mini_id):
+            send(value)
+        wait("read")
+        with closing(Store(cfg.db_path)) as db:
+            db.append("packet_revised", actor="shaper", subject="pkt_stale", payload={"body_md": "New wording"})
+        send()
+        wait("recorded")
+        paths = [json.loads(line)[1] for line in (tmp_path / "requests").read_text().splitlines()]
+        assert paths.count("/v1/projects") == 1  # The initial live baseline only.
+        deliveries = (tmp_path / "deliveries").read_text().splitlines()
+        assert len(deliveries) == len(set(deliveries)) == 7
+        assert all(line.endswith(" send") for line in deliveries)
+        with closing(Store(cfg.db_path)) as db:
+            events = [e for e in db.events() if e.actor == "human:app"]
+            assert sorted(e.kind for e in events) == [
+                "item_added", "packet_deferred", "packet_dismissed", "packet_go", "packet_no_go", "packet_undeferred"]
+            db.append("packet_undeferred", actor="chief", subject="pkt_park")
+            db.append("run_started", actor="dispatcher", subject="pkt_open")
+        send()
+        wait("caught-up")
+        assert [d for d in (tmp_path / "deliveries").read_text().splitlines() if "pkt_unknown" in d] == [
+            "/v1/projects/alpha/packets/pkt_unknown/decision send"]
+
+        def baseline_count():
+            return sum(json.loads(line)[1] == "/v1/projects" for line in (tmp_path / "requests").read_text().splitlines())
+
+        before = baseline_count()
+        send()
+        wait("paused")
+        assert baseline_count() == before + 1  # One shared fallback. No loop while unavailable.
+        assert registry.set_write(issued["device_id"], False)
+        send()
+        wait("denied")
+        assert app.wait(timeout=10) == 0
+    with closing(Store(cfg.db_path)) as db:
+        assert [e.subject for e in db.events(kinds=["packet_go"])] == ["pkt_open"]
+        assert db.verify() == []
+
+
 def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
     alpha, beta = project("alpha"), project("beta")
     with closing(Store(alpha.db_path)) as db:
@@ -359,7 +430,10 @@ def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
             wait("delivered")
         send()
         wait("quit")
-        assert deliveries() == ["/v1/projects/alpha/packets/pkt_open/decision send"]
+        assert deliveries() == [
+            "/v1/projects/alpha/packets/pkt_open/decision lookup",
+            "/v1/projects/alpha/packets/pkt_open/decision send",
+        ]
 
     with closing(Store(alpha.db_path)) as db:
         db.append("packet_revised", actor="shaper", subject="pkt_stale", payload={"body_md": "Edited brief"})
@@ -390,7 +464,7 @@ def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
             wait("recovered")
 
     for packet, expected in {
-        "open": ["send"], "restart": ["send"], "saved": ["send"], "sleep": ["send"], "stale": ["send"],
+        "open": ["lookup", "send"], "restart": ["send"], "saved": ["send"], "sleep": ["send"], "stale": ["send"],
         "cancel": [], "discard": [], "lastinstant": [], "handover": ["send", "lookup", "send"], "uncertain": ["send", "lookup"],
     }.items():
         assert [d.split()[-1] for d in deliveries() if f"/pkt_{packet}/" in d] == expected

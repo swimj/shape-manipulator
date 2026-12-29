@@ -71,6 +71,14 @@ struct MergeConcern: Codable {
     let summary, handin_id: String
     var state: HandinState
 
+    func displaying(_ effects: [DecisionEffect]) -> Self {
+        guard state == .pending, let review = effects.first(where: { $0.target == .handin(handin_id) })?.review
+        else { return self }
+        var result = self
+        result.state = review
+        return result
+    }
+
     var outcome: String {
         switch state {
         case .pending: "Pending"
@@ -92,6 +100,16 @@ struct MergeEntry: Codable {
     var text: String {
         if let blurb, !blurb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return blurb }
         return summary
+    }
+}
+
+struct MergeArchive: Codable {
+    let through: Int
+    let entries: [MergeEntry]
+    let hasMore: Bool
+
+    var pendingReviews: Set<String> {
+        Set(entries.flatMap { $0.concerns ?? [] }.compactMap { $0.state == .pending ? $0.handin_id : nil })
     }
 }
 
@@ -170,14 +188,15 @@ struct Packet: Codable, Identifiable {
     var state: String
     let shelved_at, shelve_reason: String?
     let handle, size: String?
-    let go_on_clear: Int
-    let urgent: Int?
-    let revised_seq, revision_kept_go: Int?
-    let decision_note: String?
+    var go_on_clear: Int
+    var urgent: Int?
+    let updated_seq, revised_seq, revision_kept_go: Int?
+    var decision_note: String?
     let guidance: [PacketGuidance]?
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
-    let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
+    let builds_on, parent_handle, waiting_on: String?
+    var parent_state, dependency_issue: String?
     let stop_reason, attach_command, restack_note, rebase_stage, route_wait, dispatch_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
@@ -189,7 +208,7 @@ struct Packet: Codable, Identifiable {
     let model, reasoning_effort, service_tier, route: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
-    let app_actions: [String]?
+    var app_actions: [String]?
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var canDiscuss: Bool { ["proposed", "discuss", "deferred"].contains(state) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
@@ -212,6 +231,7 @@ struct Packet: Codable, Identifiable {
         if answered { return reply_label ?? "Answered · waiting for lane" }
         if let landing { return landing.summary }
         if rebase_stage != nil { return "Rebase in progress" }
+        if state == "approved" { return "Queued · \(execution)" }
         let status = state == "pr_open" ? "PR open" : state.replacingOccurrences(of: "_", with: " ")
         return status + " · " + execution
     }
@@ -321,7 +341,7 @@ struct Packet: Codable, Identifiable {
     }
 }
 
-enum PacketAction: String {
+enum PacketAction: String, Codable {
     case land, cancelLanding = "cancel-landing"
     case go, noGo = "no-go", `defer`, undefer, dismiss, rebase
     // Snapshot v1 and offline decisions use "urgent" for the Run next button.
@@ -481,7 +501,7 @@ struct Snapshot: Codable {
     let version, through_seq: Int
     let project: String
     private(set) var packets: [Packet]
-    let selected_rejection: Packet?
+    private(set) var selected_rejection: Packet?
     let pr_stacks: [PRStack]?
     let backlog: [BacklogItem]?
     let tensions: [Tension]
@@ -529,6 +549,62 @@ struct Snapshot: Codable {
             if event?.kind == "packet_discuss" { snapshot.packets[i].discussion_owner = "shaper" }
         }
         return snapshot
+    }
+
+    // Apply only to a copy for display. A project can move forward while
+    // this packet stands still, or dispatch can beat the POST response.
+    func displaying(_ effects: [DecisionEffect], selected: String? = nil) -> Snapshot {
+        var view = self
+        for effect in effects where effect.history == history_id && effect.applies(through: through_seq) {
+            guard case .packet(let id) = effect.target, let action = effect.packet,
+                  let index = view.packets.firstIndex(where: { $0.id == id }),
+                  let seen = effect.seen else { continue }
+            var packet = view.packets[index]
+            guard (packet.updated_seq ?? packet.revised_seq ?? 0) <= seen else { continue }
+            // Released minis without updated_seq still report recent decisions.
+            if packet.updated_seq == nil, events.contains(where: {
+                $0.seq > seen && $0.subject == id && $0.kind.hasPrefix("packet_")
+            }) { continue }
+            switch action {
+            case .go, .noGo, .defer:
+                guard ["proposed", "discuss", "deferred"].contains(packet.state) else { continue }
+                packet.state = action == .go ? "approved" : action == .noGo ? "rejected" : "deferred"
+            case .undefer:
+                guard packet.state == "deferred" else { continue }
+                packet.state = "proposed"
+            case .dismiss:
+                guard packet.state == "failed" else { continue }
+                packet.state = "dismissed"
+            case .notUrgent, .runNext:
+                guard packet.state == "approved", packet.run_started_at == nil else { continue }
+                if action == .notUrgent { packet.urgent = 0 }
+                packet.app_actions = []
+                view.packets[index] = packet
+                if action == .runNext, let front = view.packets.firstIndex(where: {
+                    $0.state == "approved" && $0.urgent != 1 && $0.run_started_at == nil
+                }), front < index {
+                    view.packets.remove(at: index)
+                    view.packets.insert(packet, at: front)
+                }
+                continue
+            case .rebase, .land, .cancelLanding: continue
+            }
+            packet.decision_note = effect.note
+            packet.discussion_owner = nil
+            packet.go_on_clear = 0
+            packet.dependency_issue = nil
+            packet.app_actions = []
+            if action == .noGo || action == .dismiss {
+                view.packets.remove(at: index)
+                if id == selected { view.selected_rejection = packet }
+            } else {
+                view.packets[index] = packet
+            }
+            for child in view.packets.indices where view.packets[child].builds_on == id {
+                view.packets[child].parent_state = packet.state
+            }
+        }
+        return view
     }
 
     var workUnits: [WorkUnit] {

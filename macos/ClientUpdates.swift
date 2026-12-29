@@ -131,7 +131,7 @@ final class ClientUpdates {
         // Validate the list without publishing it or moving the replay cursor.
         var check = checkpoint
         _ = try check.reconcile(list, baseline: true)
-        try transport.baseline(data, from: service)
+        try transport.baseline(data, from: service, list: list)
         observed = list
         return list
     }
@@ -200,6 +200,7 @@ final class ClientUpdates {
         let changedList = checkpoint.list.names != batch.names
         checkpoint = next
         observed = next.list
+        transport.observe(next.list.projects)
         store.save(SavedRead(checkpoint), as: .updates, for: root)
         if baseline || changedList { store.save(SavedRead(batch.names), as: .projects, for: root) }
         contact(true)

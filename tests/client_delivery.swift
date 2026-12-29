@@ -45,6 +45,11 @@ func connect() async throws {
 func queued(_ id: String) -> PendingChange? { route.waiting("alpha", .packet("pkt_" + id)) }
 
 @MainActor
+func displayed(_ id: String, on connection: Connection = a) -> Packet? {
+    cache[connection]!.value.displaying(route.effects(for: connection)).packets.first { $0.id == "pkt_" + id }
+}
+
+@MainActor
 func go(_ id: String, on connection: Connection = a) async throws {
     let snapshot = cache[connection]!.value
     try await connection.decide(.go, packetID: "pkt_" + id, note: "", through: snapshot.through_seq,
@@ -84,18 +89,27 @@ if phase == "first" {
     precondition(saved.count == 1 && saved.first?.id == waiting.id && request.seen_through == seen)
     precondition(waiting.delivery?.phase == .waiting && waiting.delivery?.deadline == clock.addingTimeInterval(300))
     do { try await go("open"); fatalError("Duplicate confirmation") } catch is ConnectionError {}
+    // The first send failed before reaching the offline mini. Only a
+    // lookup can settle it now. New sends wait for a new baseline.
+    precondition(displayed("open")?.group == "Queued")
+    precondition(!inbox.items(for: [a]).contains { $0.notice.packet_id == "pkt_open" })
+    try await until { queued("open")?.delivery?.phase == .checking && !route.sending.contains(waiting.id) }
     try await go("cancel")
     try await Task.sleep(for: .milliseconds(200))
     route.cancel(queued("cancel")!.id)
-    precondition(queued("cancel") == nil && queued("open")?.delivery?.phase == .waiting)
+    precondition(queued("cancel") == nil && queued("open")?.delivery?.phase == .checking)
+    precondition(displayed("cancel")?.group == "Needs you" && displayed("open")?.group == "Queued")
     precondition(cache[a]!.value.packets.first { $0.id == "pkt_open" }?.state == "proposed")
     precondition(!files.fileExists(atPath: "deliveries"))
     signal("waiting")
     try await until { queued("open") == nil }
+    precondition(displayed("open")?.group == "Queued")
     let current = try await a.read()
     precondition(current.packets.first { $0.id == "pkt_open" }?.state == "approved")
     pause("delivered")
 
+    // A failed read leaves no live history for new sends.
+    do { _ = try await a.read(); fatalError("Service still online") } catch is TransportFailure {}
     // Sleep after one confirmation and exit before another expires.
     clock = Date().addingTimeInterval(-301)
     try await go("sleep")
@@ -109,7 +123,8 @@ if phase == "first" {
     await review.load()
     precondition(review.readFailure != nil && review.canSubmit)
     await review.submit(.accept, in: inbox)
-    precondition(review.outcome == nil && !review.canSubmit)
+    precondition(review.outcome == nil && !review.canSubmit && review.expected == .accepted)
+    precondition(!inbox.items(for: [a]).contains { $0.notice.reference == review.id })
     try await Task.sleep(for: .milliseconds(200))
     let pending = try journal.load()
     precondition(pending.count == 6 && pending.allSatisfy { $0.delivery?.phase == .waiting })
@@ -119,10 +134,15 @@ if phase == "first" {
     // original copy, write grant and pending controls before reconnecting.
     clock = Date().addingTimeInterval(301)
     cache.restore(a)
+    cache.restore(b)
     await inbox.restore([a])
-    let row = inbox.items(for: [a]).first { $0.notice.can_review == true }!
+    precondition(displayed("open")?.group == "Queued" && displayed("restart")?.group == "Queued")
+    precondition(cache[a]!.value.packets.first { $0.id == "pkt_restart" }?.state == "proposed")
+    precondition(!inbox.items(for: [a]).contains { $0.notice.can_review == true })
+    let row = try await archive.load(a).items(for: a, now: Date()).first { $0.notice.can_review == true }!
     let review = inbox.review(for: row)!
     precondition(review.detail?.body == "longer text" && !review.canSubmit && review.outcome == nil)
+    precondition(review.expected == .accepted)
     precondition(route.access == nil && route.deliveryProblem == nil && route.writeProblem != nil)
     precondition(route.expired(queued("sleep")!) && route.expired(queued("discard")!))
     precondition(!route.expired(queued("restart")!))
@@ -137,6 +157,7 @@ if phase == "first" {
     }
     let current = try await a.read()
     precondition(current.packets.first { $0.id == "pkt_stale" }?.body_md == "Edited brief")
+    precondition(displayed("stale")?.group == "Needs you" && displayed("open", on: b)?.group == "Needs you")
     let expired = queued("sleep")!
     route.cancel(queued("discard")!.id)
     pause("expired")
@@ -162,12 +183,14 @@ if phase == "first" {
     try await go("uncertain")
     try await until { files.fileExists(atPath: "committed") }
     let change = queued("uncertain")!
-    precondition(change.delivery?.phase == .checking)
+    precondition(change.delivery?.phase == .checking && displayed("uncertain")?.group == "Queued")
     route.cancel(change.id)
     precondition(queued("uncertain") != nil)
     pause("committed")
 } else {
     clock = Date().addingTimeInterval(7200)
+    cache.restore(a)
+    precondition(displayed("uncertain")?.group == "Queued")
     try await connect()
     let ambiguous = queued("uncertain")!
     precondition(route.expired(ambiguous) && ambiguous.delivery?.phase == .checking)
@@ -179,6 +202,7 @@ if phase == "first" {
     route.checkReceipt(ambiguous.id)
     try await until { route.pending.isEmpty }
     let entries = try journal.load()
+    precondition(displayed("uncertain")?.group == "Queued")
     precondition(entries.isEmpty && route.notices.last?.text.contains("decision recorded") == true)
     defaults.removePersistentDomain(forName: suite)
     signal("recovered")

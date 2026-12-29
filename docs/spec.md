@@ -3710,17 +3710,39 @@ refresh, disconnect, or relaunch. Keep its history and packet sequence fixed.
 A copy without a service history needs a service read before it can be queued.
 Remember the verified pairing's last write grant for local acceptance during
 an outage. A known denial, missing sign-in or mini mismatch blocks the action
-with a remedy. Require a live grant to deliver. Load the journal before the
-stream connects. Show **Sending…** on the item and keep the displayed state
-until the mini confirms a result. Refresh on confirmation or refusal and
-explain a changed packet, replaced project or existing review.
+with a remedy. Load the journal before the stream connects.
 
-While waiting, retry a read of the project list and offer **Cancel**. Remove
-the saved action on cancellation and recheck it after any outstanding read.
-Check the pairing, write permission and project history. Before starting a
-POST, durably mark the attempt as possibly sent and withdraw Cancel. After
-a crash or lost reply check only that exact request's receipt. Only a
-`request_not_received` result permits an automatic replacement. Atomically
+Show the result as soon as the private save succeeds. Apply it to the
+displayed copy in Work, the packet page, Inbox, return counts and linked
+hand-ins in Merges. Keep a quiet confirmation indicator. Go shows Queued.
+Defer parks the packet and Undefer returns it to Needs you. No-go and
+Dismiss take it out of Work and leave the decision and note on the open
+page while waiting. Show Run next at the front of ordinary approvals and
+clear the urgent flag on Clear urgent. Show the expected outcome in the
+hand-in sheet and remove the review from Needs you. Leave worker starts,
+actual dispatch order, PR operations and new intake IDs to the mini.
+Keep one outstanding action per target. Confirmation commits the choice.
+
+Keep saved reads separate. A packet's optional `updated_seq` identifies a
+change since `seen_through` even before the receipt arrives. Let a newer
+packet version or a completed review win. Unrelated events can advance
+the project without settling this choice. On success save the expected
+result with the receipt's event sequence in the pairing's private journal
+before removing the request. Each view uses its own read through that
+sequence, including the final Inbox page, independently of the stream.
+Keep the result across relaunch until the relevant caches catch up.
+Never carry it across a change of pairing or project history. On refusal
+or an unresolved outcome remove the prediction, refresh the affected
+views and explain how to check the result or decide again.
+
+Use the verified live project list and access updates for the mini,
+device, write grant, delivery support and project history. With matching
+history send the decision or review directly. Read the project list again
+only for missing or uncertain information. The mini checks the original
+request at admission. Before starting a POST, durably mark the attempt as
+possibly sent. After a crash or lost reply check only that exact request's
+receipt. Retry brief failures quietly. Allow automatic replacement only
+when the mini returns `request_not_received`. Atomically
 replace the same journal file with an unsent attempt using a fresh request
 ID and the original deadline. A crash leaves either the old lookup or the
 new unsent attempt. Resume on launch, reconnect and permission restoration.
@@ -4043,8 +4065,10 @@ Inbox or detail read is refreshing or offline. Save opened pending briefs
 privately under Inbox/Briefs for offline review. Clear them on review or
 history reset. Keep editable drafts in memory. Disable duplicate actions
 while a request is outstanding. Follow the confirmed change rules above.
-Refresh after a result, allowing an older poll to finish first. Remove
-handled rows on the next complete read and show the recorded outcome in
+Refresh after a result, allowing an older poll to finish first. With
+the service, keep the local review visible in the sheet and the request
+out of Inbox until the recorded outcome takes over. Over SSH remove
+handled rows on the next complete read. Show the recorded outcome in
 any open sheet.
 
 Clear updates dismisses all visible updates across the selected projects. Toolbar

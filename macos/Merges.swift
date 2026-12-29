@@ -1,12 +1,6 @@
 import Combine
 import Foundation
 
-struct MergeArchive: Codable {
-    let through: Int
-    let entries: [MergeEntry]
-    let hasMore: Bool
-}
-
 struct MergeItem: Identifiable {
     struct ID: Hashable {
         let connection: Connection
@@ -142,7 +136,9 @@ final class MergesModel: ObservableObject {
                 result = SavedRead(next)
                 previous[connection] = previous[connection] ?? through
             }
-            store.save(result, as: .merges, for: connection)
+            store.save(result, as: .merges, for: connection) {
+                ReadTransport.shared.savedMerges(connection, archive: result.value)
+            }
             saved[connection] = result
             errors[connection] = nil
             if !older { live.insert(connection) }

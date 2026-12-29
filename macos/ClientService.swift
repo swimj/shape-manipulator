@@ -589,6 +589,12 @@ final class ReadTransport: ObservableObject {
     @Published private(set) var access: DeviceAccess?
     @Published private(set) var notices: [ChangeNotice] = []
     @Published private(set) var pending: [PendingChange] = []
+    @Published private var confirmed: [DecisionEffect] = []
+    private var positions: [String: ProjectPosition] = [:]
+    private var snapshotThrough: [String: Int] = [:]
+    private var inboxThrough: [String: Int] = [:]
+    private var pendingReviews: [String: Set<String>] = [:]
+    private let readStore: ReadStore
     @Published private var journalError: String?
     private let changeDirectory: URL
     private(set) lazy var connectionLog = ConnectionLog(directory: changeDirectory.deletingLastPathComponent()
@@ -597,6 +603,7 @@ final class ReadTransport: ObservableObject {
     @Published private(set) var sending = Set<UUID>()
     private var retry: Task<Void, Never>?
     private var opening: Task<ClientService, Error>?
+    private var checkingProjects: Task<Void, Error>?
     private var client: ClientService?
     private var supportsChat = false
     private var supportsDelivery = false
@@ -610,12 +617,13 @@ final class ReadTransport: ObservableObject {
     private let sshIdentity: (String) async throws -> String
 
     init(defaults: UserDefaults = .standard, credentials: any DeviceCredentials = DeviceKeychain(),
-         changeDirectory: URL = ChangeJournal.root, now: @escaping () -> Date = Date.init,
+         changeDirectory: URL = ChangeJournal.root, readStore: ReadStore = .shared, now: @escaping () -> Date = Date.init,
          sshIdentity: @escaping (String) async throws -> String = Connection.miniID) {
         self.defaults = defaults
         self.credentials = credentials
         self.sshIdentity = sshIdentity
         self.changeDirectory = changeDirectory
+        self.readStore = readStore
         self.now = now
     }
 
@@ -780,6 +788,8 @@ final class ReadTransport: ObservableObject {
         client = nil
         opening?.cancel()
         opening = nil
+        checkingProjects?.cancel()
+        checkingProjects = nil
         self.host = host
         self.account = account
         access = nil
@@ -793,6 +803,11 @@ final class ReadTransport: ObservableObject {
         lastChatGrant = nil
         journalError = nil
         pending = []
+        confirmed = []
+        positions = [:]
+        snapshotThrough = [:]
+        inboxThrough = [:]
+        pendingReviews = [:]
         notices = []
         sending = []
         problem = account.enabled && (account.revoked || account.deviceID == nil) ? .revoked : nil
@@ -867,14 +882,15 @@ final class ReadTransport: ObservableObject {
         chatChanged.send()
     }
 
-    func baseline(_ data: Data, from service: ClientService) throws {
+    func baseline(_ data: Data, from service: ClientService, list: ProjectList? = nil,
+                  resumeWrites: Bool = true) throws {
         struct Capabilities: Decodable { let mini_id: String?; let receipt_only, mac_chat, mac_delivery: Bool? }
         guard service === client else { throw CancellationError() }
         guard let api = try? JSONDecoder().decode(Capabilities.self, from: data) else {
             throw ClientError.incompatible
         }
         if let id = api.mini_id, let pinned = account.miniID, id != pinned { throw ClientError.differentMini }
-        supportsDelivery = api.mac_delivery == true
+        supportsDelivery = api.mac_delivery == true && api.receipt_only == true && api.mini_id != nil
         supportsChat = api.mac_chat == true && api.receipt_only == true && api.mini_id != nil
         guard api.receipt_only == true, api.mini_id != nil else {
             access = nil
@@ -883,10 +899,15 @@ final class ReadTransport: ObservableObject {
             return
         }
         if let host, account.verified(host) { verificationIssue = nil }
-        try permissions(data, from: service)
+        try permissions(data, from: service, resumeWrites: resumeWrites)
+        if let list = list ?? (try? JSONDecoder().decode(ProjectList.self, from: data)), list.valid {
+            observe(list.projects)
+        } else {
+            positions = [:]
+        }
     }
 
-    func permissions(_ data: Data, from service: ClientService) throws {
+    func permissions(_ data: Data, from service: ClientService, resumeWrites: Bool = true) throws {
         guard service === client else { throw CancellationError() }
         guard let current = try? JSONDecoder().decode(DeviceAccess.self, from: data),
               current.device_id.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil
@@ -903,15 +924,21 @@ final class ReadTransport: ObservableObject {
                 notices.append(ChangeNotice(id: change.id, text: "\(change.label) · Outcome unknown. Restore write access to check the receipt."))
             }
         }
-        recover()
+        if resumeWrites { recover() }
     }
 
     // Open independently of the stream so a relaunch offline still shows
-    // every saved decision and allows cancellation or renewed consent.
+    // every saved decision, including those needing renewed consent.
     private func openJournal(_ host: String) {
         let store = ChangeJournal(root: changeDirectory, host: host, account: account)
         do {
             pending = try store.load()
+            confirmed = try store.results()
+            for change in pending {
+                if let message = change.delivery?.unresolved {
+                    notices.append(ChangeNotice(id: change.id, text: "\(change.noticeLabel) · \(message)", needsReview: true))
+                }
+            }
             journal = store
             lastGrant = store.lastGrant()
             lastChatGrant = store.lastGrant(.chat)
@@ -949,8 +976,11 @@ final class ReadTransport: ObservableObject {
             throw ConnectionError.message("Can’t save a recovery copy on this Mac. Nothing sent.")
         }
         pending.append(change)
-        if delivery != nil { recover() }
-        else { try await deliver(change, service: service, originalSave: true) }
+        if delivery != nil {
+            Task { try? await deliver(change, service: service) }
+        } else {
+            try await deliver(change, service: service, originalSave: true)
+        }
         return true
     }
 
@@ -998,57 +1028,49 @@ final class ReadTransport: ObservableObject {
         }
     }
 
-    private func retryLater() {
+    private func retryLater(after delay: Duration = .seconds(2)) {
         guard retry == nil else { return }
         retry = Task {
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await Task.sleep(for: delay) } catch { return }
             retry = nil
             recover()
         }
     }
 
-    // Probe with a read first. During an outage the action stays cancellable,
-    // even while the read is outstanding. The mini repeats the checks under
-    // the project writer, including if history changes after this read.
+    // The live baseline already verified the pairing, capability and grant.
+    // Re-read only for a project we can't place in the reviewed history.
     private func prepare(_ change: PendingChange, service: ClientService) async throws -> ChangeReply? {
-        let data: Data
-        do { data = try await service.get(["projects"]) }
-        catch let error as ClientError {
-            if error.stopsService { stop(error, for: service) }
+        let request = try JSONDecoder().decode(ChangeBody.self, from: change.body)
+        guard request.mini_id == account.miniID, request.device_id == account.deviceID else {
+            return .refused("This change belongs to another pairing. Review it on the original mini.")
+        }
+        func ready() -> Bool {
+            guard let position = positions[change.project] else { return false }
+            return position.status == "ready" && position.history_id == request.history_id
+        }
+        if ready() { return nil }
+        do {
+            // Share one fallback across a burst. Its own access check must
+            // not start another round of sends for unavailable projects.
+            let check = checkingProjects ?? Task {
+                try baseline(try await service.get(["projects"]), from: service, resumeWrites: false)
+            }
+            checkingProjects = check
+            defer { if checkingProjects == check { checkingProjects = nil } }
+            try await check.value
+        } catch {
+            if let reason = error as? ClientError, reason.stopsService { stop(reason, for: service) }
             else if service === client { retryLater() }
             throw error
-        } catch {
-            if service === client { retryLater() }
-            throw error
         }
-        guard service === client, deliveryProblem == nil, !expired(change),
-              pending.contains(change) else { throw CancellationError() }
-        struct Check: Decodable {
-            let mini_id, device_id: String?
-            let can_write, receipt_only, mac_delivery: Bool?
-            let projects: [ProjectPosition]
-        }
-        guard let check = try? JSONDecoder().decode(Check.self, from: data) else {
-            retryLater()
-            throw ClientError.incompatible
-        }
-        guard check.receipt_only == true, check.mac_delivery == true else {
-            stop(.update, for: service)
-            throw ClientError.update
-        }
-        guard check.mini_id == account.miniID else {
-            stop(.differentMini, for: service)
-            throw ClientError.differentMini
-        }
-        guard check.device_id == account.deviceID else { return .revoked }
-        guard check.can_write == true else { return .forbidden }
-        let request = try JSONDecoder().decode(ChangeBody.self, from: change.body)
-        guard let position = check.projects.first(where: { $0.project == change.project }), position.status == "ready" else {
+        guard service === client, deliveryProblem == nil, !expired(change), pending.contains(change)
+        else { throw CancellationError() }
+        guard let position = positions[change.project], position.status == "ready", position.history_id != nil else {
             retryLater()
             throw CancellationError()
         }
-        guard position.history_id == request.history_id else {
-            return .refused("The original project history is no longer available. Review the new version and confirm again.")
+        guard ready() else {
+            return .refused("The project history changed. Your change wasn’t applied. Review the new version and confirm again.")
         }
         return nil
     }
@@ -1089,21 +1111,35 @@ final class ReadTransport: ObservableObject {
         }
         let unknown = "The outcome is unknown. Only the receipt will be checked when connected with write access."
         guard service === client else { throw ConnectionError.message(unknown) }
-        func report(_ message: String, needsReview: Bool = false, saved: Bool = false) {
-            notices.removeAll { $0.id == id }
-            notices.append(ChangeNotice(id: id, text: "\(change.label) · \(message)", needsReview: needsReview, saved: saved))
+        func report(_ message: String, needsReview: Bool = false, saved: Bool = false, routine: Bool = false) {
+            notices.removeAll { $0.id == id || (routine && $0.routine) }
+            notices.append(ChangeNotice(id: id, text: "\(change.noticeLabel) · \(message)", needsReview: needsReview,
+                                        saved: saved, routine: routine))
         }
         switch reply {
-        case .success(let message, _):
+        case .success(let message, _, let seq):
+            let effect = seq.flatMap { DecisionEffect(change, confirmed: $0) }
+            if let result = effect {
+                // Publish and save before deleting the lookup. A crash between
+                // the two writes can only replay the already settled receipt.
+                var next = confirmed.filter { $0.project != result.project || $0.target != result.target }
+                next.append(result)
+                guard saveResults(next) else { return }
+            }
             finish(id)
-            report(message, saved: change.target == .settings)
+            report(message, saved: change.target == .settings, routine: effect != nil && !manualLookup)
             resolved.send((change, reply))
             return
         case .missed, .expired:
             if let delivery = change.delivery {
                 var deadline = delivery.deadline
                 if case .expired = reply { deadline = min(now(), deadline) }
-                _ = replace(change, deadline: deadline)
+                if replace(change, deadline: deadline), now() < deadline,
+                   (try? JSONDecoder().decode(ChangeBody.self, from: change.body))?.request_id == id {
+                    // A reserved miss proves this path works again. Retry the
+                    // first miss promptly, then back off on recurring failures.
+                    retryLater(after: .milliseconds(200))
+                }
                 return
             }
             finish(id)
@@ -1116,14 +1152,25 @@ final class ReadTransport: ObservableObject {
             resolved.send((change, reply))
             throw ConnectionError.message(message)
         case .unknown(let message):
+            if change.delivery != nil {
+                var unresolved = change
+                unresolved.delivery?.phase = .checking
+                unresolved.delivery?.unresolved = message
+                _ = replace(unresolved)
+            }
             report(message, needsReview: true)
+            resolved.send((change, reply))
             throw ConnectionError.message(message)
         case .revoked: stop(.revoked, for: service)
         case .redirect: stop(.redirect, for: service)
+        case .update: stop(.update, for: service)
         case .forbidden:
             access?.can_write = false
             rememberGrant(false)
         case .lost:
+            // No reply even to a lookup. Require fresh evidence of the
+            // project for new sends, but keep checking this exact receipt.
+            positions = [:]
             if !expired(change) { retryLater() }
         }
         if change.delivery == nil, !notices.contains(where: { $0.id == id }) { report(unknown) }
@@ -1145,7 +1192,89 @@ final class ReadTransport: ObservableObject {
         notices.removeAll { $0.id == notice.id }
     }
 
-    func reset(_ connection: Connection) { histories[connection, default: 0] += 1 }
+    func reset(_ connection: Connection) {
+        histories[connection, default: 0] += 1
+        positions[connection.instance] = nil
+        snapshotThrough[connection.instance] = nil
+        inboxThrough[connection.instance] = nil
+        pendingReviews[connection.instance] = nil
+    }
+
+    func observe(_ projects: [ProjectPosition]) {
+        positions = Dictionary(uniqueKeysWithValues: projects.map { ($0.project, $0) })
+        let current = confirmed.filter { effect in
+            guard let history = positions[effect.project]?.history_id else { return true }
+            return history == effect.history
+        }
+        if current.count < confirmed.count { _ = saveResults(current) }
+    }
+
+    private func saveResults(_ results: [DecisionEffect]) -> Bool {
+        confirmed = results
+        do {
+            try journal?.saveResults(results)
+            return true
+        } catch {
+            journalError = "Can’t save confirmed changes on this Mac. Check Application Support and reconnect."
+            return false
+        }
+    }
+
+    func effects(for connection: Connection) -> [DecisionEffect] {
+        guard enabled, host == connection.host else { return [] }
+        let project = connection.instance
+        let history = positions[project]?.history_id
+        var results = confirmed.filter { $0.project == project && (history == nil || history == $0.history) }
+        guard deliveryProblem == nil else { return results }
+        for change in pending where change.project == project {
+            guard !notices.contains(where: { $0.id == change.id && $0.needsReview }),
+                  let effect = DecisionEffect(change), history == nil || history == effect.history else { continue }
+            results.removeAll { $0.target == change.target }
+            results.append(effect)
+        }
+        return results
+    }
+
+    // A receipt never moves a read cursor. Keep it until each independent
+    // cache has actually saved the mini's version, including after a restart.
+    func savedSnapshot(_ connection: Connection, history: String, through: Int) {
+        guard enabled, connection.host == host, positions[connection.instance]?.history_id == history else { return }
+        snapshotThrough[connection.instance] = through
+        retireResults(connection)
+    }
+
+    func savedInbox(_ connection: Connection, through: Int) {
+        guard enabled, connection.host == host else { return }
+        inboxThrough[connection.instance] = through
+        retireResults(connection)
+    }
+
+    func savedMerges(_ connection: Connection, archive: MergeArchive) {
+        guard enabled, connection.host == host else { return }
+        pendingReviews[connection.instance] = archive.pendingReviews
+        retireResults(connection)
+    }
+
+    private func retireResults(_ connection: Connection) {
+        let project = connection.instance
+        guard enabled, connection.host == host, let inbox = inboxThrough[project] else { return }
+        let remaining = confirmed.filter { effect in
+            guard effect.project == project, !effect.applies(through: inbox) else { return true }
+            switch effect.target {
+            case .packet: return effect.applies(through: snapshotThrough[project] ?? 0)
+            case .handin(let id):
+                // Merges may never open during this session. Only a cached
+                // pending link needs to retain the confirmed review.
+                if pendingReviews[project] == nil {
+                    let read: SavedRead<MergeArchive>? = readStore.load(.merges, for: connection)
+                    pendingReviews[project] = read?.value.pendingReviews ?? []
+                }
+                return pendingReviews[project]?.contains(id) == true
+            case .settings: return false
+            }
+        }
+        if remaining.count < confirmed.count { _ = saveResults(remaining) }
+    }
 
     func read(_ connection: Connection, path: [String], query: [String: String],
               ssh: () async throws -> Data) async throws -> Data {
@@ -1170,6 +1299,7 @@ final class ReadTransport: ObservableObject {
                 if let issue = error as? ClientError, issue.stopsService {
                     stop(issue, for: service)
                 }
+                if error is TransportFailure { positions = [:] }
                 MiniContact.shared.record(connection, reached: !(error is TransportFailure))
             }
             throw error

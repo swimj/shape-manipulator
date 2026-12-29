@@ -99,7 +99,21 @@ func decide(_ action: PacketAction, id: String = "pkt_open", note: String = "") 
     try await a.decide(action, packetID: id, note: note, through: page.through_seq, history: page.history_id)
     let change = route.waiting(a.instance, .packet(id))!
     precondition(change.delivery?.phase == .waiting)
+    func displayed() -> Packet? {
+        page.displaying(route.effects(for: a)).packets.first { $0.id == id }
+    }
+    switch action {
+    case .go: precondition(displayed()?.group == "Queued")
+    case .defer: precondition(displayed()?.group == "Deferred")
+    case .undefer: precondition(displayed()?.group == "Needs you")
+    case .noGo, .dismiss: precondition(displayed() == nil)
+    case .notUrgent: precondition(displayed()?.urgent == 0)
+    case .runNext: precondition(displayed()?.state == "approved" && displayed()?.urgent == 0)
+    case .rebase, .land, .cancelLanding: precondition(DecisionEffect(change) == nil)
+    }
     try await until { route.unfinished(a.instance, .packet(id)) == nil }
+    if action == .defer { precondition(displayed()?.group == "Deferred") }
+    if action == .go { precondition(displayed()?.group == "Queued") }
     precondition(route.notices.last?.id == change.id && route.notices.last?.needsReview == false)
 }
 
@@ -123,7 +137,7 @@ if first {
     try files.removeItem(atPath: "journal")
 
     let uncertain = Data(#"{"saved":true,"changed":true,"restart":"unknown"}"#.utf8)
-    guard case .success(let message, _) = ChangeReply.decode(uncertain, status: 200, target: .settings),
+    guard case .success(let message, _, _) = ChangeReply.decode(uncertain, status: 200, target: .settings),
           message.contains("Settings saved."), message.contains("outcome unknown") else { fatalError("Lost save outcome") }
     let missing = Data(#"{"error":"receipt_missing"}"#.utf8)
     guard case .unknown(let info) = ChangeReply.decode(missing, status: 409, target: .packet("pkt_open")),
@@ -174,6 +188,8 @@ if first {
         try mark("fault", "lose-reply")
         await review.submit(connection == a ? .accept : .dismiss, in: inbox)
         precondition(!review.canSubmit && review.outcome == nil)
+        precondition(review.expected == (connection == a ? .accepted : .dismissed))
+        precondition(!inbox.items(for: [connection]).contains { $0.notice.reference == review.id })
         try await until { review.outcome != nil && !inbox.canReview(connection, id: review.id) }
         precondition(review.outcome?.applied == true && review.outcome?.state == (connection == a ? .accepted : .dismissed))
         precondition(!inbox.canReview(connection, id: review.id))

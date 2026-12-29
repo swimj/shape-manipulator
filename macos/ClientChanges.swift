@@ -46,6 +46,7 @@ struct PendingChange: Codable, Identifiable, Equatable {
         let title: String
         var deadline: Date
         var phase = Phase.waiting
+        var unresolved: String?
     }
 
     let id: UUID
@@ -56,6 +57,10 @@ struct PendingChange: Codable, Identifiable, Equatable {
     var delivery: Delivery?
     var path: [String] { ["projects", project] + target.path }
     var label: String { "\(project) · \(target.label)" }
+    var noticeLabel: String {
+        guard let title = delivery?.title, !title.isEmpty else { return label }
+        return "\(project) · \(title.prefix(160))"
+    }
 
     // A missed receipt consumes the old ID. Replace the whole record in one
     // rename so a crash leaves either that lookup or the new unsent request.
@@ -68,6 +73,59 @@ struct PendingChange: Codable, Identifiable, Equatable {
         next.delivery?.deadline = deadline
         next.delivery?.phase = .waiting
         return next
+    }
+}
+
+// A presentation-only result. Keep the original read untouched and never
+// use this as a request, even when restoring a confirmed result on launch.
+struct DecisionEffect: Codable {
+    let project: String
+    let target: ChangeTarget
+    let history: String
+    let seen: Int?
+    let packet: PacketAction?
+    let review: HandinState?
+    let note, title: String?
+    let confirmed: Int?
+
+    init?(_ change: PendingChange, confirmed: Int? = nil) {
+        guard let delivery = change.delivery, delivery.unresolved == nil,
+              let request = try? JSONDecoder().decode(ChangeBody.self, from: change.body),
+              let history = request.history_id, let action = request.action else { return nil }
+        switch change.target {
+        case .packet:
+            guard let decision = PacketAction(rawValue: action), request.seen_through != nil else { return nil }
+            switch decision {
+            case .go, .noGo, .defer, .undefer, .dismiss, .runNext, .notUrgent: packet = decision
+            case .rebase, .land, .cancelLanding: return nil
+            }
+            review = nil
+        case .handin:
+            guard let choice = HandinAction(rawValue: action) else { return nil }
+            packet = nil
+            review = choice == .accept ? .accepted : .dismissed
+        case .settings: return nil
+        }
+        project = change.project
+        target = change.target
+        self.history = history
+        seen = request.seen_through
+        note = request.note
+        let prefix = PacketAction.undefer.label + " · "
+        title = packet == .undefer ? String(delivery.title.dropFirst(prefix.count)) : nil
+        self.confirmed = confirmed
+    }
+
+    func applies(through sequence: Int) -> Bool {
+        confirmed.map { sequence < $0 } ?? true
+    }
+
+    func clearsRequest(_ id: String, seq: Int) -> Bool {
+        guard target == .packet(id), let seen, seq <= seen else { return false }
+        switch packet {
+        case .go, .noGo, .defer, .dismiss: return true
+        default: return false
+        }
     }
 }
 
@@ -94,6 +152,21 @@ struct ChangeJournal {
 
     func rememberGrant(_ granted: Bool, for grant: Grant = .writer) throws {
         try writePrivate(JSONEncoder().encode(granted), to: directory.appending(path: grant.rawValue), durable: true)
+    }
+
+    // This small companion file bridges the interval between a successful
+    // receipt and durable reads. It contains no request IDs or review text.
+    func results() throws -> [DecisionEffect] {
+        do {
+            let data = try Data(contentsOf: directory.appending(path: ".confirmed"))
+            return try JSONDecoder().decode([DecisionEffect].self, from: data)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return []
+        }
+    }
+
+    func saveResults(_ results: [DecisionEffect]) throws {
+        try writePrivate(JSONEncoder().encode(results), to: directory.appending(path: ".confirmed"), durable: true)
     }
 
     func save(_ change: PendingChange) throws {
@@ -123,19 +196,21 @@ struct ChangeNotice: Identifiable {
     let text: String
     var needsReview = false
     var saved = false
+    var routine = false
 }
 
 // Never display server diagnostics, unrecognized fields or the request body.
 enum ChangeReply {
-    case success(String, HandinResult? = nil)
+    case success(String, HandinResult? = nil, seq: Int? = nil)
     case refused(String, HandinResult? = nil)
     case unknown(String)
-    case forbidden, revoked, redirect, lost, missed, expired
+    case forbidden, revoked, redirect, update, lost, missed, expired
 
     static func decode(_ data: Data, status: Int, target: ChangeTarget) -> Self {
         struct Result: Decodable {
             let error, state, restart, notification, warning: String?
             let saved, changed, applied: Bool?
+            let seq: Int?
         }
         guard let result = try? JSONDecoder().decode(Result.self, from: data) else { return .lost }
         let unknown = "The outcome is unknown. Check the current version on the mini before making another change."
@@ -144,9 +219,9 @@ enum ChangeReply {
             case (409, "request_not_received"): return .missed
             case (409, "delivery_expired"): return .expired
             case (409, "history_changed"):
-                return .refused("This project’s history was replaced. Review the new version and confirm again.")
+                return .refused("This project’s history was replaced. Your change wasn’t applied. Review the new version and confirm again.")
             case (409, "stale_packet"):
-                return .refused("The packet changed. Review the latest version before deciding again.")
+                return .refused("The packet changed. Your decision wasn’t applied. Review the latest version before deciding again.")
             case (409, "handin_reviewed"):
                 let outcome = try? JSONDecoder().decode(HandinResult.self, from: data)
                 return .refused("This hand-in was already reviewed. Check the current outcome.", outcome)
@@ -162,6 +237,7 @@ enum ChangeReply {
                 return .refused("The mini refused this change. Review the latest details and check the values.")
             case (413, "request_too_large"):
                 return .refused("This change is too large. Shorten the text and confirm again.")
+            case (404, "unsupported_version"): return .update
             case (404, "unknown_project"):
                 return .unknown("This project is unavailable. " + unknown)
             default: return .lost
@@ -178,12 +254,13 @@ enum ChangeReply {
             if applied && state == "waiting" { return .success("Waiting to land. Follow progress in Work.") }
             if applied && state == "cancelled" { return .success("Landing cancelled.") }
             if !applied && state == "pending" { return .success("A rebase is already pending.") }
-            guard applied else { return .lost }
-            return .success(state == "requested" ? "Rebase requested. Check Work for progress." : "Packet decision recorded.")
+            guard applied, let seq = result.seq, seq > 0 else { return .lost }
+            return .success(state == "requested" ? "Rebase requested. Check Work for progress." : "Packet decision recorded.", seq: seq)
         case .handin:
             guard let value = try? JSONDecoder().decode(HandinResult.self, from: data),
+                  let seq = result.seq, seq > 0,
                   value.applied, value.state == .accepted || value.state == .dismissed else { return .lost }
-            return .success(value.state == .accepted ? "Accepted into intake." : "Hand-in dismissed.", value)
+            return .success(value.state == .accepted ? "Accepted into intake." : "Hand-in dismissed.", value, seq: seq)
         case .settings:
             guard result.saved == true, let changed = result.changed else { return .lost }
             var message = changed ? "Settings saved." : "Settings saved without changes."

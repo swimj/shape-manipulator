@@ -185,10 +185,11 @@ struct BannerSession {
     // Authorization can outlast a refresh or even a failed read. Narrow the
     // original group without taking new live arrivals or another session's work.
     func summary(for connection: Connection, covered: Set<BannerID>, defaults: UserDefaults,
-                 original: Banner? = nil) -> Banner? {
+                 original: Banner? = nil, excluding: (Banner) -> Bool = { _ in false }) -> Banner? {
         guard BannerKind.onReturn.enabled(in: defaults) else { return nil }
         if let original, original.returnSession != id { return nil }
         let members = Banner.coalesced(current.filter { candidate in
+            if excluding(candidate) { return false }
             if let original, !candidate.covers.isSubset(of: original.covers) { return false }
             return !candidate.covers.isSubset(of: covered) && candidate.kind.enabled(in: defaults)
         })

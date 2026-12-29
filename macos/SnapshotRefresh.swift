@@ -91,7 +91,11 @@ struct LiveSnapshotCache {
               (snapshot.wiki_seq ?? snapshot.through_seq) >= (previous?.wiki_seq ?? 0) else { return false }
         let read = SavedRead(snapshot)
         entries[connection] = read
-        store.save(read, as: .snapshot, for: connection)
+        store.save(read, as: .snapshot, for: connection) {
+            if let history = snapshot.history_id {
+                ReadTransport.shared.savedSnapshot(connection, history: history, through: snapshot.through_seq)
+            }
+        }
         if !background { live = connection }
         return true
     }
