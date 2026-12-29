@@ -100,7 +100,7 @@ def _requests(db: sqlite3.Connection, after: int):
              OR state IN ('failed','merge_blocked'))
         UNION ALL SELECT created_seq, 'Open tension', id, title, NULL FROM tensions WHERE state='open' AND created_seq>:after
         {checks}
-        UNION ALL SELECT created_seq, 'Hand-in', id, summary, source_packet FROM {handins.WITH_SOURCE}
+        UNION ALL SELECT created_seq, 'Hand-in', id, summary, coalesce(project_message, source_packet) FROM {handins.WITH_SOURCE}
             WHERE state='pending' AND created_seq>:after
         UNION ALL SELECT seq, 'Lesson proposal', '', outcome, NULL FROM lesson_proposals WHERE state='pending' AND seq>:after
         UNION ALL SELECT (SELECT max(seq) FROM events WHERE kind='sync_due'), 'Sync due', '', next_at, NULL
@@ -108,7 +108,11 @@ def _requests(db: sqlite3.Connection, after: int):
         ORDER BY seq DESC""", {"after": after})
     for seq, label, ref, title, source in rows:
         if seq and seq > after:
-            yield Notice(seq, label, ref, title, True, source=handins.caption(json.loads(source)) if source else "")
+            origin = json.loads(source) if source else None
+            caption = ""
+            if origin:
+                caption = (handins.PROJECT_LABEL + origin["sender"] if "sender" in origin else handins.caption(origin))
+            yield Notice(seq, label, ref, title, True, source=caption)
 
 
 def _chief_actions(db: sqlite3.Connection, after: int):
@@ -160,7 +164,7 @@ def _outcomes(db: sqlite3.Connection, after: int):
              "item_revisit_due", "lesson_issue_failed", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
     rows = db.execute(f"""
         SELECT e.seq, e.kind, e.subject, e.actor, coalesce(h.id, p.handle) AS handle,
-               coalesce(h.summary, p.title) AS title, p.execution,
+               coalesce(h.summary, p.title) AS title, p.execution, {handins.REVIEW_SENDER},
                CASE WHEN e.kind='packet_merged' THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
@@ -188,7 +192,8 @@ def _outcomes(db: sqlite3.Connection, after: int):
             yield Notice(seq, "Lesson issue failed", handle, needs_justin=True)
         elif kind in APP_ACTIONS:
             if row["actor"] == "human:app":
-                yield Notice(seq, "App " + APP_ACTIONS[kind], handle, title)
+                source = handins.PROJECT_LABEL + row["sender"] if row["sender"] else ""
+                yield Notice(seq, "App " + APP_ACTIONS[kind], handle, title, source=source)
         elif kind in chief_events.SERVICE_OUTCOMES:
             payload = json.loads(row["detail"])
             result = chief_events.service_outcome(kind, payload)

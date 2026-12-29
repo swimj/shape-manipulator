@@ -14,11 +14,29 @@ SOURCE_PACKET = """(
     FROM packets p WHERE p.id=json_extract(e.payload, '$.packet_id')
 ) AS source_packet"""
 
+# Only a server receipt can identify a project or provide a reply address.
+PROJECT_MESSAGE = """CASE WHEN e.actor='system:project'
+    THEN json_extract(e.payload, '$.project_message') END AS project_message"""
+PROJECT_LABEL = "sm project · "
+
+
+def origin(row: dict) -> dict:
+    if message := row.pop("project_message", None):
+        row["project_message"] = json.loads(message)
+    elif row.get("source", "").strip().casefold().startswith(PROJECT_LABEL):
+        # Even clients displaying only the source string must distinguish a
+        # self-described label from sm's reserved project attribution.
+        row["source"] = "Outside label · " + row["source"]
+    return row
+
+
 # An acceptance event names the new item as its subject. A dismissal names the receipt.
 APP_ACTIONS = {"item_added": "accepted hand-in", "handin_dismissed": "dismissed hand-in"}
 APP_REVIEW_JOIN = """LEFT JOIN handins h ON h.id=CASE
     WHEN e.kind='item_added' THEN json_extract(e.payload, '$.handin_id')
-    WHEN e.kind='handin_dismissed' THEN e.subject END"""
+    WHEN e.kind='handin_dismissed' THEN e.subject END
+    LEFT JOIN events receipt ON receipt.seq=h.created_seq AND receipt.actor='system:project'"""
+REVIEW_SENDER = "json_extract(receipt.payload, '$.project_message.sender') AS sender"
 
 
 # Only implementer receipts count toward the quota or qualify as matches, even after review.
@@ -37,7 +55,8 @@ PENDING_AGENT_BRIEFS = """(
 )"""
 
 WITH_SOURCE = f"""(
-    SELECT h.*, e.ts AS received_at, json_extract(e.payload, '$.attachments') AS attachments, {SOURCE_PACKET}
+    SELECT h.*, e.ts AS received_at, json_extract(e.payload, '$.attachments') AS attachments,
+           {SOURCE_PACKET}, {PROJECT_MESSAGE}
     FROM handins h JOIN events e ON e.seq=h.created_seq
 )"""
 
@@ -77,12 +96,12 @@ def app_detail(cfg: Config, handin_id: str) -> dict | None:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         row = db.execute(f"""
-            SELECT id, state, summary, source, body, refs, labels, attachments, source_packet
+            SELECT id, state, summary, source, body, refs, labels, attachments, source_packet, project_message
             FROM {WITH_SOURCE} WHERE id=?
         """, (handin_id,)).fetchone()
         if row is None:
             return None
-        detail = dict(row)
+        detail = origin(dict(row))
         for key in ("refs", "labels"):
             detail[key] = json.loads(detail[key])
         if source := detail.pop("source_packet"):

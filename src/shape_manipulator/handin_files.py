@@ -140,6 +140,31 @@ def stage(home: Path, sources: list[Path] | list[Attachment]) -> Iterator[tuple[
 
 
 @contextmanager
+def message_stage(store: Store, home: Path, message_id: str, files: list[Attachment]):
+    """Recover a killed local copy, including a rename just before SQLite rolled back."""
+    from .agents import locked
+
+    # The outer directory survives the rename until commit. Only one copier
+    # per instance, released before contacting the other instance.
+    with locked(home, "message-files", wait=True):
+        for interrupted in home.glob(".message-hin_*"):
+            prior = interrupted.name.removeprefix(".message-")
+            if not re.fullmatch(r"hin_[0-9A-HJKMNP-TV-Z]{26}", prior):
+                continue
+            if not store.query_one("SELECT 1 FROM events WHERE subject=? LIMIT 1", (prior,)):
+                with _directory(home) as fd, suppress(FileNotFoundError):
+                    shutil.rmtree(prior, dir_fd=fd)
+            shutil.rmtree(interrupted)
+        directory = home / (".message-" + message_id)
+        directory.mkdir(mode=0o700)
+        try:
+            with stage(directory, files) as staged:
+                yield staged
+        finally:
+            directory.rmdir()
+
+
+@contextmanager
 def publish(home: Path, handin_id: str, tmp: str) -> Iterator[None]:
     """Expose the staged directory only for a new receipt. Undo the rename on rollback."""
     with _directory(home) as fd:

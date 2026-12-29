@@ -2,7 +2,7 @@
 
 Each write handle validates against the current index, then appends events.
 No handle edits index tables directly; the projector does that.
-One shape-manipulator instance serves exactly one project, so no handle takes a project.
+Each instance serves one project. Only project messages cross that boundary.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ ITEM_STATES = ("open", "saved", "held", "in_packet", "subsumed", "dropped")
 HANDIN_SUMMARY_CHARS = 280
 HANDIN_BODY_BYTES = 32 * 1024
 RESEARCH_REPORT_BYTES = 16 * 1024
-ITEMS_WITH_BRIEFS = f"""(SELECT i.*, h.id AS handin_id, h.body, {handins.SOURCE_PACKET} FROM items i
+ITEMS_WITH_BRIEFS = f"""(SELECT i.*, h.id AS handin_id, h.body, {handins.SOURCE_PACKET}, {handins.PROJECT_MESSAGE} FROM items i
                         LEFT JOIN handins h ON h.item_id = i.id
                         LEFT JOIN events e ON e.seq = h.created_seq)"""
 EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
@@ -109,6 +109,7 @@ class Caller:
     paged: bool = False  # Chief MCP presentation supplies its own outer page budget.
     implementer: implementer_tools.Grant | None = None
     sync_open_seq: int | None = None
+    file_grant: str | None = None  # Private launch grant for chat uploads and scratch files.
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -211,6 +212,8 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
             out["hands_on"] = True
     if source := out.pop("source_packet", None):
         out["source_packet"] = json.loads(source)
+    if "project_message" in out:
+        handins.origin(out)
     for k in JSON_COLUMNS & out.keys():
         out[k] = json.loads(out[k]) if out[k] is not None else None
     if (out.get("state") != "shelved" and out.get("check_fix")
@@ -409,12 +412,22 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
                    refs: list[str], labels: list[str], *,
                    attachments: list[Path] | list[handin_files.Attachment] | None = None,
                    instance_dir: Path | None = None, research_thread: str | None = None,
-                   collection: str | None = None, entry_id: str | None = None, entry_at: str | None = None) -> str:
-    """Record a local, research or collected hand-in, including any retry identity."""
+                   collection: str | None = None, entry_id: str | None = None, entry_at: str | None = None,
+                   message_id: str | None = None, project_message: dict | None = None) -> str:
+    """Record a hand-in, including any authenticated origin and retry identity."""
     payload = _handin_payload(summary, source, body, refs, labels)
+    actor = "outside:handoff"
+    if project_message is not None:
+        _require(collection is None and research_thread is None and isinstance(message_id, str)
+                 and bool(re.fullmatch(r"hin_[0-9A-HJKMNP-TV-Z]{26}", message_id)), "Expected one project message")
+        payload["project_message"] = project_message
+        actor = "system:project"
+    else:
+        _require(message_id is None, "Only project messages have a reserved receipt ID")
     if collection is not None:
         _require(research_thread is None and bool(entry_id), "Expected one collection entry")
         payload.update(collection=collection, entry_id=entry_id, entry_at=entry_at)
+        actor = "system:collector"
     if research_thread is not None:
         # Bind the receipt to the authenticated thread and exact submitted fields.
         # Use the same bytes for matching and staging, independent of MIME detection.
@@ -426,8 +439,15 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
     with handin_files.transfer_resources() as files:
         if attachments:
             home = instance_dir or Path(store.path).resolve().parent
-            tmp, payload["attachments"] = files.enter_context(handin_files.stage(home, attachments))
+            stage = (handin_files.message_stage(store, home, message_id, attachments) if message_id
+                     else handin_files.stage(home, attachments))
+            tmp, payload["attachments"] = files.enter_context(stage)
         with store.transaction():
+            if message_id:
+                from .project_messages import received
+
+                if received(store, message_id, project_message):
+                    return message_id
             if collection is not None:
                 if existing := handins.collected(store.conn, collection, entry_id):
                     return existing
@@ -443,18 +463,17 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
                 """, (payload["research_submission"],))
                 if receipt:
                     return receipt["subject"]
-            handin_id = new_id("hin")
+            handin_id = message_id or new_id("hin")
             if attachments:
                 # Keep rollback armed through the database commit.
                 files.enter_context(handin_files.publish(home, handin_id, tmp))
-            actor = "system:collector" if collection is not None else "outside:handoff"
             store.append("handin_received", actor=actor, subject=handin_id, payload=payload)
     return handin_id
 
 
 def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[str, Any]]:
     rows = _rows(store.query(f"""
-        SELECT id, summary, source, source_packet, received_at, created_seq,
+        SELECT id, summary, source, source_packet, project_message, received_at, created_seq,
                coalesce(json_array_length(attachments), 0) AS attachment_count
         FROM {handins.WITH_SOURCE} WHERE state='pending' ORDER BY created_seq
     """))
@@ -466,7 +485,7 @@ def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[st
 
 def reference_sources(store: Store) -> list[dict[str, Any]]:
     rows = _rows(store.query(f"""
-        SELECT id, summary, source_packet, pinned, json_array_length(referenced_by) AS citations, attachment_cleanup_at
+        SELECT id, summary, source_packet, project_message, pinned, json_array_length(referenced_by) AS citations, attachment_cleanup_at
         FROM {handins.WITH_SOURCE} WHERE state='reference' ORDER BY created_seq
     """))
     return [{**row, "pinned": bool(row["pinned"])} for row in rows]
@@ -477,6 +496,7 @@ def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None
         since = store.get_cursor("chief:app_actions")
     kinds = (*APP_ACTION_BY_EVENT, "packet_reprioritized", *handins.APP_ACTIONS)
     rows = store.query(f"""SELECT e.seq, p.handle, p.title, e.kind, e.ts, h.id AS handin_id, h.summary,
+                                  {handins.REVIEW_SENDER},
                                   CASE e.kind WHEN 'item_added' THEN json_extract(e.payload, '$.text')
                                               WHEN 'handin_dismissed' THEN json_extract(e.payload, '$.reason')
                                               ELSE json_extract(e.payload, '$.note') END AS note,
@@ -502,6 +522,8 @@ def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None
         entry = {"action": action, "note": row["note"], "ts": row["ts"]}
         if row["handin_id"]:
             entry.update(handin_id=row["handin_id"], title=row["summary"])
+            if row["sender"]:
+                entry["sender"] = row["sender"]
         else:
             entry.update(handle=row["handle"], title=row["title"])
         if compact:
@@ -1265,6 +1287,26 @@ class Core:
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq, **dest}
 
+    @handle("chief")
+    def project_list(self, caller: Caller) -> list[str]:
+        from .project_messages import projects
+
+        return projects(self.instance_dir)
+
+    @handle("chief", writes=True)
+    def project_send(self, caller: Caller, request_id: str, recipient: str | None = None,
+                     reply_to: str | None = None, summary: str | None = None, body: str | None = None,
+                     attachments: list[str] | None = None) -> dict:
+        from .project_messages import send
+
+        return send(self, caller, request_id, recipient, reply_to, summary, body, attachments)
+
+    @handle("chief")
+    def project_history(self, caller: Caller, id: str | None = None) -> list[dict]:
+        from .project_messages import history
+
+        return history(self, id)
+
     @handle("implementer")
     def pending_handin_list(self, caller: Caller) -> list[dict[str, Any]]:
         return _rows(self.store.query(
@@ -1315,7 +1357,7 @@ class Core:
     @handle("chief", "research")
     def reference_list(self, caller: Caller) -> list[dict[str, Any]]:
         rows = _rows(self.store.query(f"""
-            SELECT id, summary, source, source_packet, note, pinned, referenced_by, attachment_cleanup_at, attachments
+            SELECT id, summary, source, source_packet, project_message, note, pinned, referenced_by, attachment_cleanup_at, attachments
             FROM {handins.WITH_SOURCE} WHERE state = 'reference' ORDER BY created_seq
         """))
         return [self._with_files(row) for row in rows]
@@ -2098,6 +2140,8 @@ class Core:
             out["split_completed_seq"] = item["split_completed_seq"]
         if source := item.get("source_packet"):
             out["source_packet"] = source
+        if message := item.get("project_message"):
+            out["project_message"] = message
         if item["state"] == "held":
             out.update(holds.details(self.store, item, utc_iso(self.clock())))
         out["age_hours"] = self._age_hours(item["created_seq"])

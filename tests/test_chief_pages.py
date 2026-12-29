@@ -56,10 +56,17 @@ def test_list_order_budget_and_role_boundaries(tmp_path, monkeypatch):
     core = Core(Store(":memory:"), instance_dir=tmp_path)
     config.init(tmp_path / "config.toml")
     diagnostics = []
+    projects = []
     monkeypatch.setattr(core, "diagnostic_list", lambda caller: diagnostics)
+    monkeypatch.setattr(core, "project_list", lambda caller: projects)
     for i in range(25):
         text = str(i) + BIG[:400]
         diagnostics.append({"endpoint": str(i), "purpose": text})
+        projects.append(text)
+        core.store.append("project_message_created", actor=CHIEF.actor, subject=f"hin_sent{i}", payload={
+            "request_id": str(i), "summary": text,
+            "project_message": {"sender": "here", "recipient": "there", "thread_id": f"hin_sent{i}"},
+        })
         handin = receive_handin(core.store, "Brief", "source", b"Body", [], [])
         core.handin_reference(CHIEF, handin, text)
         core.tension_open(SHAPER, str(i), text)

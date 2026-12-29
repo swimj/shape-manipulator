@@ -18,6 +18,7 @@ LISTS = {
     "candidate_list": "candidates", "reference_list": "references", "command_history": "commands",
     "lesson_list": "lessons", "lesson_proposal_list": "proposals", "tension_list": "tensions",
     "followup_list": "followups", "diagnostic_list": "diagnostics",
+    "project_list": "projects", "project_history": "messages",
 }
 SEQUENCED = {"event_query": "events", "item_list": "items", "packet_list": "packets"}
 PAGED_READS = {

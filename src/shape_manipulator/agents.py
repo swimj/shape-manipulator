@@ -229,7 +229,7 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
     if not HANDLES[name].writes or name in (
         "open_sync_thread", "open_research_thread", "close_research_thread", "research_thread_allow", "research_thread_remove",
         "research_thread_browser",
-        "research_ask", "research_report", "handin_submit",
+        "research_ask", "research_report", "handin_submit", "project_send",
         "arc_progress", "item_append", "hands_on_work", "packet_move_shelved",
         "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
