@@ -95,6 +95,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_quiet_minutes": 60,  # Minimum age of each ordinary intake item for automatic shaping.
     "shaper_min_spacing_minutes": 15,
     "worktree_limit": 15,
+    "worktree_idle_days": 14,
     "hold_revisit_days": 10,
     "hold_safety_net_days": 30,
     "sync_interval_days": 7,
@@ -762,6 +763,9 @@ def from_document(path: Path, data: dict) -> Config:
     limit = policy.get("worktree_limit", DEFAULT_POLICY["worktree_limit"])
     if limit != "off" and (type(limit) is not int or limit < 0):
         raise ValueError("policy.worktree_limit must be a nonnegative integer or off")
+    days = policy.get("worktree_idle_days", DEFAULT_POLICY["worktree_idle_days"])
+    if days != "off" and (type(days) is not int or days <= 0):
+        raise ValueError("policy.worktree_idle_days must be a positive whole number or off")
     validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
     validate_handoff_lanes(policy.get("handoff_lanes", DEFAULT_POLICY["handoff_lanes"]), merge_policy)
     routes = configured_routes(data)

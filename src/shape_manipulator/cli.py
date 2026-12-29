@@ -1996,14 +1996,14 @@ def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]
         raise ValueError("could not find the resume command 'codex' on PATH")
 
     project = Project.from_config(cfg, instance_dir)
-    restore_if_needed(project, store, packet)
+    restored = restore_if_needed(project, store, packet)
     roots = project.git_writable_roots(worktree)
     # Codex restores the thread's model, effort and tier. CLI 0.179.0
     # refuses --add-dir on resume, even in the original linked worktree.
     command = codex_resume.local_command("sandbox_workspace_write.network_access=true",
                                          f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}")
     os.chdir(worktree)
-    if packet["execution"] == "handoff":
+    if restored or packet["execution"] == "handoff":
         argv = implementer.app_server_argv(cfg)
         codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
     return [*command, thread_id]

@@ -553,8 +553,15 @@ def run_thread(
     return result
 
 
-def cleanup_threads(server: AppServer, ids: list[str]) -> dict[str, bool]:
-    """Archive state of idle threads. Never infer unarchived from a missing result."""
+@dataclass(frozen=True)
+class CleanupThread:
+    archived: bool
+    updated: int | None
+    protected: str | None
+
+
+def cleanup_threads(server: AppServer, ids: list[str]) -> dict[str, CleanupThread]:
+    """Keep archive, activity and protection evidence from the same listing."""
     result = {}
     for start in range(0, len(ids), 100):
         batch = ids[start:start + 100]
@@ -565,9 +572,22 @@ def cleanup_threads(server: AppServer, ids: list[str]) -> dict[str, bool]:
                 page = server.request("thread/list", params, timeout=10)
                 for thread in page["data"]:
                     tid = thread["id"]
-                    if (tid in batch and thread["status"]["type"] == "notLoaded"
-                            and not thread.get("pinned")):
-                        result[tid] = archived
+                    if tid not in batch:
+                        continue
+                    protected = None
+                    if thread.get("pinned"):
+                        protected = "pinned chat"
+                    elif not isinstance(thread.get("status"), dict) or thread["status"].get("type") != "notLoaded":
+                        protected = "busy or unknown thread state"
+                    elif tid in result:
+                        protected = "thread archive state changed"
+                    updated = thread.get("updatedAt")
+                    recency = thread.get("recencyAt")
+                    if type(updated) is not int or updated <= 0:
+                        updated = None
+                    elif recency is not None:
+                        updated = max(updated, recency) if type(recency) is int and recency > 0 else None
+                    result[tid] = CleanupThread(archived, updated, protected)
                 if not page.get("nextCursor"):
                     break
                 params["cursor"] = page["nextCursor"]
