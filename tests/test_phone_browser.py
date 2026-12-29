@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives import serialization
 from playwright.sync_api import Error, expect, sync_playwright
 
 from shape_manipulator import agents, client_service, client_store, config
-from shape_manipulator.core import receive_handin
+from shape_manipulator.core import Caller, Core, receive_handin
 from shape_manipulator.store import Store, utc_iso
 from test_arcs import seed_arc
 
@@ -356,6 +356,24 @@ def pause_page(page):
 def resume_page(page):
     page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))")
     expect(page.get_by_text("Live", exact=True)).to_be_visible()
+
+
+def test_project_message_and_reply_in_existing_inbox(writer):
+    page, notes, atlas, _, _ = writer
+    chief = Caller.for_role("chief")
+    sent = Core(notes).project_send(chief, "send", "atlas", summary="Import question", body="Which format?")
+    Core(atlas).project_send(chief, "reply", reply_to=sent["id"], summary="Import answer", body="Use GPX.")
+    receive_handin(atlas, "Outside question", "sm project · field-notes", b"Which format?", [], [])
+    tap(page, "Needs you")
+    expect(page.get_by_text("Message from field-notes", exact=True)).to_have_count(1)
+    expect(page.get_by_text("Message from atlas", exact=True)).to_be_visible()
+    page.get_by_text("Import answer").click()
+    expect(page.get_by_text("sm project · atlas", exact=True)).to_be_visible()
+    expect(page.get_by_text("Reply to " + sent["id"])).to_be_visible()
+    expect(page.get_by_role("button", name="Accept", exact=True)).to_be_enabled()
+    tap(page, "Needs you")
+    page.get_by_text("Outside question").click()
+    expect(page.get_by_text("Outside label · sm project · field-notes")).to_be_visible()
 
 
 def test_review_stays_on_displayed_copy_through_refresh_and_outage(writer):
