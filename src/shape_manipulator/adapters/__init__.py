@@ -24,8 +24,20 @@ class ModelError(HandleError):
     """The model or effort is not among the adapter's choices."""
 
 
+class UnknownModel(ModelError):
+    """The selected model is absent from the live catalog."""
+
+
+class MissingExecutable(HandleError):
+    """The selected agent is absent from PATH."""
+
+
 class Unavailable(HandleError):
     """The adapter supports this request but cannot run it now."""
+
+    def __init__(self, message: str, *, reason: str | ValueError = ""):
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -55,7 +67,7 @@ def default_model(models: dict[str, Model]) -> str | None:
 def resolve(models: dict[str, Model], selection: RoleSettings, *, use_default: bool = False) -> RoleSettings:
     name = selection.model
     if name not in models:
-        raise ModelError(f"Unknown {selection.agent} model {name!r}. Valid models: {', '.join(models) or 'none'}.")
+        raise UnknownModel(f"Unknown {selection.agent} model {name!r}. Valid models: {', '.join(models) or 'none'}.")
     return RoleSettings(selection.agent, name, models[name].resolve(name, selection.effort, use_default=use_default))
 
 
@@ -116,7 +128,8 @@ class Flow:
                                   f"Available agents: {', '.join(self.defaults) or 'none'}.")
         return ADAPTERS[agent]
 
-    def unavailable(self, agent: str, reason: str, *, probe: Config | None = None) -> Unavailable:
+    def unavailable(self, agent: str, reason: str | ValueError, *,
+                    probe: Config | None = None) -> Unavailable:
         others = []
         for name in self.defaults:
             if name == agent or not which(name):
@@ -128,19 +141,19 @@ class Flow:
                     continue
             others.append(name)
         return Unavailable(f"{agent} is temporarily unavailable for {self.role} ({reason}). "
-                           f"Retry when ready. Available agents: {', '.join(others) or 'none'}.")
+                           f"Retry when ready. Available agents: {', '.join(others) or 'none'}.", reason=reason)
 
     @contextmanager
     def _checked(self, agent: str, *, probe: Config | None = None) -> Iterator[Adapter]:
         adapter = self.adapter(agent)
         if not which(agent):
-            raise self.unavailable(agent, "missing from PATH", probe=probe)
+            raise self.unavailable(agent, MissingExecutable("missing from PATH"), probe=probe)
         try:
             yield adapter
         except ModelError:
             raise
         except (OSError, HandleError) as exc:
-            reason = str(exc) if isinstance(exc, HandleError) else f"Could not run the worker ({type(exc).__name__})"
+            reason = exc if isinstance(exc, HandleError) else f"Could not run the worker ({type(exc).__name__})"
             raise self.unavailable(agent, reason, probe=probe) from None
 
     def models(self, cfg: Config, agent: str) -> dict[str, Model]:
@@ -158,7 +171,7 @@ class Flow:
         with self._checked(agent) as adapter:
             result = adapter.execute(cfg, plan, timeout=timeout, pass_fds=pass_fds)
             if result.launch_error and not isinstance(result.launch_error, ModelError):
-                result.launch_error = self.unavailable(agent, str(result.launch_error))
+                result.launch_error = self.unavailable(agent, result.launch_error)
             return result
 
 

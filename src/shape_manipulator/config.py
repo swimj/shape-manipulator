@@ -64,9 +64,12 @@ class RoleSettings:
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLE_DEFAULTS = {
     role: {"claude": RoleSettings("claude", "opus" if role in ("chief", "shaper") else "claude-opus-5-5", "medium")}
-    for role in ("chief", "shaper", "compactor", "completion", "reviewer", "research")
+    for role in ("chief", "shaper", "compactor", "completion", "reviewer")
 }
-ROLE_DEFAULTS["research"]["codex"] = RoleSettings("codex", "gpt-6.1-terra", "high")
+ROLE_DEFAULTS["research"] = {
+    "claude": RoleSettings("claude", "opus", "medium"),
+    "codex": RoleSettings("codex", "gpt-6.3-astra", "medium"),
+}
 for _role in ("compactor", "completion"):
     ROLE_DEFAULTS[_role]["codex"] = RoleSettings("codex", "gpt-6.3-astra", "low")
 RESEARCH_AGENTS = tuple(ROLE_DEFAULTS["research"])
@@ -78,7 +81,7 @@ DEFAULT_PORT = 8737
 
 # Record outgoing values in policy_cleanup.EARLIER_DEFAULTS.
 DEFAULT_POLICY: dict[str, Any] = {
-    "research_agent": "claude",
+    "research_agent": "codex",
     "auto_answer_questions": True,
     "research_thread_timeout_seconds": 1800,
     "chief_permission_mode": "auto",
@@ -450,6 +453,15 @@ def migrate_routes(doc: tomlkit.TOMLDocument) -> None:
     del policy["light_implementers"]
 
 
+def _policy_defaults(policy: dict) -> dict:
+    # Research pins saved without an agent belong to Claude. New Codex
+    # edits save the agent alongside the first pin.
+    defaults = dict(DEFAULT_POLICY)
+    if "research_model" in policy or "research_effort" in policy:
+        defaults["research_agent"] = "claude"
+    return defaults
+
+
 @dataclass
 class Config:
     host: str = "127.0.0.1"
@@ -471,12 +483,11 @@ class Config:
 
     def policy_defaults(self) -> dict[str, Any]:
         """Built-in values for this instance’s selected role agents."""
-        defaults = dict(DEFAULT_POLICY)
+        defaults = _policy_defaults(self.policy)
         for role, choices in ROLE_DEFAULTS.items():
             if self.custom(role):
                 continue
-            agent = f"{role}_agent"
-            defaults.setdefault(agent, "claude")
+            defaults.setdefault(f"{role}_agent", "claude")
             pair = choices[self.role_settings(role).agent]
             defaults[f"{role}_model"] = pair.model
             defaults[f"{role}_effort"] = pair.effort
@@ -518,7 +529,8 @@ class Config:
         if self.custom(role):
             return RoleSettings("custom", "custom", "custom")
         choices = ROLE_DEFAULTS[role]
-        selected = self.policy.get(f"{role}_agent", "claude")
+        key = f"{role}_agent"
+        selected = self.policy[key] if key in self.policy else _policy_defaults(self.policy).get(key, "claude")
         if not isinstance(selected, str) or selected not in choices:
             raise ValueError(f"Unsupported policy.{role}_agent. Available agents: {', '.join(choices)}")
         if agent is not None and agent != selected:
@@ -767,7 +779,7 @@ def from_document(path: Path, data: dict) -> Config:
         project=project, service_runbook=runbook,
         browser=validate_browser(data["browser"]) if "browser" in data else None,
         diagnostics=validate_diagnostics(data["diagnostics"]) if "diagnostics" in data else None,
-        policy={**DEFAULT_POLICY, **policy}, saved_policy=dict(data.get("policy", {})),
+        policy=_policy_defaults(policy) | policy, saved_policy=dict(data.get("policy", {})),
         agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
         custom_commands=set(data.get("agents", {})),
         implementer=dict(data.get("implementer", {})), routes=routes,
@@ -803,6 +815,7 @@ def _toml_value(value: Any) -> str:
 
 
 def render(cfg: Config) -> str:
+    defaults = _policy_defaults(cfg.policy)
     commands = {k: v for k, v in cfg.agents.items() if k in cfg.custom_commands or v != DEFAULT_AGENTS.get(k)}
     lines = [
         "# shape-manipulator config. Holds role tokens: keep private, never commit.",
@@ -817,7 +830,7 @@ def render(cfg: Config) -> str:
         "",
         "[policy]",
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()
-          if k in cfg.saved_policy or k not in DEFAULT_POLICY or v != DEFAULT_POLICY[k]),
+          if k in cfg.saved_policy or k not in defaults or v != defaults[k]),
         "",
         "# [agents]: override the shaper / reviewer / compactor / completion / implementer command lines here.",
         *(["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in commands.items())] if commands else []),

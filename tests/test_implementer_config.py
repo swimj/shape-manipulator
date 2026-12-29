@@ -13,14 +13,16 @@ from unittest.mock import Mock
 import pytest
 
 from shape_manipulator import (
-    agents, cli, codex_app, command_log, config, implementer, inspection, launchd, server_restart, upgrade_pending,
+    adapters, agents, cli, codex_app, command_log, config, implementer, inspection, launchd, server_restart, upgrade_pending,
 )
 from shape_manipulator.core import Caller, HandleError
 from shape_manipulator.overview import snapshot
 
 
 @pytest.fixture
-def catalog(tmp_path, monkeypatch):
+def catalog(tmp_path, monkeypatch, research_binaries):
+    # Plain config also reads the independent headless research catalog.
+    monkeypatch.setattr(adapters.codex, "models", lambda *_: {"gpt-6.3-astra": adapters.Model(("medium",), "medium")})
     monkeypatch.setitem(config.BUILTIN_ROUTES, "default", {"model": "first", "reasoning_effort": "high"})
     path = config.root() / "demo" / "config.toml"
     config.init(path, project_name="demo")
@@ -54,7 +56,9 @@ def catalog(tmp_path, monkeypatch):
 def test_list_and_edit_model_effort_and_tier(catalog, capsys):
     path, factory, server = catalog
     assert cli.main(["config"]) == 0
-    assert capsys.readouterr().out.splitlines()[-4:] == [
+    lines = capsys.readouterr().out.splitlines()
+    assert "  research model choices: gpt-6.3-astra" in lines
+    assert lines[-4:] == [
         "routes = " + json.dumps({k: {**v, "source": "built-in"} for k, v in config.BUILTIN_ROUTES.items()}),
         "  model choices: first, second, legacy",
         "  reasoning_effort choices: low, high",

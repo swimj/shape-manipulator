@@ -11,6 +11,9 @@ from .settings_view import display
 # Keep retired names so an old init file can be cleaned up without a migration.
 EARLIER_DEFAULTS = {
     "chief_idle_seconds": (43200,),
+    "research_agent": ("claude",),
+    "research_model": ("claude-opus-5-5", "gpt-6.1-terra"),
+    "research_effort": ("high",),
     "shaper_interval_hours": (3,),
     "shape_request_check_minutes": (10,),
 }

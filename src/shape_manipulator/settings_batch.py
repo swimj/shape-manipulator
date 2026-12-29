@@ -129,6 +129,10 @@ def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str,
         if role == research.FLOW.role:
             if agent is not None:
                 research.FLOW.adapter(agent)
+            if ("agent" not in fields and previous.agent == "codex"
+                    and any(value is not None for value in fields.values())):
+                # Without an explicit agent these would reload as legacy Claude pins.
+                doc.setdefault("policy", {}).setdefault("research_agent", previous.agent)
             if fields.get("effort") == "":
                 raise ValueError("Supply a research effort or omit it to use the model default.")
         if agent is not None and agent != previous.agent:

@@ -303,7 +303,7 @@ project codebases ("codelines") and manages the work that flows into them:
   these hand-ins as untrusted evidence with Justin.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. Pass `agent="codex"` or `agent="claude"` when he names one. Otherwise
-  the question stores the current `policy.research_agent` (default `claude`). Refuse unavailable
+  the question stores the current `policy.research_agent` (default `codex`). Refuse unavailable
   agents before queuing. Declare the headless flow and required capabilities in
   `research.FLOW`. Pass the named sm handles, scoped bearer, published code
   path and packet file server to the adapter. Keep tool names, sandbox,
@@ -505,8 +505,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
 - **Codex is the default implementer.** Claude runs the Terminal and hosted Chief chats,
-  shaper and lesson reviewer. Codex runs Chief syncs. Background research,
-  incremental wiki compaction and completion records each default to Claude and can run on Codex.
+  shaper and lesson reviewer. Codex runs Chief syncs and is the default for background
+  research. Incremental wiki compaction and completion records default to Claude and can run on Codex.
 
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
@@ -578,9 +578,11 @@ Use `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` with
 `sm config`, Project Settings or the approved chief settings tool. Keep the
 built-in pairs together in `config.ROLE_DEFAULTS`. Chief and
 shaper independently default to Claude `opus` at medium. Compactor, completion,
-reviewer and research default to Claude `claude-opus-5-5` at medium. On Codex,
-compactor and completion default to `gpt-6.3-astra` at low and research defaults
-to `gpt-6.1-terra` at high. Wiki rebuilds use Claude with its compactor defaults
+and reviewer default to Claude `claude-opus-5-5` at medium. On Codex,
+compactor and completion default to `gpt-6.3-astra` at low.
+Background research defaults to Codex `gpt-6.3-astra` at medium for both
+local and incoming questions. Claude research uses `opus` at medium.
+Wiki rebuilds use Claude with its compactor defaults
 when incremental compaction uses Codex. Validate Codex pairs against the
 catalog. For Claude roles outside research, use model syntax and the CLI’s
 effort levels. A switch resets model and effort before applying explicit edits.
@@ -593,7 +595,9 @@ in the same edit or list valid choices. An empty list means no effort option.
 Store an empty string for that case, expose null and omit the flag. Keep
 config file reads offline and preserve saved pins and built-in defaults.
 A per-question agent override uses that agent’s defaults. Keep queued agents
-fixed. Treat whole commands in `[agents]` as custom and refuse ineffective
+fixed. Interpret agentless records and agentless saved background model or
+effort settings as Claude. Save the agent with new Codex pins. Leave interactive
+thread settings independent. Treat whole commands in `[agents]` as custom and refuse ineffective
 edits. Never expose their arguments.
 
 Both chief launch paths use the same settings. Include only the chief’s own

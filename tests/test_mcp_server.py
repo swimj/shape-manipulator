@@ -1587,8 +1587,9 @@ def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, cap
               "open_points": ["Version on the mini?"], "wiki_worthy": []}
     with serving(cfg, core):
         question = "Which public CLI options apply?\nPlease check later."
-        first = payload(call(cfg, "chief", "research_ask", {"question": question, "refs": ["guide.md"]}))["id"]
-        assert cli.main(["call", "research_ask", "question=123"]) == 0
+        first = payload(call(cfg, "chief", "research_ask", {
+            "question": question, "refs": ["guide.md"], "agent": "claude"}))["id"]
+        assert cli.main(["call", "research_ask", "question=123", "agent=claude"]) == 0
         second = json.loads(capsys.readouterr().out)["id"]
         assert core.research_get(chief, second)["question"] == "123"
         status = payload(call(cfg, "chief", "status"))["research"]

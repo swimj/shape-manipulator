@@ -36,7 +36,7 @@ def test_all_launches_and_chief_fingerprint(instance, monkeypatch):
              wiki.plan(cfg, home, rebuild=True), completion.plan(cfg, home, {"id": "packet"}, "task"),
              question(cfg, home, "claude")]
     for plan in plans:
-        model = "opus" if plan.role == "shaper" else "claude-opus-5-5"
+        model = "opus" if plan.role in ("shaper", "research") else "claude-opus-5-5"
         assert flags(plan.argv) == (model, "medium")
         assert plan.settings == config.RoleSettings("claude", model, "medium")
 
@@ -63,7 +63,7 @@ def test_all_launches_and_chief_fingerprint(instance, monkeypatch):
 def test_research_switches_and_catalog_validation(instance, monkeypatch, capsys, research_binaries):
     def catalog(*args, **kwargs):
         return [{"model": name, "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
-                for name, effort in [("gpt-6.1-terra", "high"), ("other", "low")]]
+                for name, effort in [("gpt-6.3-astra", "medium"), ("other", "low")]]
 
     monkeypatch.setattr(headless_codex, "read_catalog", catalog)
     home = instance.parent
@@ -73,20 +73,20 @@ def test_research_switches_and_catalog_validation(instance, monkeypatch, capsys,
         edits = {f"policy.research_{key}": {"value": value} for key, value in values.items()}
         return cli.main(["config", "--if-current", revision, "--batch", json.dumps(edits)])
 
-    assert batch(model="sonnet", effort="max") == 0
+    assert batch(agent="claude", model="sonnet", effort="max") == 0
     assert flags(question(config.load(), home, "claude").argv) == ("sonnet", "max")
-    assert question(config.load(), home, "codex").settings == config.RoleSettings("codex", "gpt-6.1-terra", "high")
+    assert question(config.load(), home, "codex").settings == config.RoleSettings("codex", "gpt-6.3-astra", "medium")
     original = instance.read_bytes()
     assert batch(model="missing", agent="codex") != 0
     assert batch(effort="max", agent="codex") != 0
     assert instance.read_bytes() == original
     assert batch(effort="low", model="other", agent="codex") == 0
     assert question(config.load(), home, "codex").settings == config.RoleSettings("codex", "other", "low")
-    assert flags(question(config.load(), home, "claude").argv) == ("claude-opus-5-5", "medium")
+    assert flags(question(config.load(), home, "claude").argv) == ("opus", "medium")
     assert cli.main(["config", "policy.research_agent", "claude"]) == 0
-    assert flags(question(config.load(), home, "claude").argv) == ("claude-opus-5-5", "medium")
+    assert flags(question(config.load(), home, "claude").argv) == ("opus", "medium")
     assert cli.main(["config", "policy.research_agent", "codex"]) == 0
-    assert config.load().role_settings("research") == config.RoleSettings("codex", "gpt-6.1-terra", "high")
+    assert config.load().role_settings("research") == config.RoleSettings("codex", "gpt-6.3-astra", "medium")
     original = instance.read_bytes()
     for field, value in [("shaper_agent", "codex"), ("research_model", "absent"), ("research_effort", "max"),
                          ("chief_effort", "unknown"), ("completion_model", "bad model"), ("reviewer_model", "gpt-6")]:

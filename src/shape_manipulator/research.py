@@ -12,9 +12,9 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import adapters, agents, chief_copy, inspection, project_messages
+from . import adapters, agents, chief_copy, headless_codex, inspection, project_messages
 from .adapters.claude import FILE_TOOLS, WEB_TOOLS
-from .config import DEFAULT_POLICY, Config
+from .config import Config
 from .core import HANDLES, HandleError, available_handles
 from .ids import new_id
 from .store import Store
@@ -89,7 +89,8 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
     runs = home.resolve() / "runs"
     code = chief_copy.current(home) if cfg.project.get("repo_path") else None
     assignment = dict(question)
-    agent = assignment.pop("agent", DEFAULT_POLICY["research_agent"])
+    # Agentless assignments predate agent selection, just as in event replay.
+    agent = assignment.pop("agent", "claude")
     project = assignment.pop("message_id", None) is not None
     flow = PROJECT_FLOW if project else FLOW
     adapter = flow.adapter(agent)
@@ -138,6 +139,24 @@ def _answer(cfg: Config, report: str) -> str:
     sources = "\n".join(f"- {s}" for s in fields["sources"]) or "None cited."
     open_points = "\n".join(f"- {s}" for s in fields["open_points"]) or "None reported."
     return f"{fields['findings']}\n\nSources\n{sources}\n\nOpen points\n{open_points}"
+
+
+def _launch_failure(agent: str, error: ValueError) -> str:
+    # Outside replies may identify a known cause, never the local diagnostic
+    # (which can include private settings, paths or the provider catalog).
+    if agent == "codex":
+        if isinstance(error, adapters.UnknownModel):
+            return "Codex does not offer the configured research model."
+        if isinstance(error, adapters.Unavailable):
+            if isinstance(error.reason, adapters.MissingExecutable):
+                return "The configured agent is unavailable. Codex is missing from PATH."
+            if isinstance(error.reason, headless_codex.SignedOut):
+                return "Codex is not signed in on the receiving project’s machine."
+    if isinstance(error, adapters.ModelError):
+        return "The researcher could not start because its model settings are unsupported."
+    if isinstance(error, adapters.Unavailable):
+        return "The researcher could not start because the configured agent is unavailable."
+    return "The researcher could not start. Check the receiving project's research settings."
 
 
 def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, lock_fd: int) -> int:
@@ -190,12 +209,8 @@ def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, 
             state, reason = "capped", f"Reached the {MAX_TURNS}-turn limit"
             failure = "Research reached the response limit."
         elif result.launch_error or result.exit_code or result.usage.get("is_error"):
-            if isinstance(result.launch_error, adapters.ModelError):
-                failure = "The researcher could not start because its model settings are unsupported."
-            elif isinstance(result.launch_error, adapters.Unavailable):
-                failure = "The researcher could not start because the configured agent is unavailable."
-            elif result.launch_error:
-                failure = "The researcher could not start. Check the receiving project's research settings."
+            if result.launch_error:
+                failure = _launch_failure(queued["agent"], result.launch_error)
             else:
                 failure = "The researcher exited with an error."
             state, reason = "failed", reason or f"Research harness failed (exit {result.exit_code})"
