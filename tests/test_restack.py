@@ -1,8 +1,6 @@
 """A bare Git origin holds every real branch and squash. Only GitHub and Codex are fakes."""
 
-import io
 import json
-import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -14,12 +12,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, dispatch, launchd, restack, upgrade_pending
+from shape_manipulator import agents, cli, codex_app, dispatch, landing, launchd, restack, upgrade_pending
 from shape_manipulator.agents import RunResult
 from shape_manipulator.core import HandleError, blocked_without_tension, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet, run_cmd
 from shape_manipulator.harvest import harvest_once
-from shape_manipulator.merge_stack import merge_stack
 from shape_manipulator.overview import heartbeat, snapshot
 
 from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, Writer, app_world, approve, git, propose, world
@@ -31,7 +28,6 @@ class StackGitHub(FakeGh):
         self.repo = repo
         self.calls = []
         self.fail_comment = False
-        self.polls = 0
 
     def head(self, branch):
         return git("rev-parse", f"refs/heads/{branch}", cwd=self.repo.parent / "origin.git").strip()
@@ -46,9 +42,6 @@ class StackGitHub(FakeGh):
         if argv[2] == "view":
             if pr["state"] == "OPEN":
                 pr["headRefOid"] = self.head(pr["headRefName"])
-            if "statusCheckRollup" in argv[-1] and self.polls:
-                self.polls -= 1
-                return json.dumps({**pr, "statusCheckRollup": [{"name": "build", "status": "IN_PROGRESS"}]})
             return json.dumps(pr)
         if argv[2] == "edit":
             pr["baseRefName"] = argv[argv.index("--base") + 1]
@@ -146,6 +139,12 @@ def outside_rebase(stack, *, rewrite):
     push_head(p, p["pr_head"])
     gh.calls.clear()
     return tip, gh.head(p["branch"])
+
+
+def approve_landing(env, pid):
+    cfg, core, home, gh = env[:4]
+    plan = landing.preview(cfg, core.store, home, pid, cmd=gh)
+    return landing.approve(core, CHIEF.actor, plan, plan["revision"])
 
 
 def tick(stack):
@@ -314,7 +313,7 @@ def test_recognize_outside_rebase_without_rewriting(stack, rewrite, recovery):
 
 
 @pytest.mark.parametrize("rewrite", [False, True])
-@pytest.mark.parametrize("action", ["harvest", "rebase", "merge-stack", "merge-stack after harvest", "already merged"])
+@pytest.mark.parametrize("action", ["harvest", "rebase", "landing", "landing after harvest", "already merged"])
 def test_squash_after_outside_rebase(stack, rewrite, action):
     cfg, core, home, gh, root, child = stack
     parent, pr = gh.prs
@@ -331,9 +330,10 @@ def test_squash_after_outside_rebase(stack, rewrite, action):
             "job": None, "attention": True, "note": "Restack pending · PR head moved since sm last observed it"})
         assert "Rebased onto main" in restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
     else:
-        if action == "merge-stack after harvest":
+        if action == "landing after harvest":
             tick(stack)
-        assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=gh)
+        approve_landing(stack, child)
+        tick(stack)
         assert parent["state"] == pr["state"] == "MERGED"
     p = core._packet(child)
     assert not p["restack_attention"] and not p["restack_job"]
@@ -465,30 +465,32 @@ def test_branch_moves_during_outside_rebase_check(stack, moving, when):
 
 
 @pytest.mark.parametrize("late_push", [False, True])
-def test_merge_stack_follows_only_the_head_pinned_before_harvest(stack, late_push):
+def test_landing_follows_only_the_pinned_child_head(stack, late_push):
     cfg, core, home, gh, root, child = stack
-    outside_rebase(stack, rewrite=True)
+    _, head = outside_rebase(stack, rewrite=True)
+    approve_landing(stack, child)
     parent, pr = gh.prs
-    harvested = False
 
     def run(argv, **kwargs):
-        nonlocal harvested
-        if not harvested and parent["state"] == "MERGED" and argv[:4] == ["gh", "pr", "view", "1"]:
+        result = gh(argv, **kwargs)
+        if argv[:4] == ["gh", "pr", "merge", "1"]:
+            assert core._packet(child)["landing"]["head"] == head
             if late_push:
                 advance(core, child)
-            tick(stack)
-            harvested = True
-        return gh(argv, **kwargs)
+        return result
 
+    landing.run_once(cfg, core.store, home, cmd=run)
+    assert parent["state"] == "MERGED"
     if late_push:
-        with pytest.raises(CommandError, match="head changed since the stack merge started"):
-            merge_stack(cfg, core.store, home, child, cmd=run)
-        assert pr["state"] == "OPEN"
+        approval = core._packet(child)["landing"]
+        assert approval["stage"] == "needs_you" and "approve again" in approval["reason"]
+        assert pr["state"] == "OPEN" and gh.head(pr["headRefName"]) != head
     else:
-        assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=run)
         assert pr["state"] == "MERGED"
-    assert harvested and core._packet(child)["base_branch"] == "main"
-    assert len(pr["comments"]) == 1
+        assert core._packet(child)["base_branch"] == "main"
+        tick(stack)
+        assert len(pr["comments"]) == 1
+    assert core.store.verify() == []
 
 
 @pytest.mark.parametrize("harvest_first", [False, True])
@@ -501,7 +503,8 @@ def test_recognize_child_before_rewriting_its_parent(stack, harvest_first):
         tick(stack)
         p = core._packet(child)
         assert not p["restack_attention"] and p["base_commit"] == gh.head(gh.prs[1]["headRefName"])
-    assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=gh)
+    approve_landing(stack, child)
+    tick(stack)
     assert all(pr["state"] == "MERGED" for pr in gh.prs)
     replay = next(e.payload for e in core.store.events(kinds=["pr_restacked"])
                   if e.subject == child and e.payload["method"] == "mechanical")
@@ -1258,333 +1261,6 @@ def test_conflict_refuses_a_push_after_the_lease_was_pinned(pending_conflict):
     assert core._packet(pid)["restack_job"]["stage"] == "conflict"
 
 
-@pytest.mark.parametrize("stop", ["", "conflict", "failed check"])
-def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, capsys):
-    cfg, core, home, gh, root, child = stack
-    wakes = []
-
-    def kick(instance):
-        with (agents.locked(instance, "merge-stack"), agents.locked(instance, "harvester"),
-              agents.locked(instance, f"thread-{child}"), agents.locked(instance, f"join-{child}"),
-              agents.locked(instance, f"implementer-{child}")):
-            wakes.append(instance)
-
-    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
-    if stop == "conflict":
-        advance(core, root, conflict=True)
-    elif stop == "failed check":
-        gh.prs[1]["statusCheckRollup"] = [{"context": "CI", "state": "FAILURE"}]
-    gh.polls = 1
-    parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
-    buffer = io.BytesIO()
-    output = io.TextIOWrapper(buffer, encoding="utf-8")
-    monkeypatch.setattr(sys, "stdout", output)
-
-    def run(argv, **kwargs):
-        lines = buffer.getvalue().decode().splitlines()
-        if argv[:3] == ["gh", "pr", "merge"]:
-            handle = parent_handle if argv[3] == "1" else child_handle
-            assert lines[-1] == f"{handle}: merging…"
-        if argv[:2] == ["git", "fetch"] and "confirming merge" not in lines[-1]:
-            assert lines[-1] == f"{child_handle}: rebasing onto main…"
-            assert f"{parent_handle}: merged · {gh.prs[0]['url']}" in lines
-        return gh(argv, **kwargs)
-
-    monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=run, interval=0))
-    assert cli.main(["merge-stack", child_handle]) == (2 if stop else 0)
-    assert wakes == ([home] if stop == "conflict" else [])
-    lines = buffer.getvalue().decode().splitlines()
-    assert lines[:2] == [f"{handle}: checking PR…" for handle in (parent_handle, child_handle)]
-    for handle, pr in zip((parent_handle, child_handle), gh.prs):
-        if pr["state"] == "MERGED":
-            steps = [f"{handle}: {step}…" for step in ("waiting for mergeability", "merging", "confirming merge")]
-            steps.append(f"{handle}: merged · {pr['url']}")
-            assert [line for line in lines if line in steps] == steps
-    if stop:
-        error = capsys.readouterr().err
-        if stop == "failed check":
-            assert f"{child_handle} · {gh.prs[1]['url']} · CI" in error
-            assert "--allow-failed-checks" in error
-        if stop == "conflict":
-            assert f"Stopped at {child_handle}: Restack conflict" in error
-            assert "agent about to start" in error
-            assert f"Rerun sm merge-stack {child_handle} once the conflict is resolved" in error
-    else:
-        assert lines[-1] == f"Stack complete · {parent_handle}, {child_handle}"
-    merges = [argv[3] for argv in gh.calls if argv[:3] == ["gh", "pr", "merge"]]
-    expected = {"failed check": [], "conflict": ["1"], "": ["1", "2"]}[stop]
-    assert merges == expected
-    assert git("log", "--format=%s", "--reverse", "main", cwd=gh.repo).splitlines() == [
-        "init", *(f"PR {n}" for n in expected)]
-    tick(stack)
-    assert core._packet(root)["state"] == ("merged" if expected else "pr_open")
-    assert core._packet(child)["state"] == ("pr_open" if stop else "merged")
-
-
-def test_merge_stack_does_not_wait_for_rebased_checks(stack, capsys):
-    cfg, core, home, gh, root, child = stack
-    open_layer(cfg, core, home, gh, "third", child)
-    original = [pr.copy() for pr in gh.prs]
-    polls = []
-
-    def run(argv, **kwargs):
-        result = gh(argv, **kwargs)
-        if argv[:3] == ["gh", "pr", "view"] and "mergeable" in argv[-1]:
-            pr = json.loads(result)
-            n = pr["number"]
-            if n != 1 and pr["state"] == "OPEN":
-                assert pr["headRefOid"] != original[n - 1]["headRefOid"]
-                polls.append(n)
-                if polls == [2]:
-                    return json.dumps(dict(original[1], mergeStateStatus="DIRTY"))  # stale head and target
-                if polls == [2, 2]:
-                    return json.dumps(dict(pr, mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"))
-                checks = [{"name": "build", "status": "QUEUED" if n == 2 else "IN_PROGRESS"}]
-                return json.dumps(dict(pr, mergeStateStatus="UNSTABLE", statusCheckRollup=checks))
-        return result
-
-    assert "Stack complete" in merge_stack(cfg, core.store, home, root, cmd=run, interval=0, timeout=5)
-    assert polls == [2, 2, 2, 3]
-    assert git("log", "--format=%s", "--reverse", "main", cwd=gh.repo).splitlines() == [
-        "init", "PR 1", "PR 2", "PR 3"]
-    summary = capsys.readouterr().out.split("Merged with unfinished checks:\n")[1]
-    assert gh.prs[0]["url"] not in summary
-    assert all(pr["url"] in summary for pr in gh.prs[1:])
-
-
-def test_merge_stack_reports_all_failures_and_can_override(stack, monkeypatch, capsys):
-    cfg, core, home, gh, root, child = stack
-    gh.prs[0].update(mergeStateStatus="UNSTABLE", statusCheckRollup=[
-        {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE"},
-        {"name": "slow", "conclusion": "TIMED_OUT"}])
-    gh.prs[1]["statusCheckRollup"] = [{"context": "external", "state": "ERROR"}]
-    monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=gh, timeout=0))
-    assert cli.main(["merge-stack", root]) == 2
-    assert all(pr["state"] == "OPEN" for pr in gh.prs)
-    error = capsys.readouterr().err
-    assert "pull/1 · build, slow" in error and "pull/2 · external" in error
-    assert cli.main(["merge-stack", "--allow-failed-checks", root]) == 0
-    assert all(pr["state"] == "MERGED" for pr in gh.prs)
-
-
-def test_merge_stack_reports_new_failure_without_harvest_fix(stack, capsys):
-    cfg, core, home, gh, root, child = stack
-    top = gh.prs[1]
-
-    def run(argv, **kwargs):
-        if (argv[:4] == ["gh", "pr", "view", "2"] and "mergeable" in argv[-1]
-                and top["state"] == "OPEN"):
-            top.update(mergeStateStatus="UNSTABLE", statusCheckRollup=[{"context": "lint", "state": "FAILURE"}])
-            tick(stack)
-            assert core._packet(child)["check_fix"]["failed"] == ["lint"]
-            assert core._packet(child)["restack_job"] is None
-        return gh(argv, **kwargs)
-
-    merge_stack(cfg, core.store, home, root, cmd=run, timeout=0)
-    assert top["state"] == "MERGED"
-    assert "failed checks · lint" in capsys.readouterr().out
-    assert not core.store.query("SELECT 1 FROM events WHERE kind='pr_check_fix_requested'")
-
-
-@pytest.mark.parametrize("block", ["pending", "failed", "policy", "rejected", "stale"])
-def test_merge_stack_required_checks(stack, capsys, block):
-    cfg, core, home, gh, root, child = stack
-    parent = gh.prs[0]
-    parent.update(mergeStateStatus="UNSTABLE" if block == "rejected" else "BLOCKED",
-                  statusCheckRollup=[{"context": "optional", "state": "PENDING"}])
-    lookups = []
-
-    def run(argv, **kwargs):
-        if argv[:3] == ["gh", "pr", "merge"]:
-            assert "--admin" not in argv and "--auto" not in argv
-            if block == "rejected" and not lookups:
-                raise CommandError("the base branch policy prohibits the merge")
-        if argv[:3] == ["gh", "pr", "checks"]:
-            assert "--required" in argv and argv[3] == "1"
-            lookups.append(argv)
-            if block == "policy":
-                raise CommandError("no required checks reported on the 'feature/root' branch")
-            if block == "failed":
-                return json.dumps([{"name": "unit", "bucket": "fail", "state": "FAILURE"}])
-            if block != "stale" or len(lookups) == 2:
-                parent["mergeStateStatus"] = "UNSTABLE"
-            if len(lookups) == 2:
-                return json.dumps([{"name": "unit", "bucket": "pass", "state": "SUCCESS"}])
-            return json.dumps([{"name": "unit", "bucket": "pending", "state": "IN_PROGRESS"}])
-        return gh(argv, **kwargs)
-
-    land = partial(merge_stack, cfg, core.store, home, root, cmd=run, interval=0, timeout=3,
-                   allow_failed_checks=True)
-    if block in ("failed", "policy"):
-        with pytest.raises(CommandError, match="Required checks failed: unit" if block == "failed" else "BLOCKED"):
-            land()
-        assert all(pr["state"] == "OPEN" for pr in gh.prs)
-        assert "waiting for required" not in capsys.readouterr().out
-    else:
-        assert "Stack complete" in land()
-        assert "waiting for required checks: unit" in capsys.readouterr().out
-    assert len(lookups) == (2 if block == "stale" else 1)
-
-
-@pytest.mark.parametrize("case", ["draft", "changes", "review", "conflict", "joined", "feedback"])
-def test_merge_stack_override_keeps_other_stops(stack, case):
-    from shape_manipulator import pr_feedback
-
-    cfg, core, home, gh, root, child = stack
-    if case == "joined":
-        core.store.append("run_joined", actor="human", subject=child)
-    elif case == "feedback":
-        pr_feedback.request(cfg, core.store, home, child, "Fix the typo", CHIEF.actor, cmd=gh)
-    else:
-        gh.prs[0].update({"draft": {"isDraft": True}, "changes": {"reviewDecision": "CHANGES_REQUESTED"},
-                          "review": {"reviewDecision": "REVIEW_REQUIRED", "mergeStateStatus": "BLOCKED"},
-                          "conflict": {"mergeable": "CONFLICTING"}}[case])
-    with pytest.raises(CommandError, match="joined|feedback|needs review|merge conflict"):
-        merge_stack(cfg, core.store, home, root, cmd=gh, allow_failed_checks=True)
-    assert all(pr["state"] == "OPEN" for pr in gh.prs)
-
-
-@pytest.mark.parametrize("program", ["git", "gh"])
-def test_merge_stack_kills_stalled_preflight(stack, program, tmp_path, monkeypatch, capsys):
-    _, core, _, gh, root, child = stack
-    # Let the first PR lookup succeed when testing the subsequent worktree git call.
-    if program == "git":
-        view = tmp_path / "gh"
-        view.write_text(f"#!/bin/sh\ncat <<'PR'\n{json.dumps(gh.prs[0])}\nPR\n")
-        view.chmod(0o755)
-    stalled = tmp_path / program
-    stalled.write_text('#!/bin/sh\necho $$ > "$0.pid"\nexec sleep 30\n')
-    stalled.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setattr("shape_manipulator.merge_stack.COMMAND_TIMEOUT", 0.25)
-    assert cli.main(["merge-stack", child]) == 2
-    handle = core._packet(root)["handle"]
-    assert f"Stopped at {handle}: timed out checking PR ({program}, 0.25s)" in capsys.readouterr().err
-    pid = int(stalled.with_suffix(".pid").read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-
-
-def test_merge_stack_times_out_on_harvest_lock(stack, monkeypatch, capsys):
-    cfg, core, home, gh, root, child = stack
-    handle = core._packet(root)["handle"]
-    monkeypatch.setattr("shape_manipulator.merge_stack.HARVEST_LOCK_TIMEOUT", 0.05)
-    with agents.locked(home, "harvester"), pytest.raises(CommandError, match=f"Stopped at {handle}: Timed out waiting for harvest"):
-        merge_stack(cfg, core.store, home, child, cmd=gh)
-    assert capsys.readouterr().out.splitlines().count(f"{handle}: waiting for harvest…") == 1
-    assert all(pr["state"] == "OPEN" for pr in gh.prs)
-
-
-def test_merge_stack_names_stalled_child_rebase_after_parent_merge(stack, capsys):
-    cfg, core, home, gh, root, child = stack
-    parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
-    gh.prs[0]["statusCheckRollup"] = [{"context": "external", "state": "PENDING"}]
-    checking_child = False
-
-    def run(argv, **kwargs):
-        nonlocal checking_child
-        if argv[:4] == ["gh", "pr", "view", "2"] and gh.prs[0]["state"] == "MERGED":
-            checking_child = True
-        if checking_child and argv[:2] == ["git", "fetch"]:
-            raise subprocess.TimeoutExpired(argv, 180)
-        return gh(argv, **kwargs)
-
-    with pytest.raises(CommandError, match=f"Stopped at {child_handle}: timed out rebasing onto main"):
-        merge_stack(cfg, core.store, home, child, cmd=run)
-    output = capsys.readouterr().out
-    assert f"{parent_handle}: merged · {gh.prs[0]['url']}" in output
-    assert output.endswith(f"Merged with unfinished checks:\n{parent_handle} · {gh.prs[0]['url']}\n")
-    assert gh.prs[1]["state"] == "OPEN"
-
-
-@pytest.mark.parametrize("step", ["waiting for mergeability", "confirming merge"])
-def test_merge_stack_names_poll_timeout(stack, step):
-    cfg, core, home, gh, root, child = stack
-    if step == "waiting for mergeability":
-        gh.prs[0]["mergeable"] = "UNKNOWN"
-
-    def run(argv, **kwargs):
-        if argv[:3] == ["gh", "pr", "merge"]:
-            return ""  # GitHub accepted the request but still shows an open PR.
-        return gh(argv, **kwargs)
-
-    handle = core._packet(root)["handle"]
-    with pytest.raises(CommandError, match=f"Stopped at {handle}: Timed out {step}"):
-        merge_stack(cfg, core.store, home, child, cmd=run, timeout=0)
-
-
-def test_merge_stack_explains_collapsed_stack_and_already_merged(stack, monkeypatch, capsys):
-    _, core, _, gh, root, child = stack
-    parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
-    parent_pr, child_pr = gh.prs
-    gh.squash(parent_pr)
-    monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=gh))
-    assert cli.main(["merge-stack", root]) == 0
-    assert f"{parent_handle}: already merged · {parent_pr['url']}" in capsys.readouterr().out
-    tick(stack)
-    assert child_pr["baseRefName"] == "main"
-    assert cli.main(["merge-stack", child]) == 0
-    explanation = f"{parent_handle} is merged and {child_handle} now targets main. Merge it normally · {child_pr['url']}"
-    assert explanation in capsys.readouterr().out
-    assert child_pr["state"] == "OPEN"
-    gh.squash(child_pr)
-    for harvested in (False, True):
-        if harvested:
-            tick(stack)
-        assert cli.main(["merge-stack", child_handle]) == 0
-        assert f"{child_handle}: already merged · {child_pr['url']}" in capsys.readouterr().out
-    assert not any(call[:3] == ["gh", "pr", "merge"] for call in gh.calls)
-
-
-@pytest.mark.parametrize("case", ["partial", "complete", "off base"])
-def test_merge_stack_after_github_squashes(stack, case, capsys):
-    cfg, core, home, gh, root, parent = stack
-    child = open_layer(cfg, core, home, gh, "top", parent)
-    bottom, middle, top = gh.prs
-    gh.squash(bottom)
-    gh.squash(middle, stack=True)
-    assert middle["baseRefName"] == bottom["headRefName"]
-    if case == "complete":
-        gh.squash(top, stack=True)
-        for harvested in (False, True):
-            if harvested:
-                tick(stack)
-            result = merge_stack(cfg, core.store, home, child, cmd=gh)
-            assert "already merged" in result and top["url"] in result
-    elif case == "off base":
-        middle["mergeCommit"] = {"oid": middle["headRefOid"]}
-        for selected in (parent, child):
-            with pytest.raises(CommandError, match="not on .*main"):
-                merge_stack(cfg, core.store, home, selected, cmd=gh)
-        assert not core.store.events(kinds=["pr_restacked"])
-    else:
-        top["baseRefName"] = "main"
-        result = merge_stack(cfg, core.store, home, child, cmd=gh)
-        assert "Stack complete" in result and top["state"] == "MERGED"
-        output = capsys.readouterr().out
-        for pr in (bottom, middle):
-            assert f"already merged · {pr['url']}" in output
-        assert git("rev-parse", "HEAD^", cwd=core._packet(child)["worktree"]).strip() == middle["mergeCommit"]["oid"]
-    merges = [call[3] for call in gh.calls if call[:3] == ["gh", "pr", "merge"]]
-    assert merges == (["3"] if case == "partial" else [])
-
-
-def test_merge_stack_confirms_landing_during_poll(stack):
-    cfg, core, home, gh, root, child = stack
-    bottom, top = gh.prs
-
-    def run(argv, **kwargs):
-        if argv[:4] == ["gh", "pr", "view", "2"] and "mergeable" in argv[-1]:
-            if top["state"] == "OPEN":
-                gh.squash(top)
-                top["baseRefName"] = bottom["headRefName"]
-                return json.dumps({**top, "mergeCommit": None})
-        return gh(argv, **kwargs)
-
-    assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=run, interval=0, timeout=3)
-    assert [call[3] for call in gh.calls if call[:3] == ["gh", "pr", "merge"]] == ["1"]
-
-
 @pytest.mark.parametrize("outside", [False, True])
 def test_lease_rejects_racing_push_without_replacing_it(stack, outside, monkeypatch):
     cfg, core, home, gh, root, child = stack
@@ -1847,3 +1523,23 @@ def test_agent_named_branch_rejects_another_push_destination(handoffs):
         core.pr_rebase(CHIEF, pid)
     assert git("rev-parse", p["branch"], cwd=other).strip() == p["pr_head"]
     assert gh.head(p["branch"]) == p["pr_head"] and not gh.prs[0]["comments"]
+
+
+def test_replay_historical_stack_restacks_and_merges(stack):
+    cfg, core, home, gh, root, child = stack
+    # The old terminal path wrote restack events. Harvest wrote the completions.
+    actor = "human:merge-stack"
+    previous = restack.Restack(dispatch.Project.from_config(cfg, home), core.store, home, gh, actor)
+    gh.squash(gh.prs[0])
+    previous.sync(child, expected_head=core._packet(child)["pr_head"])
+    assert not previous.post_comments(child)
+    gh.squash(gh.prs[1])
+    tick(stack)
+    events = core.store.events(kinds=["pr_restacked", "pr_restack_commented"])
+    assert [event.actor for event in events] == [actor, actor]
+    before = [core._packet(pid) for pid in (root, child)]
+    assert all(p["state"] == "merged" for p in before)
+    assert cli.main(["verify"]) == 0
+    assert cli.main(["rebuild-index"]) == 0
+    assert cli.main(["verify"]) == 0
+    assert [core._packet(pid) for pid in (root, child)] == before

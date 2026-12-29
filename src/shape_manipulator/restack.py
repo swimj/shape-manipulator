@@ -394,7 +394,7 @@ class Restack:
             return None
         if (expected_head and pr["headRefOid"] != expected_head
                 and not (job and job["stage"] == "ready" and job.get("result") == pr["headRefOid"])):
-            raise CommandError("Child head changed since the stack merge started · review the push and retry")
+            raise CommandError("Child head changed after approval · review the push and retry")
         if pr.get("isCrossRepository") is not False:
             raise CommandError("The recorded PR is not in the project repository · check the PR and its origin")
         try:
@@ -552,8 +552,8 @@ class Restack:
         self._confirm_heads(p, pr, parent, parent_pr)
 
         note = f"Verified existing head {head[:12]} on {parent['branch']} at {tip[:12]}"
-        # No push connects the old PR head to this one. A concurrent merge-stack
-        # may follow only a restack starting at the head it actually pinned.
+        # No push connects the old PR head to this one. An outside rebase
+        # cannot transfer landing approval to a different head.
         self.store.append("pr_restacked", actor=self.actor, subject=p["id"], payload={
             "method": "external", "stacked": True, "pr_url": p["pr_url"], "branch": p["branch"],
             "lease": head, "result": head, "old_base": p["base_commit"], "base_branch": parent["branch"],

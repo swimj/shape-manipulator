@@ -9,13 +9,14 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
-from . import agents, implementer, inspection, launchd, merge_stack, pr_checks
+from . import agents, implementer, inspection, launchd, pr_checks, squash
 from .config import Config
 from .core import Core, HandleError, PacketChanged, _rows
 from .dispatch import Cmd, CommandError, Project, run_cmd
 from .restack import Restack, RetryLater
 from .store import Store, dumps
 
+COMMAND_TIMEOUT = 180
 ACTOR = "system:landing"
 LABELS = {"waiting": "Waiting to land", "landing": "Landing", "resolving": "Resolving a conflict",
           "needs_you": "Needs you", "submitted": "Landing", "confirmed": "Merged"}
@@ -43,14 +44,25 @@ def _available(p: dict) -> None:
         raise HandleError(f"Resolve the outstanding feedback or rebase on {name} first")
 
 
+def _ancestors(store: Store, selected: dict, base: str) -> list[dict]:
+    core = Core(store)
+    path = [selected]
+    while path[0]["builds_on"] and path[0]["base_commit"] and path[0]["base_branch"] != base:
+        parent = core._packet(path[0]["builds_on"])
+        if parent["state"] == "merged":
+            break
+        path.insert(0, parent)
+    return path
+
+
 def preview(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | None = None) -> dict:
     """Bind the confirmation to the whole live path, including observed failures."""
     if cfg.merge_policy != "review":
         raise HandleError("Landing is only available under the review policy")
     project = Project.from_config(cfg, home)
-    stack = Restack(project, store, home, cmd or partial(run_cmd, timeout=merge_stack.COMMAND_TIMEOUT), ACTOR)
+    stack = Restack(project, store, home, cmd or partial(run_cmd, timeout=COMMAND_TIMEOUT), ACTOR)
     through = store.max_seq()
-    path = merge_stack.ancestors(store, Core(store)._packet(ref), project.base)
+    path = _ancestors(store, Core(store)._packet(ref), project.base)
     prs = []
     for p in path:
         if (p["landing"] or {}).get("stage") == "confirmed" and p != path[-1]:
@@ -61,7 +73,7 @@ def preview(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | None 
             if p == path[-1]:
                 raise HandleError(f"{p['handle']} already merged · {p['pr_url']}")
             continue
-        head = merge_stack.preflight(stack, p, pr)
+        head = squash.preflight(stack, p, pr)
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
             raise HandleError("Cannot pin this PR without a full head SHA")
         prs.append({"id": p["id"], "handle": p["handle"], "pr_url": p["pr_url"], "branch": p["branch"],
@@ -81,12 +93,6 @@ def approve(core: Core, actor: str, plan: dict, revision: str, seen_through: int
         for pr in plan["prs"]:
             p = core._packet(pr["id"], seen_through=seen)
             _available(p)
-            # Foreground reservations and automatic-fix admission also check under the writer.
-            try:
-                with agents.locked(core.instance_dir, f"merge-stack-{p['id']}"):
-                    pass
-            except agents.LockBusy:
-                raise HandleError(f"sm merge-stack is using {p['handle']}") from None
             try:
                 with implementer.join_lock(core.instance_dir, p["id"], wait=False):
                     pass
@@ -205,7 +211,7 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
         item = p["landing"]
 
     sent = item["stage"] == "submitted"
-    pr = stack.view(p, merge_stack.MERGE_FIELDS)
+    pr = stack.view(p, squash.MERGE_FIELDS)
     if pr["headRefOid"] != item["head"]:
         raise CommandError(CHANGED)
     if sent and pr["state"] == "OPEN":
@@ -218,7 +224,7 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
     if not sent and pr["state"] == "OPEN":
         # Restack a child after the parent's verified squash. An independent
         # PR only needs Git work if GitHub requires it or reports a conflict.
-        conflict = merge_stack.conflicts(pr) or pr["mergeStateStatus"] == "BEHIND"
+        conflict = squash.conflicts(pr) or pr["mergeStateStatus"] == "BEHIND"
         if stack.stacked(p) or conflict:
             _progress(store, pid, seq, "landing", "Rebasing onto " + stack.project.base)
             if not stack.stacked(p):
@@ -228,24 +234,24 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
                 return False
             p = _active(store, pid, seq)
             item = p["landing"]
-            pr = stack.view(p, merge_stack.MERGE_FIELDS)
+            pr = stack.view(p, squash.MERGE_FIELDS)
             if (pr["headRefOid"] != item["head"] or pr["baseRefName"] != stack.project.base
-                    or merge_stack.conflicts(pr)):
+                    or squash.conflicts(pr)):
                 # A combined mergeability/checks query can lag behind the
                 # verified push. The next pass checks the pinned head afresh.
-                _progress(store, pid, seq, "waiting", merge_stack.MERGEABILITY)
+                _progress(store, pid, seq, "waiting", squash.MERGEABILITY)
                 return False
 
     def mark_submission() -> None:
         # Linearize against cancellation and feedback while the join lock is
         # held. A crash after this commit permits observation only.
-        _progress(store, pid, seq, "submitted", "Confirming merge on GitHub", head=merge.head)
+        _progress(store, pid, seq, "submitted", "Confirming merge on GitHub", head=item["head"])
 
-    merge = merge_stack.Merge(item["head"], submitted=sent,
-                              waited_for_checks=item["reason"].startswith("waiting for required checks"))
-    wait = merge.step(cfg, stack, p, pr, before_submit=mark_submission)
+    merge = squash.Merge(item["head"], before_submit=mark_submission, submitted=sent,
+                         waited_for_checks=item["reason"].startswith("waiting for required checks"))
+    wait = merge.step(cfg, stack, p, pr)
     if merge.submitted and wait and not sent and pr["state"] == "OPEN":
-        wait = merge.step(cfg, stack, p, stack.view(p, merge_stack.MERGE_FIELDS))
+        wait = merge.step(cfg, stack, p, stack.view(p, squash.MERGE_FIELDS))
     if wait:
         _progress(store, pid, seq, "submitted" if merge.submitted else "waiting", display(cfg, wait)[:1000])
         return False
@@ -300,7 +306,7 @@ def run_once(cfg: Config, store: Store, home: Path, *, cmd: Cmd | None = None) -
     if not store.query_one("SELECT 1 FROM packets WHERE landing IS NOT NULL"):
         return
     stack = Restack(Project.from_config(cfg, home), store, home,
-                    cmd or partial(run_cmd, timeout=merge_stack.COMMAND_TIMEOUT), ACTOR)
+                    cmd or partial(run_cmd, timeout=COMMAND_TIMEOUT), ACTOR)
     with agents.locked(home, "landing"):
         queue = store.query("""SELECT DISTINCT json_extract(landing,'$.seq') FROM packets
             WHERE json_extract(landing,'$.stage') NOT IN ('confirmed','needs_you') ORDER BY 1""")

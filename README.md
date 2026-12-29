@@ -830,7 +830,8 @@ heads and failed checks before confirming. For `k7 → m2 → q9`, approving `m2
 `k7` then `m2`. Harvest rebases `q9` and leaves it open. You can close the terminal.
 
 sm works in approval order. It squash-merges as soon as GitHub allows, even with
-failed or unfinished optional checks. This can break the base. sm leaves branch
+failed or unfinished optional checks. This can break the base. sm confirms each
+merge on the project base before moving to the next PR. It leaves branch
 protection in place and [follows checks after merge](#checks-after-merge). An
 unsent automatic fix yields to approval. If one is already running, review the result before approving.
 
@@ -844,7 +845,6 @@ To withdraw the remaining approval, ask the Chief, choose **Cancel landing** in 
 or run `sm -i <project> land <handle> --cancel`. New PR feedback and joining the thread
 also cancel unsubmitted work. A request already sent to GitHub can still merge.
 Use the Mac or Terminal for these decisions. Landing is unavailable on the phone.
-Cancel pending landings before using `sm merge-stack` on the same path.
 
 ### Packet dependencies
 
@@ -857,12 +857,6 @@ A child waits until a review parent has an open PR, then starts on its branch an
 If the agent already rebased and pushed the child, harvest checks the clean packet worktree against GitHub, even if the move happened before sm first saw the PR. The child must include the parent's current or final head and exclude any parent commits a rewrite replaced. With the parent open, sm records the result and clears the alert without pushing or commenting. After a squash merge, it replays only the child's work onto the project base.
 
 sm leaves attached and joined work to you. A different PR, fork, changed push destination, missing branch ownership, missing checkout or unavailable thread needs your attention. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
-
-Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. Before the first merge, sm lists failed checks by PR and stops if it finds any. Use `sm -i <project> merge-stack --allow-failed-checks <handle>` to accept those failures. GitHub branch protection still applies.
-
-sm squash-merges each PR as soon as GitHub allows it, confirms the commit on the project base, then rebases the next child. It waits for required checks that block a merge and stops if one fails. Other checks can still be running when the code lands. sm reports failures it sees during landing and lists PRs merged with unfinished checks at the end. The same background check follows every recorded merge.
-
-Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. If a rebase needs the agent, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the rebase finishes. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
 
 ### Checks after merge
 

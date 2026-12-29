@@ -1,6 +1,8 @@
 """Real worktrees and squash commits, with only the GitHub and Codex transports faked."""
 
 import json
+import os
+import subprocess
 
 import pytest
 
@@ -8,23 +10,18 @@ from shape_manipulator import agents, cli, codex_app, landing, launchd, pr_feedb
 from shape_manipulator.core import HandleError, PacketChanged, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
 from shape_manipulator.harvest import harvest_once
-from shape_manipulator.merge_stack import merge_stack
 from shape_manipulator.overview import snapshot
 from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, git, world
-from test_restack import advance, commit_file, handoffs, open_handoff, open_layer, push_head, stack, tick
+from test_restack import (
+    advance, approve_landing as approve, commit_file, handoffs, open_handoff, open_layer, push_head, stack, tick,
+)
 
 
 @pytest.fixture(autouse=True)
 def no_launchd(monkeypatch):
     monkeypatch.setattr(launchd, "kick_worker", lambda *args: None)
-
-
-def approve(env, pid):
-    cfg, core, home, gh = env[:4]
-    plan = landing.preview(cfg, core.store, home, pid, cmd=gh)
-    return landing.approve(core, CHIEF.actor, plan, plan["revision"])
 
 
 def merges(gh):
@@ -39,8 +36,8 @@ def test_land_ancestors_only(stack, count):
     result = approve(stack, ids[count-1])
     assert [p["id"] for p in result["prs"]] == ids[:count]
     assert not merges(gh)
-    with pytest.raises(CommandError, match="already has a landing"):
-        merge_stack(cfg, core.store, home, root, cmd=gh)
+    with pytest.raises(HandleError, match="already has a landing"):
+        approve(stack, root)
     core.store.rebuild_index()
     tick(stack)
     assert merges(gh) == list(range(1, count+1))
@@ -116,6 +113,8 @@ def test_cancel_and_feedback(stack):
     assert core.pr_land_cancel(CHIEF, child)["prs"] == [p["url"] for p in gh.prs]
     approve(stack, child)
     pr_feedback.request(cfg, core.store, home, root, "Can we simplify this?", CHIEF.actor, cmd=gh)
+    with pytest.raises(HandleError, match="feedback"):
+        approve(stack, child)
     tick(stack)
     assert not merges(gh) and all(not core._packet(pid)["landing"] for pid in (root, child))
     assert core.store.verify() == []
@@ -301,10 +300,8 @@ def test_queued_fix_yields_to_approval(handoffs):
     assert core._packet(pid)["restack_job"]["stage"] == "queued" and core.store.verify() == []
 
 
-def test_join_and_foreground_exclusion(stack):
+def test_join_withdraws_approval(stack):
     cfg, core, home, gh, root, child = stack
-    with agents.locked(home, f"merge-stack-{root}"), pytest.raises(HandleError, match="merge-stack"):
-        approve(stack, child)
     approve(stack, child)
     core.store.append("run_joined", actor="human", subject=root)
     tick(stack)
@@ -406,3 +403,218 @@ def test_chief_mcp_revision_and_cancel(handoffs, monkeypatch):
         assert payload(call(cfg, "chief", "pr_land", request))["state"] == "waiting"
     tick((*handoffs, None, None))
     assert merges(gh) == [1] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("block", ["pending", "failed", "policy", "rejected", "stale"])
+def test_stack_required_checks_and_policy(stack, block):
+    cfg, core, home, gh, root, child = stack
+    parent = gh.prs[0]
+    parent.update(mergeStateStatus="UNSTABLE" if block == "rejected" else "BLOCKED",
+                  statusCheckRollup=[{"context": "optional", "state": "PENDING"}])
+    approve(stack, child)
+    lookups = []
+
+    def run(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "merge"]:
+            assert "--admin" not in argv and "--auto" not in argv
+            if block == "rejected" and not lookups:
+                raise CommandError("the base branch policy prohibits the merge")
+        if argv[:3] == ["gh", "pr", "checks"]:
+            assert "--required" in argv and argv[3] == "1"
+            lookups.append(argv)
+            if block == "policy":
+                raise CommandError("no required checks reported on the 'feature/root' branch")
+            if block == "failed":
+                return json.dumps([{"name": "unit", "bucket": "fail", "state": "FAILURE"}])
+            if block != "stale" or len(lookups) == 2:
+                parent["mergeStateStatus"] = "UNSTABLE"
+            if len(lookups) == 2:
+                return json.dumps([{"name": "unit", "bucket": "pass", "state": "SUCCESS"}])
+            return json.dumps([{"name": "unit", "bucket": "pending", "state": "IN_PROGRESS"}])
+        return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=run)
+    item = core._packet(root)["landing"]
+    assert not merges(gh)
+    if block in ("failed", "policy"):
+        reason = "Required checks failed: unit" if block == "failed" else "BLOCKED"
+        assert item["stage"] == "needs_you" and reason in item["reason"]
+        assert core._packet(child)["landing"]["stage"] == "needs_you"
+    else:
+        assert item["stage"] == "waiting" and "waiting for required checks: unit" in item["reason"]
+        if block == "stale":
+            landing.run_once(cfg, core.store, home, cmd=run)
+            assert core._packet(root)["landing"]["reason"] == "waiting for mergeability"
+        landing.run_once(cfg, core.store, home, cmd=run)
+        assert merges(gh) == [1, 2]
+    assert len(lookups) == (2 if block == "stale" else 1)
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("program", ["git", "gh"])
+def test_landing_kills_stalled_preflight(stack, program, tmp_path, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    # Let the first PR lookup succeed when testing the subsequent worktree git call.
+    if program == "git":
+        view = tmp_path / "gh"
+        view.write_text(f"#!/bin/sh\ncat <<'PR'\n{json.dumps(gh.prs[0])}\nPR\n")
+        view.chmod(0o755)
+    stalled = tmp_path / program
+    stalled.write_text('#!/bin/sh\necho $$ > "$0.pid"\nexec sleep 30\n')
+    stalled.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr(landing, "COMMAND_TIMEOUT", 0.25)
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        landing.preview(cfg, core.store, home, child)
+    assert exc.value.cmd[0] == program and exc.value.timeout == 0.25
+    pid = int(stalled.with_suffix(".pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_stalled_child_rebase_retries_after_parent_merge(stack):
+    cfg, core, home, gh, root, child = stack
+    approve(stack, child)
+    checking_child = False
+
+    def run(argv, **kwargs):
+        nonlocal checking_child
+        if argv[:4] == ["gh", "pr", "view", "2"] and gh.prs[0]["state"] == "MERGED":
+            checking_child = True
+        if checking_child and argv[:2] == ["git", "fetch"]:
+            raise subprocess.TimeoutExpired(argv, 180)
+        return gh(argv, **kwargs)
+
+    landing.run_once(cfg, core.store, home, cmd=run)
+    assert merges(gh) == [1] and core._packet(root)["landing"]["stage"] == "confirmed"
+    assert core._packet(child)["landing"]["stage"] == "waiting"
+    tick(stack)
+    assert merges(gh) == [1, 2]
+
+
+@pytest.mark.parametrize("decision", [{"isDraft": True}, {"reviewDecision": "CHANGES_REQUESTED"},
+                                      {"reviewDecision": "REVIEW_REQUIRED", "mergeStateStatus": "BLOCKED"}])
+def test_review_blocks_the_approved_path(stack, decision):
+    cfg, core, home, gh, root, child = stack
+    approve(stack, child)
+    gh.prs[0].update(decision)
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert not merges(gh)
+    for pid in (root, child):
+        item = core._packet(pid)["landing"]
+        assert item["stage"] == "needs_you" and "needs review" in item["reason"]
+
+
+def test_child_conflict_wakes_dispatch_after_parent_squash(stack, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    advance(core, root, conflict=True)
+    approve(stack, child)
+    wakes = []
+
+    def kick(instance):
+        with (agents.locked(instance, "harvester"), agents.locked(instance, f"thread-{child}"),
+              agents.locked(instance, f"join-{child}"), agents.locked(instance, f"implementer-{child}")):
+            wakes.append(instance)
+
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert wakes == [home] and merges(gh) == [1]
+    assert core._packet(child)["landing"]["stage"] == "resolving"
+    assert core._packet(child)["restack_job"]["stage"] == "conflict"
+
+
+def test_rebased_child_waits_for_fresh_head_but_not_optional_checks(stack):
+    cfg, core, home, gh, root, child = stack
+    parent, top = gh.prs
+    parent["statusCheckRollup"] = [{"name": "build", "conclusion": "FAILURE"}]
+    top["statusCheckRollup"] = [{"context": "external", "state": "ERROR"}]
+    original = top.copy()
+    plan = approve(stack, child)
+    assert [p["failed"] for p in plan["prs"]] == [["build"], ["external"]]
+
+    def stale(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:4] == ["gh", "pr", "view", "2"] and "mergeable" in argv[-1] and top["baseRefName"] == "main":
+            assert top["headRefOid"] != original["headRefOid"]
+            return json.dumps(dict(original, mergeStateStatus="DIRTY"))
+        return result
+
+    landing.run_once(cfg, core.store, home, cmd=stale)
+    assert merges(gh) == [1]
+    assert core._packet(child)["landing"]["reason"] == "waiting for mergeability"
+    top.update(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+    tick(stack)
+    assert merges(gh) == [1]
+    top.update(mergeable="MERGEABLE", mergeStateStatus="UNSTABLE",
+               statusCheckRollup=[{"name": "build", "status": "QUEUED"}, {"context": "lint", "state": "FAILURE"}])
+    tick(stack)
+    assert merges(gh) == [1, 2] and not core.store.events(kinds=["pr_check_fix_requested"])
+    assert git("log", "--format=%s", "--reverse", "main", cwd=gh.repo).splitlines() == ["init", "PR 1", "PR 2"]
+
+
+@pytest.mark.parametrize("off_base", [False, True])
+def test_landing_verifies_squash_on_fetched_base_before_next_pr(stack, off_base):
+    cfg, core, home, gh, root, child = stack
+    approve(stack, child)
+    parent, top = gh.prs
+
+    def delayed(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:4] == ["gh", "pr", "view", "1"] and parent["state"] == "MERGED":
+            return json.dumps(dict(parent, mergeCommit={"oid": parent["headRefOid"]} if off_base else None))
+        return result
+
+    landing.run_once(cfg, core.store, home, cmd=delayed)
+    assert merges(gh) == [1] and top["baseRefName"] == parent["headRefName"]
+    assert not core.store.events(kinds=["pr_restacked"])
+    item = core._packet(root)["landing"]
+    if off_base:
+        assert item["stage"] == "needs_you" and "not on the fetched project base origin/main" in item["reason"]
+        assert core._packet(child)["landing"]["stage"] == "needs_you"
+    else:
+        assert item["stage"] == "submitted" and "confirming merge" in item["reason"]
+        tick(stack)
+        assert merges(gh) == [1, 2]
+    assert core.store.verify() == []
+
+
+def test_incomplete_rollup_retries_before_submission(stack, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    approve(stack, child)
+    gh.prs[0]["statusCheckRollup"] = [{"name": f"job-{i}", "status": "QUEUED"} for i in range(100)]
+
+    def unavailable(*args):
+        raise ValueError("Missing page of checks")
+
+    monkeypatch.setattr(landing.pr_checks, "_GitHub", unavailable)
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert not merges(gh) and core._packet(root)["landing"]["stage"] == "waiting"
+    gh.prs[0]["statusCheckRollup"] = []
+    tick(stack)
+    assert merges(gh) == [1, 2]
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_landing_after_github_squashes(stack, complete):
+    cfg, core, home, gh, root, parent = stack
+    child = open_layer(cfg, core, home, gh, "top", parent)
+    bottom, middle, top = gh.prs
+    gh.squash(bottom)
+    gh.squash(middle, stack=True)
+    assert middle["baseRefName"] == bottom["headRefName"]
+    if complete:
+        gh.squash(top, stack=True)
+        with pytest.raises(HandleError, match="already merged"):
+            approve(stack, child)
+        tick(stack)
+        with pytest.raises(HandleError, match="already merged"):
+            approve(stack, child)
+        assert not merges(gh)
+    else:
+        top["baseRefName"] = "main"
+        assert [pr["id"] for pr in approve(stack, child)["prs"]] == [child]
+        tick(stack)
+        assert merges(gh) == [3]
+        assert git("rev-parse", "HEAD^", cwd=core._packet(child)["worktree"]).strip() == middle["mergeCommit"]["oid"]
+    assert all(core._packet(pid)["state"] == "merged" for pid in (root, parent, child))
+    assert core.store.verify() == []

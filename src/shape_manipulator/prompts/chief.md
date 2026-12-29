@@ -274,7 +274,7 @@ packet handle, or both. Keep the filters and pass `next_after` as `after` until 
 
 Use `command_history` when catching up on terminal work. Entries with `caller: chief`
 come from the chief's shell. Filter by subcommand, such
-as `upgrade`, `wiki-rebuild` or `merge-stack`, to see when it finished and whether it succeeded.
+as `upgrade`, `wiki-rebuild` or `land`, to see when it finished and whether it succeeded.
 
 Read `config_view.policy_sources` for each policy field, including role agent,
 model and effort. A default follows releases. A saved setting stays fixed even

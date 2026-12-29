@@ -11,7 +11,7 @@ import tomlkit
 
 from shape_manipulator import (
     agents, chief_catchup, chief_digest, chief_events, cli, client_phone, codex_app, config, dispatch, harvest,
-    merge_stack, overview, shelving, worktree_cleanup,
+    landing, overview, shelving, worktree_cleanup,
 )
 from shape_manipulator.core import HandleError, PacketChanged, RoleError
 from shape_manipulator.store import Store
@@ -22,7 +22,7 @@ from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, approve, gi
 from test_mcp_server import TOKENS, call, free_port, payload, serving
 from test_research_threads import instance
 from test_research_turn import CODEX, SM, provider, terminal, tool_calls, wait_for
-from test_restack import stack
+from test_restack import approve_landing, stack
 
 
 @pytest.fixture
@@ -216,18 +216,20 @@ def test_harvest_waits_for_return_even_if_github_finished(world, github, recorde
     assert core.store.verify() == []
 
 
-def test_stack_merge_cannot_continue_after_shelving_during_check_lookup(stack, github):
+def test_landing_cannot_continue_after_shelving_during_mergeability_lookup(stack, github):
     cfg, core, home, gh, root, child = stack
     github.write_text(json.dumps(gh.prs))
 
+    approve_landing(stack, child)
+
     def shelve_while_polling(argv, **kwargs):
-        if argv[:4] == ["gh", "pr", "view", "1"] and "statusCheckRollup" in argv[-1]:
+        if argv[:4] == ["gh", "pr", "view", "1"] and "mergeable" in argv[-1]:
             attach(root)
             core.packet_shelve(CHIEF, root, "Reconsider the stack")
         return gh(argv, **kwargs)
 
-    with pytest.raises(dispatch.CommandError, match="shelved"):
-        merge_stack.merge_stack(cfg, core.store, home, root, cmd=shelve_while_polling)
+    landing.run_once(cfg, core.store, home, cmd=shelve_while_polling)
+    assert not core._packet(child)["landing"]
     assert core._packet(root)["state"] == "shelved"
     assert core._packet(child)["state"] == "pr_open"
     assert all(pr["state"] == "OPEN" for pr in gh.prs)
