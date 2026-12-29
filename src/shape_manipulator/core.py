@@ -1064,11 +1064,15 @@ class Core:
             raise HandleError(landing.display(cfg, str(exc))) from exc
 
     @handle("chief", writes=True)
-    def pr_land(self, caller: Caller, id: str, revision: str, *, seen_through: int | None = None) -> dict[str, Any]:
+    def pr_land(self, caller: Caller, id: str | int | list[str | int], revision: str | None = None,
+                *, seen_through: int | None = None) -> dict[str, Any]:
         from . import landing
 
-        plan = self.pr_land_preview(caller, id)
-        return landing.approve(self, caller.actor, plan, revision, seen_through)
+        if revision is not None or seen_through is not None or caller.actor == "human:app":
+            _require(isinstance(id, str) and bool(revision), "Confirm this packet's landing in Work")
+            plan = self.pr_land_preview(caller, id)
+            return landing.approve(self, caller.actor, plan, revision, seen_through)
+        return landing.queue(self._settings(), self, caller.actor, id if isinstance(id, list) else [id])
 
     @handle("chief", writes=True)
     def pr_land_cancel(self, caller: Caller, id: str, *, seen_through: int | None = None) -> dict[str, Any]:

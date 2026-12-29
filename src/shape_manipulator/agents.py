@@ -218,7 +218,8 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     if name == "pr_land":
-        launchd.kick_worker(instance_dir, "harvester")
+        if result.get("seq"):
+            launchd.kick_worker(instance_dir, "harvester")
         return
     if name in ("pr_land_cancel", "merge_check_dismiss"):
         return

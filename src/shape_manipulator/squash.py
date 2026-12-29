@@ -72,11 +72,14 @@ def _check_packet(p: dict) -> None:
 
 
 def _submit(stack: Restack, p: dict, pr: dict, before_submit: Callable[[], None]) -> str | None:
-    with implementer.join_lock(stack.home, p["id"], wait=False):
+    with implementer.exclusive_thread(stack.home, p["id"]):
         current = Core(stack.store)._packet(p["id"])
         if current["state"] != "pr_open":
             raise CommandError(f"Packet is {current['state']}")
         _check_packet(current)
+        # At approval a running turn may have left the checkout transiently
+        # detached. Check the full set of branches once the checkout is ours.
+        preflight(stack, current, pr)
         before_submit()
         try:
             stack.gh(p["pr_url"], "merge", "--squash", "--match-head-commit", pr["headRefOid"])
@@ -93,7 +96,7 @@ def _submit(stack: Restack, p: dict, pr: dict, before_submit: Callable[[], None]
     return None
 
 
-def preflight(stack: Restack, p: dict, pr: dict) -> str:
+def preflight(stack: Restack, p: dict, pr: dict, *, busy: bool = False) -> str:
     """Identify the PR and pin the head Justin is asking to merge."""
     if pr["state"] != "OPEN" or pr["baseRefName"] not in (p["base_branch"], stack.project.base):
         raise CommandError(f"{p['handle']} has an unexpected PR state or target")
@@ -101,7 +104,8 @@ def preflight(stack: Restack, p: dict, pr: dict) -> str:
         raise CommandError(f"{p['handle']} needs a manual restack. Its branch was not created by sm")
     if pr.get("isCrossRepository") is not False or not pr.get("headRefOid"):
         raise CommandError(f"{p['handle']} needs a same-repository PR with a known head")
-    prs = find_prs(stack.project, p["id"], p["worktree"], [p["branch"]], stack.cmd, base_commit=p["base_commit"])
+    prs = find_prs(stack.project, p["id"], None if busy else p["worktree"], [p["branch"]], stack.cmd,
+                   base_commit=p["base_commit"])
     if {other["url"] for other in prs if other["state"] != "CLOSED"} != {p["pr_url"]}:
         raise CommandError(f"{p['handle']} needs one PR per packet")
     return pr["headRefOid"]

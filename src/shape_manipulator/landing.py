@@ -1,4 +1,4 @@
-"""User approvals for a reviewed path. GitHub reads never hold the project writer."""
+"""Review PR approvals and their durable queue. GitHub reads never hold the project writer."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
-from . import agents, implementer, inspection, launchd, pr_checks, squash
+from . import agents, implementer, inspection, launchd, pr_checks, projector, squash
 from .config import Config
 from .core import Core, HandleError, PacketChanged, _rows
 from .dispatch import Cmd, CommandError, Project, run_cmd
@@ -20,12 +20,55 @@ COMMAND_TIMEOUT = 180
 ACTOR = "system:landing"
 LABELS = {"waiting": "Waiting to land", "landing": "Landing", "resolving": "Resolving a conflict",
           "needs_you": "Needs you", "submitted": "Landing", "confirmed": "Merged"}
-CHANGED = "PR head changed after approval. Review the new head and approve again."
+CHANGED = ("PR head changed after approval. sm couldn't verify a push by the packet's agent or an sm rebase. "
+           "Review the outside push and approve again.")
+STALE = "The PRs or landing decisions changed. Refresh and review the landing again."
+BUSY = "Waiting for the busy checkout"
 
 
 def display(cfg: Config, text: str) -> str:
     clean = inspection.redact_pr(inspection.pr_secrets(cfg), text.encode()).decode()
     return "".join(c if c.isprintable() else " " for c in clean)
+
+
+def resolve(core: Core, ref: str | int) -> dict:
+    """Resolve only recorded PRs. Never pass a caller-supplied URL to gh."""
+    if isinstance(ref, str):
+        ref = ref.strip()
+        if ref.startswith("https://"):
+            url = re.split(r"[?#]", ref, 1)[0].rstrip("/")
+            rows = core.store.query("SELECT id FROM packets WHERE pr_url=? COLLATE NOCASE", (url,))
+        elif not re.fullmatch(r"#?[0-9]+", ref):
+            return core._packet(ref)
+        else:
+            number = ref.removeprefix("#")
+            rows = core.store.query("SELECT id FROM packets WHERE pr_url LIKE ?", ("%/pull/" + number,))
+            if not ref.startswith("#"):
+                packet = core.store.query_one("SELECT id FROM packets WHERE handle=?", (ref,))
+                if packet and not rows:
+                    return core._packet(ref)
+                if packet and packet["id"] not in {row["id"] for row in rows}:
+                    raise HandleError(f"Ambiguous {ref}. Use #{ref} for the PR or the full packet ID for the handle.")
+    elif type(ref) is int:
+        return resolve(core, f"#{ref}")
+    else:
+        raise HandleError("Expected a packet handle, PR number or PR link")
+    if not rows:
+        raise HandleError(f"No packet has PR {ref} in this project")
+    if len(rows) != 1:
+        raise HandleError(f"Several packets match PR {ref}. Specify a packet handle.")
+    return core._packet(rows[0]["id"])
+
+
+def _question(p: dict) -> str | None:
+    if p["feedback_question"]:
+        return "PR feedback · " + p["feedback_question"]
+    if p["restack_attention"]:
+        return p["restack_note"] or "Rebase needs attention"
+    checks = p["check_fix"] or {}
+    if checks.get("attention") and not checks.get("limited"):
+        return "Check fix · " + checks["attention"]
+    return None
 
 
 def _available(p: dict) -> None:
@@ -35,13 +78,24 @@ def _available(p: dict) -> None:
     if (p["execution"] != "handoff" or p["merge_policy"] != "review" or p["joined"]
             or p["state"] != "pr_open" or not p["pr_url"] or p["pr_state"] not in ("OPEN", None)):
         raise HandleError(f"{name} needs an open, unjoined review hand-off PR")
-    if p["landing"] and p["landing"]["stage"] != "needs_you":
-        raise HandleError(f"{name} already has a landing · {p['pr_url']}")
+    if question := _question(p):
+        raise HandleError(f"{name} needs you · {question}")
+
+
+def _wait(home: Path, p: dict) -> str:
     job = p["restack_job"]
-    if job and not (job.get("kind") == "check_fix" and job["stage"] == "queued"):
-        raise HandleError(f"{name} has a pending {job.get('kind') or 'rebase'} job")
-    if p["feedback_question"] or p["restack_attention"]:
-        raise HandleError(f"Resolve the outstanding feedback or rebase on {name} first")
+    if job:
+        if job.get("kind") == "feedback":
+            return "Waiting for PR feedback"
+        if job.get("kind") != "check_fix":
+            return "Waiting for the rebase"
+        if job["stage"] != "queued":
+            return "Waiting for the check fix"
+    try:
+        with implementer.exclusive_thread(home, p["id"]):
+            return ""
+    except agents.LockBusy:
+        return BUSY
 
 
 def _ancestors(store: Store, selected: dict, base: str) -> list[dict]:
@@ -55,55 +109,189 @@ def _ancestors(store: Store, selected: dict, base: str) -> list[dict]:
     return path
 
 
-def preview(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | None = None) -> dict:
-    """Bind the confirmation to the whole live path, including observed failures."""
+def _decision_seq(store: Store, p: dict) -> int:
+    # A cancellation can name a different member of the same stack. Even
+    # after it clears the projection an offline confirmation must stay stale.
+    return store.query_one("""
+        SELECT coalesce(max(seq),0) FROM events WHERE
+          (subject=? AND (kind IN ('pr_opened','pr_feedback_requested','run_joined')
+             OR (kind='pr_landing_progress' AND json_extract(payload,'$.stage')='needs_you')))
+          OR (kind='pr_landing_approved' AND EXISTS (
+              SELECT 1 FROM json_each(payload,'$.prs') WHERE json_extract(value,'$.id')=?))
+          OR (kind='pr_landing_cancelled' AND EXISTS (
+              SELECT 1 FROM json_each(payload,'$.prs') WHERE value=?))
+    """, (p["id"], p["id"], p["pr_url"]))[0]
+
+
+def _inspect(cfg: Config, stack: Restack, p: dict) -> dict | None:
+    _available(p)
+    pr = stack.view(p, ",statusCheckRollup")
+    if pr["state"] == "MERGED":
+        return None
+    reason = _wait(stack.home, p)
+    head = squash.preflight(stack, p, pr, busy=bool(reason))
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        raise HandleError("Cannot pin this PR without a full head SHA")
+    result = {"id": p["id"], "handle": p["handle"], "pr_url": p["pr_url"], "branch": p["branch"],
+              "head": head, "failed": [display(cfg, name) for name in pr_checks.observation(cfg, pr)["failed"]],
+              "reason": reason, "decision_seq": _decision_seq(stack.store, p)}
+    if p["landing"] and p["landing"]["stage"] != "needs_you":
+        result.update(existing=p["landing"]["seq"], reason=p["landing"]["reason"] or "Already queued")
+    return result
+
+
+def preview(cfg: Config, store: Store, home: Path, ref: str | int, *, cmd: Cmd | None = None,
+            cache: dict | None = None) -> dict:
+    """The Mac and CLI confirm identities. Always sample heads and checks afresh at admission."""
     if cfg.merge_policy != "review":
         raise HandleError("Landing is only available under the review policy")
     project = Project.from_config(cfg, home)
     stack = Restack(project, store, home, cmd or partial(run_cmd, timeout=COMMAND_TIMEOUT), ACTOR)
     through = store.max_seq()
-    path = _ancestors(store, Core(store)._packet(ref), project.base)
+    path = _ancestors(store, resolve(Core(store), ref), project.base)
     prs = []
     for p in path:
         if (p["landing"] or {}).get("stage") == "confirmed" and p != path[-1]:
             continue
-        _available(p)
-        pr = stack.view(p, ",statusCheckRollup")
-        if pr["state"] == "MERGED":
+        pid = p["id"]
+        if cache is not None and pid in cache:
+            member = cache[pid]
+        else:
+            member = _inspect(cfg, stack, p)
+            if cache is not None:
+                cache[pid] = member
+        if member is None:
             if p == path[-1]:
                 raise HandleError(f"{p['handle']} already merged · {p['pr_url']}")
             continue
-        head = squash.preflight(stack, p, pr)
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
-            raise HandleError("Cannot pin this PR without a full head SHA")
-        prs.append({"id": p["id"], "handle": p["handle"], "pr_url": p["pr_url"], "branch": p["branch"],
-                    "head": head, "failed": [display(cfg, name) for name in pr_checks.observation(cfg, pr)["failed"]]})
-    plan = {"base": project.base, "prs": prs}
-    return {**plan, "revision": hashlib.sha256(dumps(plan).encode()).hexdigest(), "through_seq": through}
+        if member.get("existing") and p == path[-1] and cache is None:
+            raise HandleError(f"{p['handle']} already has a landing · {p['pr_url']}")
+        prs.append(member)
+    identities = [[pr[k] for k in ("id", "pr_url", "branch", "decision_seq")] for pr in prs]
+    revision = hashlib.sha256(dumps([project.base, identities]).encode()).hexdigest()
+    return {"base": project.base, "prs": prs, "revision": revision, "through_seq": through}
+
+
+def prepare(cfg: Config, store: Store, home: Path, refs: list[str | int], *,
+            cmd: Cmd | None = None) -> tuple[list[dict], list[dict]]:
+    """Collect each live PR once, isolating failures to the requested paths that need it."""
+    if not refs:
+        raise HandleError("Specify at least one packet or PR")
+    through = store.max_seq()
+    plans, rejected, cache = {}, [], {}
+    for ref in refs:
+        try:
+            plan = preview(cfg, store, home, ref, cmd=cmd, cache=cache)
+            plan["through_seq"] = through
+            plans[plan["prs"][-1]["id"]] = plan
+        except (HandleError, CommandError) as exc:
+            rejected.append({"ref": str(ref), "reason": display(cfg, str(exc))})
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            rejected.append({"ref": str(ref), "reason": "Could not read the project or GitHub response"})
+    return list(plans.values()), rejected
+
+
+def _validate(core: Core, plan: dict, revision: str, seen_through: int | None) -> list[dict]:
+    if plan["revision"] != revision or (seen_through is not None and seen_through > core.store.max_seq()):
+        raise PacketChanged(STALE)
+    through = plan["through_seq"]
+    seen = min(through, seen_through) if seen_through is not None else through
+    result = []
+    for member in plan["prs"]:
+        pr = member.copy()
+        p = core._packet(pr["id"])
+        _available(p)
+        decision = _decision_seq(core.store, p)
+        if (decision > seen or decision != pr["decision_seq"]
+                or p["pr_url"] != pr["pr_url"] or p["branch"] != pr["branch"]):
+            raise PacketChanged(STALE)
+        del pr["decision_seq"]
+        if pr.get("existing"):
+            if (p["landing"] or {}).get("seq") != pr["existing"] or p["landing"]["stage"] == "needs_you":
+                raise PacketChanged(STALE)
+            if result and not result[-1].get("existing"):
+                # The prior parent approval ended before this dependent
+                # landing observed the stop. Never splice in a replacement.
+                raise PacketChanged(STALE)
+        elif p["landing"] and p["landing"]["stage"] != "needs_you":
+            raise PacketChanged(STALE)
+        else:
+            # A worker may have committed its verification during our GitHub
+            # reads. Follow precisely the same lease chain as event replay.
+            if p["updated_seq"] > through:
+                for e in core.store.events(after=through, kinds=["pr_restacked", "pr_feedback_finished", "pr_check_fix_finished"]):
+                    if e.subject == p["id"]:
+                        pr["head"] = projector.landing_head(pr, e)
+            pr["reason"] = _wait(core.instance_dir, p)
+        result.append(pr)
+    return result
+
+
+def _record(core: Core, actor: str, base: str, paths: list[list[dict]]) -> dict:
+    """Keep a single stack cancellable together. Split at shared or explicitly named parents."""
+    store = core.store
+    ends = {path[-1]["id"] for path in paths}
+    children = {}
+    for path in paths:
+        for parent, child in zip(path, path[1:]):
+            if children.setdefault(parent["id"], child["id"]) != child["id"]:
+                ends.add(parent["id"])
+
+    queued, existing = {}, {}
+    last_seq = None
+    for path in paths:
+        group = []
+        for index, pr in enumerate(path):
+            pid = pr["id"]
+            if pr.get("existing"):
+                existing[pid] = pr
+                continue
+            if pid in queued:
+                continue
+            if not group and index:
+                parent = path[index - 1]
+                parent_seq = parent.get("existing") or queued[parent["id"]]["seq"]
+                pr = {**pr, "parent_seq": parent_seq,
+                      "reason": pr["reason"] or f"Waiting for parent {parent['handle']} to land"}
+            job = core._packet(pid)["restack_job"]
+            if job and job.get("kind") == "check_fix" and job["stage"] == "queued":
+                store.append("pr_check_fix_cancelled", actor=actor, subject=pid,
+                             payload={"request_seq": job["request_seq"], "reason": "Landing approved"})
+            group.append(pr)
+            if pid in ends:
+                event = store.append("pr_landing_approved", actor=actor, subject=pid,
+                                     payload={"base": base, "prs": group})
+                last_seq = event.seq
+                queued.update((item["id"], {**item, "seq": event.seq}) for item in group)
+                group = []
+    return {"seq": last_seq, "state": "waiting" if queued else "already queued",
+            "prs": list(queued.values()), "existing": list(existing.values())}
 
 
 def approve(core: Core, actor: str, plan: dict, revision: str, seen_through: int | None = None) -> dict:
-    if plan["revision"] != revision:
-        raise PacketChanged("The PRs, heads or failed checks changed. Review the landing again.")
-    seen = plan["through_seq"]
-    if seen_through is not None:
-        seen = min(seen, seen_through)
-    store = core.store
-    with store.transaction():
-        for pr in plan["prs"]:
-            p = core._packet(pr["id"], seen_through=seen)
-            _available(p)
+    with core.store.transaction():
+        path = _validate(core, plan, revision, seen_through)
+        return _record(core, actor, plan["base"], [path])
+
+
+def queue(cfg: Config, core: Core, actor: str, refs: list[str | int], *, confirmed: list[dict] | None = None,
+          cmd: Cmd | None = None) -> dict:
+    plans, rejected = prepare(cfg, core.store, core.instance_dir, refs, cmd=cmd)
+    confirmations = {plan["prs"][-1]["id"]: plan for plan in confirmed or []}
+    with core.store.transaction():
+        paths = []
+        for plan in plans:
+            selected = plan["prs"][-1]
             try:
-                with implementer.join_lock(core.instance_dir, p["id"], wait=False):
-                    pass
-            except agents.LockBusy:
-                raise HandleError(f"{p['handle']} has a busy PR checkout. Retry once it is idle.") from None
-            if p["restack_job"]:
-                store.append("pr_check_fix_cancelled", actor=actor, subject=p["id"],
-                             payload={"request_seq": p["restack_job"]["request_seq"], "reason": "Landing approved"})
-        event = store.append("pr_landing_approved", actor=actor, subject=plan["prs"][-1]["id"],
-                             payload={"base": plan["base"], "prs": plan["prs"]})
-    return {"seq": event.seq, "state": "waiting", "prs": plan["prs"]}
+                prior = confirmations.get(selected["id"]) if confirmed is not None else plan
+                if prior is None:
+                    raise PacketChanged(STALE)
+                paths.append(_validate(core, plan, prior["revision"], prior["through_seq"]))
+            except HandleError as exc:
+                rejected.append({"ref": selected["pr_url"], "reason": display(cfg, str(exc))})
+        result = _record(core, actor, plans[0]["base"], paths) if paths else {
+            "state": "not queued", "prs": [], "existing": []}
+    return {**result, "rejected": rejected}
 
 
 def _members(store: Store, seq: int) -> list[dict]:
@@ -113,7 +301,7 @@ def _members(store: Store, seq: int) -> list[dict]:
 
 def cancel(core: Core, actor: str, ref: str, seen_through: int | None = None, *, reason: str = "Cancelled") -> dict:
     with core.store.transaction():
-        p = core._packet(ref)
+        p = resolve(core, ref)
         landing = p["landing"]
         if p["state"] == "merged" or (landing or {}).get("stage") == "confirmed":
             return {"state": "already merged", "prs": [p["pr_url"]]}
@@ -164,25 +352,29 @@ def _stop(store: Store, seq: int, handle: str, reason: str) -> None:
                 _progress(store, m["id"], seq, "needs_you", f"{handle} · {reason}")
 
 
-def _sync(stack: Restack, p: dict, seq: int) -> bool:
-    """Return true only once the ordinary rebase path has verified its push."""
+def _settled(stack: Restack, p: dict, seq: int, *, rebase: bool = False) -> bool:
+    """A landing owns verification while ordinary harvest skips this packet."""
     pid = p["id"]
     job = p["restack_job"] or {}
-    if job.get("stage") not in ("agent", "conflict"):
+    if question := _question(p):
+        raise CommandError(question)
+    note = None
+    if rebase or (job and job["stage"] not in ("agent", "conflict", "queued")):
         note = stack.sync(pid, expected_head=p["landing"]["head"])
         p = _active(stack.store, pid, seq)
-        if p["restack_attention"]:
-            raise CommandError(p["restack_note"])
+        if question := _question(p):
+            raise CommandError(question)
         job = p["restack_job"] or {}
-        if not job and not stack.stacked(p):
-            return True
-        if job.get("stage") not in ("agent", "conflict", "verify"):
-            _progress(stack.store, pid, seq, "waiting", note or "Waiting for the parent to land")
-            return False
-    _progress(stack.store, pid, seq, "resolving", p["restack_note"] or "Verifying the agent's push")
-    if job["stage"] == "conflict":
-        launchd.kick_dispatcher(stack.home)
-    return False
+    if not job.get("kind") and job.get("stage") in ("agent", "conflict", "verify"):
+        _progress(stack.store, pid, seq, "resolving", p["restack_note"] or "Verifying the agent's push")
+        if job["stage"] == "conflict":
+            launchd.kick_dispatcher(stack.home)
+        return False
+    reason = _wait(stack.home, p)
+    if reason or (rebase and stack.stacked(p)):
+        _progress(stack.store, pid, seq, "waiting", reason or note or "Waiting for the parent to land")
+        return False
+    return True
 
 
 def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
@@ -195,24 +387,22 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
     if (p["joined"] or p["state"] != "pr_open" or p["execution"] != "handoff" or p["merge_policy"] != "review"
             or p["pr_url"] != item["pr_url"] or p["branch"] != item["branch"]):
         raise CommandError("This PR no longer matches the approved review hand-off.")
-    job = p["restack_job"] or {}
-    if job.get("kind") or p["feedback_question"]:
-        raise CommandError("PR feedback or a check fix needs attention.")
-    if p["restack_attention"]:
-        raise CommandError(p["restack_note"])
-    if item["stage"] == "waiting" and not item["reason"]:
-        _progress(store, pid, seq, "landing")
-    if job:
-        if job.get("lease") != item["head"]:
-            raise CommandError(CHANGED)
-        if not _sync(stack, p, seq):
+    sent = item["stage"] == "submitted"
+    if not sent:
+        if not _settled(stack, p, seq):
             return False
         p = _active(store, pid, seq)
         item = p["landing"]
+        if item["stage"] == "waiting" and not item["reason"]:
+            _progress(store, pid, seq, "landing")
 
-    sent = item["stage"] == "submitted"
     pr = stack.view(p, squash.MERGE_FIELDS)
     if pr["headRefOid"] != item["head"]:
+        # The combined rollup can lag behind a just-verified agent push.
+        # Never use the stale response to merge or advance the lease.
+        if not sent and stack.view(p)["headRefOid"] == item["head"]:
+            _progress(store, pid, seq, "waiting", squash.MERGEABILITY)
+            return False
         raise CommandError(CHANGED)
     if sent and pr["state"] == "OPEN":
         # An interrupted send can leave no acknowledgement in either direction.
@@ -230,7 +420,7 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
             if not stack.stacked(p):
                 with store.transaction():
                     stack.request(_active(store, pid, seq), item["head"])
-            if not _sync(stack, p, seq):
+            if not _settled(stack, p, seq, rebase=True):
                 return False
             p = _active(store, pid, seq)
             item = p["landing"]
@@ -265,12 +455,26 @@ def _path_waiting(cfg: Config, stack: Restack, seq: int) -> bool:
     members = [m for m in _members(store, seq) if m["landing"]["stage"] != "confirmed"]
     for index, m in enumerate(members):
         pid = m["id"]
+        handle = m["handle"]
         try:
             # Before changing a parent, check the rest of the reviewed path.
             # Preserve an existing child boundary while its parent still has
             # the reviewed head. Re-check each member again at its own turn.
             if index == 0 and m["landing"]["stage"] != "submitted":
+                if parent_seq := m["landing"].get("parent_seq"):
+                    parent = Core(store)._packet(_active(store, pid, seq)["builds_on"])
+                    approval = parent["landing"] or {}
+                    if parent["state"] != "merged" and approval.get("stage") != "confirmed":
+                        if approval.get("seq") != parent_seq or approval["stage"] == "needs_you":
+                            raise CommandError(f"Parent {parent['handle']}'s landing stopped. Review and approve again.")
+                        _progress(store, pid, seq, "waiting", f"Waiting for parent {parent['handle']} to land")
+                        return False
                 for child in reversed(members[1:]):
+                    handle = child["handle"]
+                    p = _active(store, child["id"], seq)
+                    if not _settled(stack, p, seq):
+                        _progress(store, pid, seq, "waiting", f"Waiting for {p['handle']}'s PR work")
+                        return False
                     p = _active(store, child["id"], seq)
                     head = p["landing"]["head"]
                     pr = stack.view(p)
@@ -288,16 +492,22 @@ def _path_waiting(cfg: Config, stack: Restack, seq: int) -> bool:
                                 return False
                             _progress(store, pid, seq, "waiting", note)
                             return True
+            handle = m["handle"]
             if _advance(cfg, stack, pid, seq):
                 continue
-        except (RetryLater, OSError, ValueError, subprocess.TimeoutExpired, agents.LockBusy):
+        except agents.LockBusy:
+            if _active(store, pid, seq)["landing"]["stage"] != "submitted":
+                _progress(store, pid, seq, "waiting", BUSY)
+            return False
+        except (RetryLater, OSError, ValueError, subprocess.TimeoutExpired):
             current = _active(store, pid, seq)["landing"]
             if current["stage"] != "submitted":
                 _progress(store, pid, seq, "waiting", "Waiting for GitHub or the checkout. Will retry.")
         except CommandError as exc:
-            _stop(store, seq, m["handle"], display(cfg, str(exc))[:1000])
+            _stop(store, seq, handle, display(cfg, str(exc))[:1000])
             return False
-        return _active(store, pid, seq)["landing"]["stage"] != "resolving"
+        current = _active(store, pid, seq)
+        return not (current["restack_job"] or current["landing"]["reason"] == BUSY)
     return False
 
 
