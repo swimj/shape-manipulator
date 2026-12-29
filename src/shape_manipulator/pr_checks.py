@@ -92,11 +92,12 @@ def _excerpt(stream: BinaryIO, secrets: list[bytes], budget: int) -> tuple[str, 
         return text, size > budget or stream.tell() - start > budget
 
 
-class _GitHub:
-    def __init__(self, cfg: config.Config, url: str):
-        host, owner, repo, number = project_pr(cfg, url)
-        self.url = url
-        self.number = number
+class ProjectReader:
+    """Only construct API paths relative to the verified project repository."""
+
+    def __init__(self, cfg: config.Config, repository: tuple[str, str, str]):
+        host, owner, repo = repository
+        self.url = f"https://{host}/{owner}/{repo}"
         self.api = ["api", "--hostname", host]
         self.root = f"repos/{owner}/{repo}/"
         self.secrets = pr_secrets(cfg)
@@ -108,11 +109,16 @@ class _GitHub:
         with gh_output([*self.api, self.root + path], include_status=True) as output:
             return json.loads(output.read(16 * 1024 * 1024))
 
-    def head(self) -> str:
-        pr = self.get(f"pulls/{self.number}")
-        if not isinstance(pr["html_url"], str) or pr["html_url"].casefold() != self.url.casefold():
-            raise PRReadError("GitHub returned a different PR from the one recorded")
-        return _sha(pr["head"]["sha"])
+    def tip(self, branch: str) -> str:
+        ref = self.get("git/ref/heads/" + quote(branch, safe="/"))
+        if ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit":
+            raise PRReadError(STALE)
+        return _sha(ref["object"]["sha"])
+
+    def later(self, base: str, tip: str) -> bool:
+        result = self.get(f"compare/{_sha(base)}...{_sha(tip)}?per_page=1")
+        return (result["status"] == "ahead" and result["base_commit"]["sha"] == base
+                and result["merge_base_commit"]["sha"] == base)
 
     def pages(self, sha: str, key: str):
         path = "check-runs?filter=latest&" if key == "check_runs" else "status?"
@@ -152,6 +158,46 @@ class _GitHub:
             text, truncated = _excerpt(output, self.secrets, budget)
         return {"log": text, "log_truncated": truncated}
 
+    def failed_steps(self, job: dict) -> list[dict]:
+        return [{"name": self.clean(s["name"]), "number": int(s["number"])}
+                for s in job["steps"] if s["conclusion"] in ("failure", "timed_out")]
+
+    def job_failure(self, job: dict, limit: int, *, max_steps: int | None = None) -> dict:
+        path = f"actions/jobs/{job['id']}"
+        steps = self.failed_steps(job)
+        result = {"job_id": job["id"], "attempt": job["run_attempt"], "failed_steps": steps}
+        if steps and (max_steps is None or len(steps) <= max_steps) and (budget := limit // len(steps)):
+            try:
+                logs = [self.log(f"{path}/steps/{step['number']}/logs", budget)
+                        for step in steps]
+                result["failed_steps"] = [{**step, **log} for step, log in zip(steps, logs)]
+                result["log_truncated"] = any(log["log_truncated"] for log in logs)
+                return result
+            except GitHubHTTPError as exc:
+                if exc.status not in (404, 410):
+                    raise
+        # Older servers may provide only the job log. Some jobs fail outside a step.
+        try:
+            result.update(self.log(f"{path}/logs", limit))
+        except GitHubHTTPError as exc:
+            if exc.status not in (404, 410):
+                raise
+            result["message"] = EXPIRED
+        return result
+
+
+class _GitHub(ProjectReader):
+    def __init__(self, cfg: config.Config, url: str):
+        host, owner, repo, self.number = project_pr(cfg, url)
+        super().__init__(cfg, (host, owner, repo))
+        self.url = url
+
+    def head(self) -> str:
+        pr = self.get(f"pulls/{self.number}")
+        if not isinstance(pr["html_url"], str) or pr["html_url"].casefold() != self.url.casefold():
+            raise PRReadError("GitHub returned a different PR from the one recorded")
+        return _sha(pr["head"]["sha"])
+
     def failure(self, sha: str, check: dict, run: dict, *, limit: int = ARTIFACT_BYTES) -> dict:
         if not check["actions"]:
             return {"message": "This check is outside GitHub Actions. See its link for details."}
@@ -171,27 +217,7 @@ class _GitHub:
             raise PRReadError(STALE)
         if job["status"] != "completed":
             return {"message": RUNNING}
-        steps = [{"name": self.clean(s["name"]), "number": int(s["number"])}
-                 for s in job["steps"] if s["conclusion"] in ("failure", "timed_out")]
-        result = {"job_id": job["id"], "attempt": job["run_attempt"], "failed_steps": steps}
-        if steps and (budget := limit // len(steps)):
-            try:
-                logs = [self.log(f"{path}/steps/{step['number']}/logs", budget)
-                        for step in steps]
-                result["failed_steps"] = [{**step, **log} for step, log in zip(steps, logs)]
-                result["log_truncated"] = any(log["log_truncated"] for log in logs)
-                return result
-            except GitHubHTTPError as exc:
-                if exc.status not in (404, 410):
-                    raise
-        # Older servers may provide only the job log. Some jobs fail outside a step.
-        try:
-            result.update(self.log(f"{path}/logs", limit))
-        except GitHubHTTPError as exc:
-            if exc.status not in (404, 410):
-                raise
-            result["message"] = EXPIRED
-        return result
+        return self.job_failure(job, limit)
 
 
 FAILURES = {"failure", "error", "timed_out", "action_required", "startup_failure"}
@@ -255,17 +281,6 @@ class CommitReader(_GitHub):
             targets["before"] = commit["parents"][0]["sha"]
             targets["parent_checked"] = True
         return targets
-
-    def tip(self, branch: str) -> str:
-        ref = self.get("git/ref/heads/" + quote(branch, safe="/"))
-        if ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit":
-            raise PRReadError(STALE)
-        return _sha(ref["object"]["sha"])
-
-    def later(self, base: str, tip: str) -> bool:
-        result = self.get(f"compare/{_sha(base)}...{_sha(tip)}?per_page=1")
-        return (result["status"] == "ahead" and result["base_commit"]["sha"] == base
-                and result["merge_base_commit"]["sha"] == base)
 
     def commit(self, sha: str) -> CommitChecks:
         results = CommitChecks()

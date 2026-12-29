@@ -334,8 +334,7 @@ def parse_pr_url(url: str) -> tuple[str, str, str, str]:
     return pr.groups()
 
 
-def project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
-    host, owner, repo, number = parse_pr_url(url)
+def project_repository(cfg: config.Config) -> tuple[str, str, str]:
     github = cfg.project.get("github")
     if github:
         if not isinstance(github, str):
@@ -346,7 +345,15 @@ def project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
         project_url = _gh_read(["repo", "view", "--json", "url", "--jq", ".url"], cwd=checkout).decode().strip()
     else:
         raise PRReadError("No GitHub repository configured for this project")
-    if project_url.casefold() != f"https://{host}/{owner}/{repo}".casefold():
+    match = re.fullmatch(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+)", project_url, re.ASCII)
+    if not match or any(part in (".", "..") for part in match.groups()):
+        raise PRReadError("Invalid project GitHub repository")
+    return match.groups()
+
+
+def project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
+    host, owner, repo, number = parse_pr_url(url)
+    if tuple(s.casefold() for s in project_repository(cfg)) != (host.casefold(), owner.casefold(), repo.casefold()):
         raise PRReadError("The recorded PR is outside the project repository")
 
     return host, owner, repo, number
