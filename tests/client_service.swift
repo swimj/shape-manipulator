@@ -62,6 +62,41 @@ func testFailures() {
     precondition(fallback.detail.contains("Can’t reach") && !fallback.detail.contains("secret"))
 }
 testFailures()
+
+// A first-byte wait includes server time. Don't count it twice or blame
+// the network for an unobserved gap, a missing header or an old change.
+let fast = MiniTiming("mini;dur=100, sm;dur=0, git;dur=0, processing;dur=100")!
+let busy = MiniTiming("mini;dur=2700, sm;dur=2400, git;dur=220, processing;dur=80")!
+let reused = LinkTiming(reused: true, proxy: true, connect: nil, firstByte: 2900, transfer: 50)
+let fresh = LinkTiming(reused: false, proxy: false, connect: 2600, firstByte: 220, transfer: 40)
+precondition(RequestTiming(link: reused, mini: busy).hint(total: 3000) == "Slow on the mini")
+precondition(RequestTiming(link: fresh, mini: fast).hint(total: 3000) == "Slow connection")
+precondition(RequestTiming(link: reused, mini: fast).hint(total: 3000) == "Slow connection")
+precondition(RequestTiming(link: reused, mini: nil).hint(total: 3000) == nil)
+precondition(RequestTiming(link: nil, mini: fast).hint(total: 3000) == nil)
+precondition(RequestTiming(link: reused, mini: busy).hint(total: 5000) == nil)
+precondition(RequestTiming(link: reused, mini: busy).hint(total: 2500) == nil)
+precondition(MiniTiming("mini;dur=0, sm;dur=1, git;dur=0, processing;dur=0") == nil)
+precondition(MiniTiming("mini;dur=0, sm;dur=0, git;dur=0, processing;dur=0, private-name;dur=0") == nil)
+let old = directory.appending(path: "legacy")
+try writePrivate(Data(#"[{"time":1,"stream":"read","event":"other","reason":"ok","milliseconds":3}]"#.utf8),
+                 to: old.appending(path: "history.json"))
+let history = ConnectionLog(directory: old)
+precondition(history.text.contains("read other ok in 3 ms"))
+let ticket = RequestTicket()
+ticket.collect(reused)
+let began = ContinuousClock.now
+history.request(.read, .snapshot, .ok, start: began, end: began + .seconds(3), ticket: ticket,
+                mini: busy, waiting: false)
+precondition(history.slowHint == nil)
+history.request(.action, .go, .ok, start: began, end: began + .seconds(3), ticket: ticket,
+                mini: busy, waiting: true)
+precondition(history.slowHint == "Slow on the mini")
+precondition(history.text.contains("reused, proxy yes") && history.text.contains("network ~300 ms"))
+history.clearHint()
+history.request(.action, .go, .ok, start: began, end: began + .seconds(3), ticket: ticket,
+                mini: busy, waiting: true)
+precondition(history.slowHint == nil)
 let endpoint = try ServiceEndpoint("HTTPS://MINI.EXAMPLE.TS.NET:443/")
 let url = try endpoint.request(["projects", "a% ?#b", "wiki"]).url!
 precondition(url.absoluteString == "https://mini.example.ts.net/v1/projects/a%25%20%3F%23b/wiki")
@@ -243,8 +278,21 @@ let arrival = inbox.items(for: [b]).first { $0.notice.reference == nil && $0.not
 precondition(banners.first?.target.item == arrival.id)
 try await inbox.posted(banners[0])
 await inbox.mark([arrival.id], dismiss: true)
-let next = try await b.read()
-precondition(next.through_seq > snapshot.through_seq)
+let observation = WorkObservation(manual: false)
+let next = try await WorkObservation.$current.withValue(observation) { try await b.read() }
+precondition(next.through_seq > snapshot.through_seq && observation.age() != nil)
+let log = route.connectionLog
+log.displayed(observation, previous: cache[b]?.value, next: next)
+log.displayed(observation, previous: next, next: next)
+log.displayed(observation, previous: nil, next: next)
+precondition(log.text.components(separatedBy: "work change ok age ~").count == 2)
+let simulated = WorkObservation(manual: false)
+simulated.received(age: 420_000, transfer: 170, at: began)
+precondition(simulated.age(at: began + .milliseconds(30)) == 420_200)
+precondition(log.slowHint == nil)
+try await until { log.text.contains("read snapshot ok") }
+precondition(log.text.contains("reused, proxy") && log.text.contains("first byte") && log.text.contains("transfer"))
+precondition(log.text.contains("sm wait") && log.text.contains("GitHub/Git") && log.text.contains("mini unknown"))
 signal("seen")
 try await until { changes.last?.changed == ["alpha"] }
 signal("config")

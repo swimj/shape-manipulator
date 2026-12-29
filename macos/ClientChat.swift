@@ -53,12 +53,13 @@ final class ClientChat {
     }
 
     func status() async throws -> ChiefChat.Status {
-        let data = try await service.chatData(service.chatRequest(project, mini: mini))
-        guard let status = try? JSONDecoder().decode(ChiefChat.Status.self, from: data) else {
-            // A partial discovery response says nothing about ownership or Stop.
-            throw ClientError.unavailable
+        try await service.chatData(service.chatRequest(project, mini: mini)) { data in
+            guard let status = try? JSONDecoder().decode(ChiefChat.Status.self, from: data) else {
+                // A partial discovery response says nothing about ownership or Stop.
+                throw ClientError.unavailable
+            }
+            return status
         }
-        return status
     }
 
     func attach(_ intent: Intent, status: ChiefChat.Status?, after: Int, trace: StreamTrace,
@@ -77,7 +78,7 @@ final class ClientChat {
 
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        try await service.events(request("attach", open), trace: trace) { frame in
+        try await service.events(request("attach", open), trace: trace, waiting: intent != .automatic) { frame in
             let event = try decoder.decode(ChiefChat.Event.self, from: frame.data)
             guard event.type.rawValue == frame.name, ![.absent, .history, .reset].contains(event.type),
                   open.session == nil || event.session == nil || event.session == open.session else {
@@ -101,8 +102,9 @@ final class ClientChat {
         guard var command = control else { throw ChatFailure.lease }
         command.before = before
         if passive { command.passive = true }
-        let data = try await service.chatData(request("history", command))
-        let page = try JSONDecoder().decode(Page.self, from: data)
+        let page = try await service.chatData(request("history", command), waiting: !passive) {
+            try JSONDecoder().decode(Page.self, from: $0)
+        }
         return ChiefChat.Event(type: .history, before: page.before, nextBefore: page.next_before, frames: page.frames)
     }
 
@@ -110,7 +112,7 @@ final class ClientChat {
     func renew() async throws {
         guard let control, lastRenewal.map({ $0.duration(to: .now) >= .seconds(10) }) ?? true else { return }
         lastRenewal = .now
-        _ = try await service.chatData(request("renew", control))
+        try await service.chatData(request("renew", control)) { _ in }
     }
 
     func load() throws -> Pending? {
@@ -172,8 +174,9 @@ final class ClientChat {
 
         func check(_ request: URLRequest) async throws {
             try Task.checkCancellation()
-            let data = try await service.chatData(request)
-            guard try JSONDecoder().decode(Reply.self, from: data).delivered else { throw ChatFailure.unknown }
+            try await service.chatData(request, waiting: original != nil) { data in
+                guard try JSONDecoder().decode(Reply.self, from: data).delivered else { throw ChatFailure.unknown }
+            }
         }
         if let original {
             do { return try await check(original) }

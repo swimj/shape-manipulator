@@ -153,6 +153,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     }
 
     @objc private func sleep() {
+        transport.connectionLog.clearHint()
         chiefs.sleep()
         updates?.sleep()
         reset()
@@ -469,6 +470,7 @@ private struct StreamHint: View {
 
 private struct Overview: View {
     @ObservedObject var refreshes: SnapshotRefresh
+    @ObservedObject private var connectionLog = ReadTransport.shared.connectionLog
     @ObservedObject private var contact = MiniContact.shared
     private var unreachable: Bool { contact.unreachable.contains(connection) }
     #if SM_UPDATES
@@ -1038,6 +1040,8 @@ private struct Overview: View {
                 .help("Switch project · " + projectTitle + " (⌃⇥ / ⌃⇧⇥)")
                 if service, refreshes.manualRefresh == .reading {
                     Text("Refreshing…").font(.caption).foregroundStyle(.secondary)
+                } else if service, readError == nil, let hint = connectionLog.slowHint {
+                    Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else if let fetchedAt = snapshots[connection]?.fetchedAt,
                           (view.usesSnapshot && (view != .wiki || snapshot?.includedWiki != nil))
                           || (service && refreshes.manualRefresh == .updated) {
@@ -1092,12 +1096,19 @@ private struct Overview: View {
     }
 
     @MainActor
-    private func readSelected(_ selected: Connection) async throws {
+    private func readSelected(_ selected: Connection, manual: Bool = false) async throws {
         do {
-            let next = try await readSnapshot(selected)
+            let observation = service ? WorkObservation(manual: manual) : nil
+            let next = try await WorkObservation.$current.withValue(observation) {
+                try await readSnapshot(selected)
+            }
             guard !Task.isCancelled, selected == connection else { return }
+            let previous = snapshots[selected]?.value
             guard snapshots.record(next, for: selected) else {
                 throw ConnectionError.message("The mini returned an older or incomplete snapshot.")
+            }
+            if let observation, view == .work, !sleeping {
+                connectionLog.displayed(observation, previous: previous, next: next)
             }
             inbox.snapshot(next, for: selected)
         } catch {
@@ -1132,7 +1143,7 @@ private struct Overview: View {
                     snapshots.restore(connection)
                 }
                 let selected = connection
-                try await readSelected(selected)
+                try await readSelected(selected, manual: discoverProjects)
                 if discoverProjects, !Task.isCancelled, selected == connection { inbox.refresh(selected) }
             }
             return

@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Security
+import os
 
 enum ClientError: LocalizedError {
     case address, incompatible, invalidCode, revoked, keychain, store, signOut, differentMini, redirect, unavailable
@@ -43,8 +44,48 @@ enum ChatFailure: String, Error {
     case invalid = "invalid_request", large = "request_too_large"
 }
 
-// Never accept a URL supplied by a response, including a same-origin redirect.
+// A task owns its delegate. No URL, request body or task identifier is used
+// to match concurrent attempts. Metrics may arrive after a stream opens.
+final class RequestTicket: Sendable {
+    private let metrics = OSAllocatedUnfairLock<LinkTiming?>(initialState: nil)
+    var link: LinkTiming? { metrics.withLock { $0 } }
+
+    func collect(_ value: LinkTiming) { metrics.withLock { $0 = value } }
+}
+
 private final class DirectRequests: NSObject, URLSessionTaskDelegate {
+    let log: ConnectionLog?
+    let stream: ConnectionLog.Stream
+    let kind: ConnectionLog.Event
+    let ticket = RequestTicket()
+    let start = ContinuousClock.now
+
+    init(_ log: ConnectionLog?, _ stream: ConnectionLog.Stream, _ kind: ConnectionLog.Event) {
+        self.log = log
+        self.stream = stream
+        self.kind = kind
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let last = metrics.transactionMetrics.last else { return }
+        ticket.collect(.collect(last, stream: stream == .stream))
+        if stream == .stream { Task { @MainActor in log?.collected(ticket) } }
+    }
+
+    func finish(_ reason: ConnectionReason, _ response: URLResponse?, waiting: Bool = false,
+                end: ContinuousClock.Instant = .now) {
+        guard let log else { return }
+        let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Server-Timing")
+        let mini = MiniTiming(header)
+        if kind == .snapshot, let age = mini?.age {
+            WorkObservation.current?.received(age: age, transfer: ticket.link?.transfer ?? 0, at: end)
+        }
+        Task { @MainActor in
+            log.request(stream, kind, reason, start: start, end: end, ticket: ticket, mini: mini, waiting: waiting)
+        }
+    }
+
+    // Never accept a URL supplied by a response, including a same-origin redirect.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
@@ -125,12 +166,12 @@ final class ClientService: Sendable {
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 30 // Older minis ping every ten seconds.
-        session = URLSession(configuration: config, delegate: DirectRequests(), delegateQueue: nil)
+        session = URLSession(configuration: config)
     }
 
     func stop() { session.invalidateAndCancel() }
 
-    private enum Operation { case health, pair, projects, read, updates }
+    private enum Operation { case health, pair, projects, read, updates, chat }
 
     private func check(_ response: URLResponse, for operation: Operation, body: Data = Data()) throws {
         struct ServiceError: Decodable { let error: String }
@@ -156,50 +197,69 @@ final class ClientService: Sendable {
         }
     }
 
-    private func data(_ request: URLRequest, for operation: Operation) async throws -> Data {
+    private func data<T>(_ request: URLRequest, for operation: Operation, kind: ConnectionLog.Event,
+                        stream: ConnectionLog.Stream = .read, waiting: Bool = false,
+                        decode: (Data) throws -> T) async throws -> T {
+        let trace = DirectRequests(log, stream, kind)
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: trace)
         } catch {
+            trace.finish(Task.isCancelled ? .cancelled : ConnectionReason(error), nil)
             try Task.checkCancellation()
             throw ServiceFailure(error).transport
         }
-        try Task.checkCancellation()
-        try check(response, for: operation, body: data)
-        return data
+        let end = ContinuousClock.now
+        do {
+            try Task.checkCancellation()
+            if operation == .chat {
+                try checkChat(response, data)
+            } else {
+                try check(response, for: operation, body: data)
+                if !token.isEmpty, data.range(of: Data(token.utf8)) != nil { throw ClientError.incompatible }
+            }
+            let value = try decode(data)
+            trace.finish(.ok, response, waiting: waiting, end: end)
+            return value
+        } catch {
+            trace.finish(ConnectionReason(error), response, end: end)
+            throw error
+        }
     }
 
     static func validToken(_ token: String) -> Bool {
         token.range(of: #"\Asm-device\.[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil
     }
 
-    static func identity(_ endpoint: ServiceEndpoint) async throws -> String {
+    static func identity(_ endpoint: ServiceEndpoint, log: ConnectionLog? = nil) async throws -> String {
         struct Health: Decodable { let service: String; let version: Int; let mini_id: String? }
-        let service = ClientService(endpoint: endpoint, token: "")
+        let service = ClientService(endpoint: endpoint, token: "", log: log)
         defer { service.stop() }
-        let health = try await service.data(endpoint.request(["health"]), for: .health)
-        guard let api = try? JSONDecoder().decode(Health.self, from: health),
-              api.service == "sm-client", api.version == 1 else { throw ClientError.incompatible }
-        guard let id = api.mini_id, id.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil
-        else { throw ClientError.update }
-        return id
+        return try await service.data(endpoint.request(["health"]), for: .health, kind: .health) { health in
+            guard let api = try? JSONDecoder().decode(Health.self, from: health),
+                  api.service == "sm-client", api.version == 1 else { throw ClientError.incompatible }
+            guard let id = api.mini_id, id.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil
+            else { throw ClientError.update }
+            return id
+        }
     }
 
-    static func pair(_ endpoint: ServiceEndpoint, code: String) async throws -> Pairing {
-        let service = ClientService(endpoint: endpoint, token: "")
+    static func pair(_ endpoint: ServiceEndpoint, code: String, log: ConnectionLog? = nil) async throws -> Pairing {
+        let service = ClientService(endpoint: endpoint, token: "", log: log)
         defer { service.stop() }
         var request = try endpoint.request(["pair"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["code": code])
-        let body = try await service.data(request, for: .pair)
-        guard let result = try? JSONDecoder().decode(Pairing.self, from: body),
-              validToken(result.token), result.device_id.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil,
-              !result.device_id.contains(result.token), result.mini_id?.contains(result.token) != true else {
-            throw ClientError.incompatible
+        return try await service.data(request, for: .pair, kind: .pair, stream: .action, waiting: true) { body in
+            guard let result = try? JSONDecoder().decode(Pairing.self, from: body),
+                  validToken(result.token), result.device_id.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil,
+                  !result.device_id.contains(result.token), result.mini_id?.contains(result.token) != true else {
+                throw ClientError.incompatible
+            }
+            return result
         }
-        return result
     }
 
     private func authorized(_ path: [String], query: [String: String] = [:]) throws -> URLRequest {
@@ -209,28 +269,23 @@ final class ClientService: Sendable {
     }
 
     func get(_ path: [String], query: [String: String] = [:]) async throws -> Data {
+        try await get(path, query: query) { $0 }
+    }
+
+    func get<T>(_ path: [String], query: [String: String], decode: (Data) throws -> T) async throws -> T {
         var request = try authorized(path, query: query)
         if path.last == "snapshot" || path.contains("handins") {
             request.setValue("1", forHTTPHeaderField: "X-Sm-History")
         }
-        let kind: ConnectionLog.Event = path == ["projects"] ? .projects : path.last == "snapshot" ? .snapshot : .other
-        return try await timedRead(kind) {
-            let result = try await data(request, for: path == ["projects"] ? .projects : .read)
-            guard result.range(of: Data(token.utf8)) == nil else { throw ClientError.incompatible }
-            return result
+        let kind: ConnectionLog.Event
+        switch path.last {
+        case "catalog", "research-catalog": kind = .catalog
+        default:
+            kind = path.dropFirst(2).first == "handins" ? .handins : ConnectionLog.Event(rawValue: path.last ?? "") ?? .other
         }
-    }
-
-    private func timedRead(_ kind: ConnectionLog.Event, _ read: () async throws -> Data) async throws -> Data {
-        let start = ContinuousClock.now
-        do {
-            let data = try await read()
-            await log?.read(kind, .ok, elapsed: start.duration(to: .now))
-            return data
-        } catch {
-            if !Task.isCancelled { await log?.read(kind, ConnectionReason(error), elapsed: start.duration(to: .now)) }
-            throw error
-        }
+        return try await data(request, for: path == ["projects"] ? .projects : .read, kind: kind,
+                              waiting: kind == .landing || (kind == .snapshot && WorkObservation.current?.manual == true),
+                              decode: decode)
     }
 
     func validate(_ change: PendingChange) throws {
@@ -241,7 +296,8 @@ final class ClientService: Sendable {
     }
 
     @MainActor
-    func post(_ change: PendingChange, replay: Bool, now: () -> Date, manualLookup: Bool = false) async -> ChangeReply {
+    func post(_ change: PendingChange, replay: Bool, now: () -> Date, manualLookup: Bool = false,
+              waiting: Bool = false) async -> ChangeReply {
         do {
             var request = try authorized(change.path)
             request.httpMethod = "POST"
@@ -255,21 +311,57 @@ final class ClientService: Sendable {
             #else
             if change.waitsForWork { request.timeoutInterval = 3600 }
             #endif
+            let kind: ConnectionLog.Event
+            switch change.target {
+            case .settings: kind = .save
+            case .handin:
+                let action = try? JSONDecoder().decode(ChangeBody.self, from: change.body).action
+                kind = action == "accept" ? .accept : .dismissHandin
+            case .packet:
+                let action = try? JSONDecoder().decode(ChangeBody.self, from: change.body).action
+                kind = ConnectionLog.Event(rawValue: action ?? "") ?? .packet
+            }
             // No suspension between this check and handing the request to URLSession.
             // A receipt lookup can never execute an action.
             if let delivery = change.delivery, now() >= delivery.deadline, !(replay && manualLookup) {
                 return replay ? .lost : .expired
             }
-            let (data, response) = try await session.data(for: request)
+            let trace = DirectRequests(log, replay ? .receipt : .action, kind)
+            let data: Data
+            let response: URLResponse
+            do { (data, response) = try await session.data(for: request, delegate: trace) }
+            catch {
+                trace.finish(Task.isCancelled ? .cancelled : ConnectionReason(error), nil)
+                return .lost
+            }
+            let end = ContinuousClock.now
+            var reason = ConnectionReason.badResponse
+            defer { trace.finish(reason, response, waiting: waiting || manualLookup, end: end) }
             guard let http = response as? HTTPURLResponse else { return .lost }
             switch http.statusCode {
-            case 300..<400: return .redirect
-            case 401: return .revoked
-            case 403: return .forbidden
+            case 300..<400:
+                reason = .redirect
+                return .redirect
+            case 401:
+                reason = .revoked
+                return .revoked
+            case 403:
+                reason = .accessRemoved
+                return .forbidden
+            case 408, 429, 500...599: reason = ServiceFailure.gateway(http.statusCode).reason
             default: break
             }
             guard http.mimeType == "application/json", data.range(of: Data(token.utf8)) == nil else { return .lost }
             let result = ChangeReply.decode(data, status: http.statusCode, target: change.target)
+            switch result {
+            case .success: reason = .ok
+            case .missed: reason = .missed
+            case .expired: reason = .expired
+            case .refused: reason = .refused
+            case .unknown: reason = .unknown
+            case .update: reason = .upgrade
+            default: break
+            }
             // Only the receipt endpoint's answer can authorize another attempt.
             if !replay, case .missed = result { return .lost }
             return result
@@ -331,44 +423,46 @@ final class ClientService: Sendable {
     }
 
     @MainActor
-    func chatData(_ request: URLRequest) async throws -> Data {
-        if request.httpMethod == "GET" {
-            return try await timedRead(.chat) { try await chatResponse(request) }
-        }
-        return try await chatResponse(request)
-    }
-
-    private func chatResponse(_ request: URLRequest) async throws -> Data {
-        let data: Data
-        let response: URLResponse
-        do { (data, response) = try await session.data(for: request) }
-        catch {
-            try Task.checkCancellation()
-            throw ServiceFailure(error).transport
-        }
-        try Task.checkCancellation()
-        try checkChat(response, data)
-        return data
+    func chatData<T>(_ request: URLRequest, waiting: Bool = false, decode: (Data) throws -> T) async throws -> T {
+        let read = request.httpMethod == "GET"
+        let replay = request.value(forHTTPHeaderField: "X-Sm-Replay") != nil
+        let kind = ConnectionLog.Event(rawValue: request.url?.lastPathComponent ?? "") ?? .other
+        return try await data(request, for: .chat, kind: kind, stream: read ? .read : replay ? .receipt : .chat,
+                              waiting: waiting, decode: decode)
     }
 
     @MainActor
-    func events(_ request: URLRequest, trace: StreamTrace, opened: @MainActor () async throws -> Void = {},
+    func events(_ request: URLRequest, trace: StreamTrace, waiting: Bool = false,
+                opened: @MainActor () async throws -> Void = {},
                 receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         try Task.checkCancellation()
         trace.requesting()
-        let start = ContinuousClock.now
-        let (bytes, response) = try await session.bytes(for: request)
-        defer { bytes.task.cancel() }
-        if request.httpMethod == "POST", (response as? HTTPURLResponse)?.statusCode != 200 {
-            var body = Data()
-            for try await byte in bytes {
-                guard body.count < 4096 else { break }
-                body.append(byte)
-            }
-            try checkChat(response, body)
+        let open = DirectRequests(log, .stream, request.httpMethod == "POST" ? .attach : .updates)
+        let start = open.start
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do { (bytes, response) = try await session.bytes(for: request, delegate: open) }
+        catch {
+            open.finish(Task.isCancelled ? .cancelled : ConnectionReason(error), nil)
+            throw error
         }
-        try check(response, for: .updates)
-        try Task.checkCancellation()
+        defer { bytes.task.cancel() }
+        do {
+            if request.httpMethod == "POST", (response as? HTTPURLResponse)?.statusCode != 200 {
+                var body = Data()
+                for try await byte in bytes {
+                    guard body.count < 4096 else { break }
+                    body.append(byte)
+                }
+                try checkChat(response, body)
+            }
+            try check(response, for: .updates)
+            try Task.checkCancellation()
+            open.finish(.ok, response, waiting: waiting)
+        } catch {
+            open.finish(ConnectionReason(error), response)
+            throw error
+        }
         let http = response as? HTTPURLResponse
         let advertised = http?.value(forHTTPHeaderField: "X-Sm-Ping-Seconds") == "3"
         // Keep the three-miss deadline on a quick path. Allow five misses
@@ -757,7 +851,7 @@ final class ReadTransport: ObservableObject {
     }
 
     private func compare(_ host: String, _ endpoint: ServiceEndpoint, previous: ServiceAccount) async throws -> String {
-        let id = try await ClientService.identity(endpoint)
+        let id = try await ClientService.identity(endpoint, log: connectionLog)
         guard previous.miniID == nil || previous.miniID == id else { throw ClientError.differentMini }
         guard try await sshIdentity(host) == id else { throw ClientError.differentMini }
         return id
@@ -770,7 +864,8 @@ final class ReadTransport: ObservableObject {
         guard previous.address.isEmpty || previous.address == endpoint.address
                 || (previous.deviceID == nil && previous.miniID != nil) else { throw ClientError.differentMini }
         let id = try await compare(host, endpoint, previous: previous)
-        let pairing = try await ClientService.pair(endpoint, code: code.trimmingCharacters(in: .whitespacesAndNewlines))
+        let pairing = try await ClientService.pair(endpoint, code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                   log: connectionLog)
         guard pairing.mini_id == id else { throw ClientError.differentMini }
         try await credentials.save(pairing.token, host: host, endpoint: endpoint)
         return ServiceAccount(address: endpoint.address, miniID: id, deviceID: pairing.device_id, enabled: true,
@@ -980,9 +1075,9 @@ final class ReadTransport: ObservableObject {
         }
         pending.append(change)
         if delivery != nil {
-            Task { try? await deliver(change, service: service) }
+            Task { try? await deliver(change, service: service, waiting: true) }
         } else {
-            try await deliver(change, service: service, originalSave: true)
+            try await deliver(change, service: service, originalSave: true, waiting: true)
         }
         return true
     }
@@ -1079,7 +1174,7 @@ final class ReadTransport: ObservableObject {
     }
 
     private func deliver(_ change: PendingChange, service: ClientService, originalSave: Bool = false,
-                         manualLookup: Bool = false) async throws {
+                         manualLookup: Bool = false, waiting: Bool = false) async throws {
         let id = change.id
         guard service === client, writeProblem == nil, manualLookup || !expired(change),
               change.delivery == nil || supportsDelivery,
@@ -1107,9 +1202,10 @@ final class ReadTransport: ObservableObject {
                 checking.delivery?.phase = .checking
                 guard replace(checking) else { return }
             }
-            reply = await service.post(change, replay: !(first || originalSave), now: now, manualLookup: manualLookup)
+            reply = await service.post(change, replay: !(first || originalSave), now: now,
+                                       manualLookup: manualLookup, waiting: waiting)
             if (first || originalSave), case .lost = reply, service === client, writeProblem == nil, !expired(change) {
-                reply = await service.post(change, replay: true, now: now)
+                reply = await service.post(change, replay: true, now: now, waiting: waiting)
             }
         }
         let unknown = "The outcome is unknown. Only the receipt will be checked when connected with write access."
@@ -1309,22 +1405,22 @@ final class ReadTransport: ObservableObject {
         if remaining.count < confirmed.count { _ = saveResults(remaining) }
     }
 
-    func read(_ connection: Connection, path: [String], query: [String: String],
-              ssh: () async throws -> Data) async throws -> Data {
+    func read<T>(_ connection: Connection, path: [String], query: [String: String],
+                 decode: (Data) throws -> T, ssh: () async throws -> T) async throws -> T {
         let service = try await service(on: connection.host)
         let route = revision
         let history = histories[connection]
         do {
-            let data: Data
+            let value: T
             if let service {
-                data = try await service.get(path, query: query)
+                value = try await service.get(path, query: query, decode: decode)
             } else {
-                data = try await ssh()
+                value = try await ssh()
             }
             try Task.checkCancellation()
             guard route == revision, history == histories[connection] else { throw CancellationError() }
             if service != nil { MiniContact.shared.record(connection, reached: true) }
-            return data
+            return value
         } catch {
             try Task.checkCancellation()
             guard route == revision, history == histories[connection] else { throw CancellationError() }
