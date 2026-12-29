@@ -496,6 +496,11 @@ as `unverified`. Add `--json` for packet-level data and totals.
 chief. The Mac **Inbox** is the feed of notices across projects. You can also
 accept or dismiss a pending hand-in there.
 
+A hosted app can offer [entries and screenshots](docs/collections.md) directly.
+The mini checks each approved list about every five minutes and confirms each
+entry after saving it. Check `sm status` for the last successful check, most
+recent entry and any problem.
+
 When a PR merges, sm checks the result against the brief and your guidance.
 Implementers and merge reviewers flag problems you'd likely notice in normal
 use, realistic risks to your data or privacy, and recurring obstacles to work.

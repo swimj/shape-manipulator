@@ -397,7 +397,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                         WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail,
                    CASE WHEN e.kind='run_recorded' THEN e.payload END AS run_payload
             FROM events e LEFT JOIN packets p ON p.id=e.subject
-            WHERE e.kind NOT IN ('run_steering_opened','run_steering_closed')
+            WHERE e.kind NOT IN ('run_steering_opened','run_steering_closed','collection_checked','collection_file_failed')
             ORDER BY e.seq DESC LIMIT 40
         """)
         for event in events:

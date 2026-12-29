@@ -1,4 +1,4 @@
-"""One direct GET for sm. No proxy, cookies, redirects, retries or project code."""
+"""One direct app request. No proxy, cookies, redirects, retries or project code."""
 
 import http.client
 import json
@@ -6,10 +6,9 @@ import sys
 from contextlib import closing
 from urllib.parse import urlsplit
 
-MAX_BODY = 64 * 1024
 
-
-def fetch(url: str, query: str, token: str | None) -> dict:
+def fetch(url: str, query: str, token: str | None, limit: int = 65536,
+          confirm: list[str] | None = None) -> tuple[int, str, bytes]:
     parts = urlsplit(url)
     connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     target = (parts.path or "/") + ("?" + query if query else "")
@@ -19,26 +18,31 @@ def fetch(url: str, query: str, token: str | None) -> dict:
     # Keep the validated authority intact. HTTPConnection needs IPv6 brackets
     # to distinguish an address without a port from a host:port pair.
     with closing(connection(parts.netloc)) as client:
-        client.request("GET", target, headers=headers)
+        if confirm is None:
+            client.request("GET", target, headers=headers)
+        else:
+            headers["Content-Type"] = "application/json"
+            client.request("POST", target, body=json.dumps({"ids": confirm}).encode(), headers=headers)
         with client.getresponse() as response:
-            if 300 <= response.status < 400:
-                return {"error": "Diagnostic redirect refused"}
-            if not 200 <= response.status < 300:
-                return {"error": f"Diagnostic returned HTTP {response.status}"}
+            status = response.status
+            if 300 <= status < 400:
+                return status, "redirect refused", b""
+            if not 200 <= status < 300:
+                return status, f"returned HTTP {status}", b""
             if response.getheader("Content-Encoding", "identity").lower() != "identity":
-                return {"error": "Diagnostic returned unsupported compressed data"}
-            if response.length is not None and response.length > MAX_BODY:
-                return {"error": "Diagnostic response exceeds the 64 KiB limit"}
-            body = response.read(MAX_BODY + 1)
-            if len(body) > MAX_BODY:
-                return {"error": "Diagnostic response exceeds the 64 KiB limit"}
+                return status, "returned unsupported compressed data", b""
+            if response.length is not None and response.length > limit:
+                return status, "too large", b""
+            body = response.read(limit + 1)
+            if len(body) > limit:
+                return status, "too large", b""
             if response.length:
-                return {"error": "Incomplete diagnostic response"}
-            try:
-                return {"status": response.status, "body": body.decode()}
-            except UnicodeError:
-                return {"error": "Diagnostic response must be UTF-8 text"}
+                return status, "incomplete response", b""
+            return status, "", body
 
 
 if __name__ == "__main__":
-    json.dump(fetch(*json.load(sys.stdin)), sys.stdout)
+    status, error, body = fetch(*json.load(sys.stdin))
+    # Separate our own fixed metadata from an arbitrary binary body.
+    sys.stdout.buffer.write(json.dumps([status, error]).encode() + b"\n")
+    sys.stdout.buffer.write(body)

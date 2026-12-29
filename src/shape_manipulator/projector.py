@@ -72,6 +72,14 @@ CREATE TABLE IF NOT EXISTS chief_sync (
     due          INTEGER NOT NULL DEFAULT 0,
     last_held_at TEXT
 );
+CREATE TABLE IF NOT EXISTS collection_state (
+    name          TEXT PRIMARY KEY,
+    last_success  TEXT,
+    last_receipt  INTEGER,
+    failures      INTEGER NOT NULL DEFAULT 0,
+    problem       TEXT,
+    notice_seq    INTEGER
+);
 CREATE TABLE IF NOT EXISTS research_questions (
     id          TEXT PRIMARY KEY,
     question    TEXT NOT NULL,
@@ -395,12 +403,13 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 56
+INDEX_VERSION = 57
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
     "hands_on_sessions": "seq",
     "chief_sync": "id",
+    "collection_state": "name",
     "context_candidates": "id",
     "research_questions": "id",
     "handins": "id",
@@ -677,6 +686,22 @@ def _research_finished(conn: sqlite3.Connection, e: Event) -> None:
                  e.seq, e.subject))
 
 
+@_on("collection_checked")
+def _collection_checked(conn: sqlite3.Connection, e: Event) -> None:
+    problem = _str(e.payload.get("problem")) or None
+    success = None if problem or e.payload.get("disabled") else e.ts
+    notice = e.seq if problem and e.payload.get("notify") else None
+    conn.execute("""
+        INSERT INTO collection_state(name, last_success, failures, problem, notice_seq)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+            last_success=coalesce(excluded.last_success, last_success),
+            failures=CASE WHEN excluded.problem IS NULL THEN 0 ELSE failures+1 END,
+            problem=excluded.problem,
+            notice_seq=CASE WHEN excluded.problem IS NOT NULL THEN coalesce(notice_seq, excluded.notice_seq) END
+    """, (e.subject, success, int(bool(problem)), problem, notice))
+
+
 @_on("handin_received")
 def _handin_received(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
@@ -684,6 +709,10 @@ def _handin_received(conn: sqlite3.Connection, e: Event) -> None:
                  " VALUES (?, ?, ?, ?, ?, ?, ?)",
                  (e.subject, _str(p.get("summary")), _str(p.get("source")), _str(p.get("body")),
                   _json(_list(p.get("refs"))), _json(sorted(_string_set(p.get("labels")))), e.seq))
+    if collection := _str(p.get("collection")):
+        conn.execute("""INSERT INTO collection_state(name, last_receipt) VALUES (?, ?)
+                        ON CONFLICT(name) DO UPDATE SET last_receipt=excluded.last_receipt""",
+                     (collection, e.seq))
 
 
 @_on("handin_dismissed", "handin_referenced")
@@ -1744,7 +1773,7 @@ def _lesson_closed(conn: sqlite3.Connection, e: Event) -> None:
 # Kinds that are recorded in the log but change no index table.
 for _kind in ("research_thread_opened", "research_thread_closed", "research_thread_finished", "research_thread_mcp_changed",
               "worktree_snapshot", "worktree_removed", "worktree_restored", "worktree_cleanup_failed",
-              "compaction_started", "rebuild_diffed",
+              "compaction_started", "rebuild_diffed", "collection_file_failed",
               "service_deploy_started", "service_deploy_target", "service_restart_started", "service_rollback_started",
               "service_deploy_succeeded", "service_deploy_failed",
               "service_rolled_back", "service_rollback_failed", "service_restarted", "service_restart_failed",

@@ -24,6 +24,7 @@ MAX_TOTAL_BYTES = 32 * 1024 * 1024
 class Attachment:
     name: str
     data: bytes
+    mime: str | None = None
 
 
 @contextmanager
@@ -133,7 +134,7 @@ def stage(home: Path, sources: list[Path] | list[Attachment]) -> Iterator[tuple[
         for index, file in enumerate(read_files(sources), 1):
             target = Path(tmp) / _filename(index, file.name)
             target.write_bytes(file.data)
-            mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            mime = file.mime or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             metadata.append({"name": file.name, "size": len(file.data), "type": mime})
         yield tmp, metadata
 

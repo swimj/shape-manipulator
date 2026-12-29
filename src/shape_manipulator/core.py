@@ -408,9 +408,13 @@ def _handin_payload(summary: str, source: str, body: bytes, refs: list[str], lab
 def receive_handin(store: Store, summary: str, source: str, body: bytes,
                    refs: list[str], labels: list[str], *,
                    attachments: list[Path] | list[handin_files.Attachment] | None = None,
-                   instance_dir: Path | None = None, research_thread: str | None = None) -> str:
-    """Record a local submission or an authenticated research hand-in."""
+                   instance_dir: Path | None = None, research_thread: str | None = None,
+                   collection: str | None = None, entry_id: str | None = None, entry_at: str | None = None) -> str:
+    """Record a local, research or collected hand-in, including any retry identity."""
     payload = _handin_payload(summary, source, body, refs, labels)
+    if collection is not None:
+        _require(research_thread is None and bool(entry_id), "Expected one collection entry")
+        payload.update(collection=collection, entry_id=entry_id, entry_at=entry_at)
     if research_thread is not None:
         # Bind the receipt to the authenticated thread and exact submitted fields.
         # Use the same bytes for matching and staging, independent of MIME detection.
@@ -424,6 +428,9 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
             home = instance_dir or Path(store.path).resolve().parent
             tmp, payload["attachments"] = files.enter_context(handin_files.stage(home, attachments))
         with store.transaction():
+            if collection is not None:
+                if existing := handins.collected(store.conn, collection, entry_id):
+                    return existing
             if research_thread is not None:
                 from .research_threads import require_open
 
@@ -440,7 +447,8 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
             if attachments:
                 # Keep rollback armed through the database commit.
                 files.enter_context(handin_files.publish(home, handin_id, tmp))
-            store.append("handin_received", actor="outside:handoff", subject=handin_id, payload=payload)
+            actor = "system:collector" if collection is not None else "outside:handoff"
+            store.append("handin_received", actor=actor, subject=handin_id, payload=payload)
     return handin_id
 
 
@@ -1621,6 +1629,7 @@ class Core:
             if caller.role == "chief":
                 from .research_threads import list_threads
 
+                collections = handins.collection_status(self.store.conn, settings)
                 failures = merge_checks.active(self.store.conn)
                 threads = list_threads(self.store, settings.name, since=start("chief:research"), peek=peek)
             through = self.store.max_seq()
@@ -1721,6 +1730,8 @@ class Core:
             "through_seq": through,
         }
         if caller.role == "chief":
+            if collections:
+                result["collections"] = collections
             result["merge_check_failures"] = failures
             if compact:
                 for failure in failures:

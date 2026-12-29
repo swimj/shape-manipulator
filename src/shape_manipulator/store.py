@@ -26,7 +26,8 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     "research": frozenset({"research_thread_opened", "research_thread_closed", "research_thread_finished",
                            "research_thread_mcp_changed",
                            "research_asked", "research_started", "research_reported", "research_finished"}),
-    "inbox": frozenset({"handin_received", "handin_dismissed", "handin_referenced", "handin_pin_changed"}),
+    "inbox": frozenset({"handin_received", "handin_dismissed", "handin_referenced", "handin_pin_changed",
+                        "collection_checked", "collection_file_failed"}),
     "intake": frozenset({"item_added", "item_moved", "item_appended", "item_labels_changed", "item_dropped"}),
     "shaping": frozenset(
         {
@@ -96,6 +97,11 @@ CREATE INDEX IF NOT EXISTS events_kind_seq ON events (kind, seq);
 -- Local and historical receipts have a NULL key and remain independent.
 CREATE UNIQUE INDEX IF NOT EXISTS research_submissions ON events(json_extract(payload, '$.research_submission'))
     WHERE kind='handin_received';
+CREATE UNIQUE INDEX IF NOT EXISTS collected_entries ON events(
+    json_extract(payload, '$.collection'), json_extract(payload, '$.entry_id'))
+    WHERE kind='handin_received';
+CREATE INDEX IF NOT EXISTS collection_retries ON events(subject, json_extract(payload, '$.entry_id'))
+    WHERE kind='collection_file_failed';
 
 -- Read positions outside the projection.
 CREATE TABLE IF NOT EXISTS cursors (

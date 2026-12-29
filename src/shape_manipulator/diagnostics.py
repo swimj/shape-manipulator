@@ -1,4 +1,4 @@
-"""Project diagnostic declarations and the instance's independent approvals."""
+"""Project diagnostics and collections, private approvals and bounded app requests."""
 
 from __future__ import annotations
 
@@ -26,7 +26,13 @@ class DiagnosticError(ValueError):
     """Only fixed, public messages may cross the tool boundary."""
 
 
-def _origin(url: str) -> str:
+class RequestError(DiagnosticError):
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def origin_of(url: str) -> str:
     """Only accept unambiguous ASCII authorities. Compare the entire origin literally."""
     if (not isinstance(url, str) or not url.isascii() or not url.isprintable()
             or len(url) > 2048 or any(c in url for c in " \\?#")):
@@ -50,8 +56,12 @@ def _origin(url: str) -> str:
 
 
 def validate_settings(settings: dict) -> dict:
-    if not isinstance(settings, dict) or set(settings) != {"declaration", "origins"}:
+    if not isinstance(settings, dict) or set(settings) - {"collections"} != {"declaration", "origins"}:
         raise DiagnosticError("[diagnostics] requires declaration and origins")
+    names = settings.get("collections", [])
+    if (not isinstance(names, list) or not all(isinstance(n, str) and NAME.fullmatch(n) for n in names)
+            or len(set(names)) != len(names)):
+        raise DiagnosticError("diagnostics.collections requires a list of distinct collection names")
     path = settings["declaration"]
     if (not isinstance(path, str) or not path.strip() or not path.isprintable()
             or Path(path).is_absolute() or not Path(path).parts or ".." in Path(path).parts):
@@ -61,7 +71,7 @@ def validate_settings(settings: dict) -> dict:
         raise DiagnosticError("Approve at least one origin in diagnostics.origins")
     seen = set()
     for origin, names in origins.items():
-        if _origin(origin) != origin or not isinstance(names, list):
+        if origin_of(origin) != origin or not isinstance(names, list):
             raise DiagnosticError("Each diagnostic origin needs a scheme and host, optional port and list of credential names")
         for name in names:
             if not isinstance(name, str) or not NAME.fullmatch(name) or name in seen:
@@ -101,28 +111,79 @@ def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _endpoints(cfg: Config) -> dict:
+def _declaration(cfg: Config) -> dict:
     if not cfg.diagnostics:
         raise DiagnosticError("No diagnostics declared for this instance")
     endpoints = read_declaration(cfg, cfg.diagnostics["declaration"], "diagnostic")
     if not endpoints:
         raise DiagnosticError("The diagnostic declaration is empty")
-    for name, spec in endpoints.items():
+    return endpoints
+
+
+def _is_collection(spec) -> bool:
+    return isinstance(spec, dict) and spec.get("kind") == "collection"
+
+
+def _refusal(cfg: Config, spec: dict, origin: str) -> str | None:
+    approvals = cfg.diagnostics["origins"]
+    if "credential" in spec and (not _text(spec["credential"]) or not NAME.fullmatch(spec["credential"])):
+        raise DiagnosticError("Invalid diagnostic credential name")
+    if origin not in approvals:
+        return "Diagnostic host, scheme or port is not approved for this instance"
+    if "credential" in spec and spec["credential"] not in approvals[origin]:
+        return "Diagnostic credential is not approved for this origin"
+    return None
+
+
+def collection(cfg: Config, name: str) -> dict:
+    """Only the collector can use these addresses. Require a separate private opt-in."""
+    if name not in (cfg.diagnostics or {}).get("collections", []):
+        raise DiagnosticError("Collection disabled")
+    spec = _declaration(cfg).get(name)
+    if (not _is_collection(spec) or set(spec) - {"kind", "read", "confirm", "credential"}
+            or not all(_text(spec.get(key)) for key in ("read", "confirm"))):
+        raise DiagnosticError("Expected a declared collection with read and confirm URLs")
+    origin = origin_of(spec["read"])
+    if (not origin.startswith("https://") or origin_of(spec["confirm"]) != origin
+            or _address(spec["read"]) == _address(spec["confirm"])):
+        raise DiagnosticError("Use distinct read and confirm URLs on the same HTTPS origin")
+    if refusal := _refusal(cfg, spec, origin):
+        raise DiagnosticError(refusal)
+    return {**spec, "origin": origin}
+
+
+def _address(url: str) -> str:
+    """Match the actual HTTP target, including the implicit root path."""
+    return origin_of(url) + (urlsplit(url).path or "/")
+
+
+def _endpoints(cfg: Config) -> dict:
+    declaration = _declaration(cfg)
+    # Don't offer a collection through a diagnostic alias, even before opt-in.
+    reserved = set()
+    for spec in declaration.values():
+        if _is_collection(spec):
+            for key in ("read", "confirm"):
+                try:
+                    reserved.add(_address(spec.get(key)))
+                except DiagnosticError:
+                    pass  # An invalid URL can't be called, even as a diagnostic.
+    endpoints = {}
+    for name, spec in declaration.items():
+        if _is_collection(spec) or name in cfg.diagnostics.get("collections", []):
+            continue
         if (not NAME.fullmatch(name) or not isinstance(spec, dict)
                 or set(spec) - {"purpose", "when", "url", "params", "credential"}
                 or not all(_text(spec.get(key)) for key in ("purpose", "when", "url"))):
             raise DiagnosticError("Each named diagnostic needs purpose, when and url, with optional params and credential")
+        if _address(spec["url"]) in reserved:
+            continue
         params = spec.setdefault("params", {})
         if not isinstance(params, dict) or not all(NAME.fullmatch(k) and _text(v) for k, v in params.items()):
             raise DiagnosticError("Diagnostic params must map parameter names to descriptions")
-        if "credential" in spec and (not _text(spec["credential"]) or not NAME.fullmatch(spec["credential"])):
-            raise DiagnosticError("Invalid diagnostic credential name")
-        origin = _origin(spec["url"])
-        approvals = cfg.diagnostics["origins"]
-        if origin not in approvals:
-            spec["refusal"] = "Diagnostic host, scheme or port is not approved for this instance"
-        elif "credential" in spec and spec["credential"] not in approvals[origin]:
-            spec["refusal"] = "Diagnostic credential is not approved for this origin"
+        if refusal := _refusal(cfg, spec, origin_of(spec["url"])):
+            spec["refusal"] = refusal
+        endpoints[name] = spec
     return endpoints
 
 
@@ -130,7 +191,7 @@ def list_endpoints(cfg: Config) -> list[dict]:
     return [{"endpoint": name, **spec} for name, spec in _endpoints(cfg).items()]
 
 
-def _token(cfg: Config, name: str) -> str:
+def token_for(cfg: Config, name: str) -> str:
     from .inspection import open_readonly
 
     path = cfg.instance_dir / TOKEN_FILE
@@ -164,22 +225,37 @@ def call(cfg: Config, endpoint: str, params: dict[str, str] | None) -> dict:
     query = urlencode(params)
     if len(query) > 4096:
         raise DiagnosticError("Diagnostic query exceeds 4096 bytes")
-    token = _token(cfg, spec["credential"]) if "credential" in spec else None
+    token = token_for(cfg, spec["credential"]) if "credential" in spec else None
+    status, body = request(spec["url"], token, query=query)
+    try:
+        text = body.decode()
+    except UnicodeError:
+        raise DiagnosticError("Diagnostic response must be UTF-8 text") from None
+    if token and token in text:
+        raise DiagnosticError("Diagnostic response withheld because it contains a credential")
+    return {"endpoint": endpoint, "status": status, "body": text}
+
+
+def request(url: str, token: str | None, *, query: str = "", limit: int = MAX_FILE,
+            confirm: list[str] | None = None, label: str = "Diagnostic") -> tuple[int, bytes]:
     # A private sm process gives the entire exchange a hard deadline, including
     # DNS, headers and a trickling body. Only stdin carries the request.
     try:
         response = subprocess.run(
             [sys.executable, "-I", "-m", "shape_manipulator.diagnostic_http"],
-            input=json.dumps([spec["url"], query, token]).encode(), env={}, timeout=TIMEOUT,
+            input=json.dumps([url, query, token, limit, confirm]).encode(), env={}, timeout=TIMEOUT,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
         )
-        result = json.loads(response.stdout)
+        header, _, body = response.stdout.partition(b"\n")
+        status, error = json.loads(header)
     except subprocess.TimeoutExpired:
-        raise DiagnosticError(f"Diagnostic request timed out after {TIMEOUT} seconds") from None
+        raise RequestError(f"{label} request timed out after {TIMEOUT} seconds", retryable=True) from None
     except (OSError, ValueError, subprocess.SubprocessError):
-        raise DiagnosticError("Diagnostic request failed") from None
-    if "error" in result:
-        raise DiagnosticError(result["error"])
-    if token and token in result["body"]:
-        raise DiagnosticError("Diagnostic response withheld because it contains a credential")
-    return {"endpoint": endpoint, **result}
+        raise RequestError(f"{label} request failed", retryable=True) from None
+    if error == "too large":
+        raise RequestError(f"{label} response exceeds the {limit // 1024} KiB limit")
+    if error == "incomplete response":
+        raise RequestError(f"Incomplete {label.lower()} response", retryable=True)
+    if error:
+        raise RequestError(f"{label} {error}", retryable=status >= 500 or status in (401, 403, 408, 425, 429))
+    return status, body
