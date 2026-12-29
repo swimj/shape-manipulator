@@ -821,8 +821,10 @@ Each saved cursor carries the full list to refresh on resume.
 Keep notice and merge cursors independent. On reload check `history_id`
 and sequence for resets. Clear affected reads before checkpointing the
 reset. Re-seed that Inbox silently. Catch changes arriving during reads.
-While awake with the window open, read the selected snapshot about every
-15 seconds until the stream delivers an event and completes replay. Refresh,
+While awake with the window open, poll only the selected snapshot until the
+stream delivers an event and completes replay. With Work visible wait five
+seconds after each successful read finishes. Wait 15 seconds after a failure
+or in other views. Keep the deadline across stream reconnects. Refresh,
 ⌘R and Retry request a real read during outages. Show progress, the new Updated
 time or a plain failure. Coalesce requests and keep good reads live through
 stream failures. Check the snapshot history against a verified project
@@ -1298,7 +1300,9 @@ connections and no role cursor changes. Keep project failures local.
 Never expose attachment paths, config files or a generic command endpoint.
 Keep stream positions separate from each project's event sequence. Save
 the changed set and positions together before sending, resume exclusively
-and require a reload outside retention. Check revocation even when idle.
+and require a reload outside retention. Wake all update streams on the
+event loop after a batch commits. Capture the signal before reading and
+recheck the log and device access every second while idle.
 Test with a disposable `SM_ROOT` and a loopback port. Leave real Tailscale
 and login checks to Justin.
 
