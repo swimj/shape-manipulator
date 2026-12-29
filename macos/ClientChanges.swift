@@ -97,7 +97,7 @@ struct DecisionEffect: Codable {
             guard let decision = PacketAction(rawValue: action), request.seen_through != nil else { return nil }
             switch decision {
             case .go, .noGo, .defer, .undefer, .dismiss, .runNext, .notUrgent: packet = decision
-            case .rebase, .land, .cancelLanding: return nil
+            case .land, .cancelLanding: return nil
             }
             review = nil
         case .handin:
@@ -253,9 +253,9 @@ enum ChangeReply {
             }
             if applied && state == "waiting" { return .success("Waiting to land. Follow progress in Work.") }
             if applied && state == "cancelled" { return .success("Landing cancelled.") }
-            if !applied && state == "pending" { return .success("A rebase is already pending.") }
+            if !applied && state == "pending" { return .success("This request is already pending.") }
             guard applied, let seq = result.seq, seq > 0 else { return .lost }
-            return .success(state == "requested" ? "Rebase requested. Check Work for progress." : "Packet decision recorded.", seq: seq)
+            return .success("Packet decision recorded.", seq: seq)
         case .handin:
             guard let value = try? JSONDecoder().decode(HandinResult.self, from: data),
                   let seq = result.seq, seq > 0,

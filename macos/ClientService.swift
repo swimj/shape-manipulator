@@ -248,7 +248,7 @@ final class ClientService: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             if replay { request.setValue("1", forHTTPHeaderField: "X-Sm-Replay") }
             request.httpBody = change.body
-            // Rebase and restart can wait for active work. A timeout, however
+            // A restart can wait for active work. A timeout, however
             // late, still needs a receipt before we can say what happened.
             #if SM_CLIENT_TESTS
             request.timeoutInterval = 1
@@ -969,7 +969,7 @@ final class ReadTransport: ObservableObject {
         }
         let change = PendingChange(id: body.request_id, project: connection.instance, target: target,
                                    body: try JSONEncoder().encode(body),
-                                   waitsForWork: body.action == "rebase" || body.restart == true,
+                                   waitsForWork: body.restart == true,
                                    delivery: delivery)
         try service.validate(change)
         do { try journal.save(change) } catch {

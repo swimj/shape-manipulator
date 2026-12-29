@@ -109,7 +109,7 @@ func decide(_ action: PacketAction, id: String = "pkt_open", note: String = "") 
     case .noGo, .dismiss: precondition(displayed() == nil)
     case .notUrgent: precondition(displayed()?.urgent == 0)
     case .runNext: precondition(displayed()?.state == "approved" && displayed()?.urgent == 0)
-    case .rebase, .land, .cancelLanding: precondition(DecisionEffect(change) == nil)
+    case .land, .cancelLanding: precondition(DecisionEffect(change) == nil)
     }
     try await until { route.unfinished(a.instance, .packet(id)) == nil }
     if action == .defer { precondition(displayed()?.group == "Deferred") }
@@ -177,8 +177,25 @@ if first {
     try await decide(.notUrgent)
     try await decide(.noGo, id: "pkt_other", note: "private-words")
     try await decide(.dismiss, id: "pkt_failed", note: "closed deliberately")
+    // A released Mac saved this confirmation before the upgrade. Recover
+    // its original bytes, including after the service loses the first reply.
+    let page = try await a.read()
+    let deadline = Date().addingTimeInterval(PendingChange.Delivery.limit)
+    let request = ChangeBody(mini_id: mini, device_id: device, history_id: page.history_id,
+                             deliver_by: Int64(deadline.timeIntervalSince1970 * 1000),
+                             action: "rebase", seen_through: page.through_seq)
+    let savedRequest = PendingChange(id: request.request_id, project: a.instance, target: .packet("pkt_rebase"),
+                                     body: try JSONEncoder().encode(request), waitsForWork: true,
+                                     delivery: .init(title: "Rebase PR", deadline: deadline))
+    try journal.save(savedRequest)
     try mark("fault", "slow")
-    try await decide(.rebase, id: "pkt_rebase")
+    let upgraded = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: directory)
+    upgraded.select(a.host, account: account)
+    let resumed = try await upgraded.service(on: a.host)!
+    try upgraded.baseline(try await resumed.get(["projects"]), from: resumed)
+    precondition(upgraded.pending.count == 1 && DecisionEffect(upgraded.pending[0]) == nil)
+    try await until { upgraded.pending.isEmpty }
+    precondition(upgraded.notices.last?.id == request.request_id && upgraded.notices.last?.needsReview == false)
 
     for connection in [a, b] {
         let row = inbox.items(for: [connection]).first { $0.notice.kind == "handin_received" }!
