@@ -18,6 +18,11 @@ SOURCE_PACKET = """(
 PROJECT_MESSAGE = """CASE WHEN e.actor='system:project'
     THEN json_extract(e.payload, '$.project_message') END AS project_message"""
 PROJECT_LABEL = "sm project · "
+ANSWER_LABELS = {
+    "answered": "Project question answered",
+    "failed": "Project research failed",
+    "waiting": "Project question waiting for Justin",
+}
 
 
 def origin(row: dict) -> dict:
@@ -59,6 +64,21 @@ WITH_SOURCE = f"""(
            {SOURCE_PACKET}, {PROJECT_MESSAGE}
     FROM handins h JOIN events e ON e.seq=h.created_seq
 )"""
+
+
+def pending(db: sqlite3.Connection) -> str:
+    """A question first needs review when automation stops, possibly long after receipt."""
+    if db.execute("PRAGMA user_version").fetchone()[0] < 60:
+        return f"(SELECT *, created_seq AS pending_seq, NULL AS problem FROM {WITH_SOURCE} WHERE state='pending')"
+    return f"""(
+        SELECT h.*, coalesce(a.exhausted_seq, r.updated_seq, h.created_seq) AS pending_seq,
+               CASE WHEN a.exhausted_seq IS NOT NULL THEN 'Project answer delivery stopped'
+                    WHEN r.state IN ('failed','capped') THEN 'Project research failed' END AS problem
+        FROM {WITH_SOURCE} h
+        LEFT JOIN project_messages a ON a.answer_for=h.id
+        LEFT JOIN research_questions r ON r.message_id=h.id
+        WHERE h.state='pending'
+    )"""
 
 
 def caption(packet: dict) -> str:

@@ -79,6 +79,7 @@ DEFAULT_PORT = 8737
 # Record outgoing values in policy_cleanup.EARLIER_DEFAULTS.
 DEFAULT_POLICY: dict[str, Any] = {
     "research_agent": "claude",
+    "auto_answer_questions": True,
     "research_thread_timeout_seconds": 1800,
     "chief_permission_mode": "auto",
     "chief_shell": True,
@@ -735,7 +736,7 @@ def from_document(path: Path, data: dict) -> Config:
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     validate_chief_permission_mode(policy.get("chief_permission_mode", DEFAULT_POLICY["chief_permission_mode"]))
-    for key in ("chief_shell", "chief_live_notices"):
+    for key in ("chief_shell", "chief_live_notices", "auto_answer_questions"):
         if not isinstance(policy.get(key, DEFAULT_POLICY[key]), bool):
             raise ValueError(f"policy.{key} must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))

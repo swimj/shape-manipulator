@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS collection_state (
 );
 CREATE TABLE IF NOT EXISTS research_questions (
     id          TEXT PRIMARY KEY,
+    message_id  TEXT UNIQUE,             -- authenticated incoming project question
     question    TEXT NOT NULL,
     refs        TEXT NOT NULL,
     agent       TEXT NOT NULL,
@@ -122,9 +123,14 @@ CREATE TABLE IF NOT EXISTS project_messages (
     request_id  TEXT UNIQUE,
     created_seq INTEGER NOT NULL,
     delivered   INTEGER NOT NULL DEFAULT 0,
-    error       TEXT
+    error       TEXT,
+    question_state TEXT,                 -- non-null only on a question
+    answer_for  TEXT UNIQUE,             -- one automatic result, including failure or opt-out
+    exhausted_seq INTEGER
 );
 CREATE INDEX IF NOT EXISTS project_thread ON project_messages(thread_id, created_seq);
+CREATE INDEX IF NOT EXISTS pending_answers ON project_messages(created_seq)
+    WHERE answer_for IS NOT NULL AND delivered=0 AND exhausted_seq IS NULL;
 CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
     text        TEXT NOT NULL,
@@ -414,7 +420,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 59
+INDEX_VERSION = 60
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -672,8 +678,11 @@ def _sync_due(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("research_asked")
 def _research_asked(conn: sqlite3.Connection, e: Event) -> None:
-    conn.execute("INSERT OR IGNORE INTO research_questions (id, question, refs, agent, created_seq, updated_seq)"
-                 " VALUES (?, ?, ?, ?, ?, ?)", (e.subject, _str(e.payload.get("question")),
+    message_id = _str(e.payload.get("message_id")) if e.actor == "system:project" else None
+    if message_id:
+        conn.execute("UPDATE handins SET state='researching' WHERE id=? AND state='pending'", (message_id,))
+    conn.execute("INSERT OR IGNORE INTO research_questions (id, message_id, question, refs, agent, created_seq, updated_seq)"
+                 " VALUES (?, ?, ?, ?, ?, ?, ?)", (e.subject, message_id, _str(e.payload.get("question")),
                  _json(_list(e.payload.get("refs"))), _str(e.payload.get("agent", "claude")), e.seq, e.seq))
 
 
@@ -717,18 +726,45 @@ def _collection_checked(conn: sqlite3.Connection, e: Event) -> None:
 @_on("project_message_created")
 def _project_message(conn: sqlite3.Connection, e: Event) -> None:
     origin = e.payload.get("project_message")
-    if isinstance(origin, dict):
-        conn.execute("""INSERT OR IGNORE INTO project_messages (id, thread_id, request_id, created_seq, delivered)
-                        VALUES (?, ?, ?, ?, ?)""",
-                     (e.subject, _str(origin.get("thread_id")), _str(e.payload.get("request_id")) or None,
-                      e.seq, int(e.kind == "handin_received")))
+    if not isinstance(origin, dict):
+        return
+    incoming = e.kind == "handin_received"
+    question = origin.get("question") is True and origin.get("reply_to") is None
+    answer = origin.get("answer") if e.actor == "system:project" else None
+    parent = _str(origin.get("reply_to")) if answer in ("answered", "failed", "waiting") else None
+    inserted = conn.execute("""
+        INSERT OR IGNORE INTO project_messages
+            (id, thread_id, request_id, created_seq, delivered, question_state, answer_for)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (e.subject, _str(origin.get("thread_id")), _str(e.payload.get("request_id")) or None,
+          e.seq, int(incoming), "waiting" if question else None, parent))
+    if not parent or not inserted.rowcount:
+        return
+    # A return receipt also proves delivery if the sender lost its confirmation.
+    conn.execute("UPDATE project_messages SET question_state=?, delivered=1, error=NULL"
+                 " WHERE id=? AND question_state IS NOT NULL", (answer, parent))
+    if incoming:
+        conn.execute("UPDATE handins SET state='update' WHERE id=?", (e.subject,))
+    else:
+        deadline = _str(e.payload.get("attachment_cleanup_at")) or None
+        conn.execute("UPDATE handins SET state=?, attachment_cleanup_at=?, cleanup_seq=?"
+                     " WHERE id=? AND state='researching'",
+                     ("answered" if answer == "answered" else "pending", deadline, e.seq if deadline else None, parent))
+        if answer == "waiting":
+            conn.execute("UPDATE research_questions SET state='skipped', updated_seq=?"
+                         " WHERE message_id=? AND state='queued'", (e.seq, parent))
 
 
 @_on("project_message_result")
 def _project_message_result(conn: sqlite3.Connection, e: Event) -> None:
-    conn.execute("""UPDATE project_messages SET delivered=?, error=?
+    exhausted = e.seq if e.payload.get("exhausted") is True else None
+    conn.execute("""UPDATE project_messages SET delivered=?, error=?, exhausted_seq=?
                     WHERE id=? AND request_id IS NOT NULL AND delivered=0""",
-                 (int(e.payload.get("delivered") is True), _str(e.payload.get("error")) or None, e.subject))
+                 (int(e.payload.get("delivered") is True), _str(e.payload.get("error")) or None, exhausted, e.subject))
+    if exhausted:
+        conn.execute("""UPDATE handins SET state='pending', attachment_cleanup_at=NULL, cleanup_seq=NULL
+                        WHERE state='answered' AND id=(SELECT answer_for FROM project_messages WHERE exhausted_seq=?)""",
+                     (e.seq,))
 
 
 @_on("handin_received")

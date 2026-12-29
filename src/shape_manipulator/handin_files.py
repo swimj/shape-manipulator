@@ -177,7 +177,7 @@ def publish(home: Path, handin_id: str, tmp: str) -> Iterator[None]:
 
 
 def cleanup_deadline(now: datetime, state: str, pinned: bool, handin: dict) -> str | None:
-    if state in ("reference", "dismissed") and not pinned and not handin["referenced_by"] and handin["attachments"]:
+    if state in ("reference", "dismissed", "answered") and not pinned and not handin["referenced_by"] and handin["attachments"]:
         return utc_iso(now + RETENTION)
     return None
 
@@ -192,7 +192,7 @@ def cleanup(store: Store, home: Path, now: datetime) -> None:
         with store.transaction():
             row = store.query_one("""
                 SELECT id, cleanup_seq, attachment_cleanup_at FROM handins
-                WHERE cleanup_seq > ? AND state IN ('dismissed', 'reference')
+                WHERE cleanup_seq > ? AND state IN ('dismissed', 'reference', 'answered')
                   AND pinned = 0 AND referenced_by = '[]' AND attachment_cleanup_at IS NOT NULL
                 ORDER BY cleanup_seq LIMIT 1
             """, (store.get_cursor(cursor),))

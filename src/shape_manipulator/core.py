@@ -110,6 +110,7 @@ class Caller:
     implementer: implementer_tools.Grant | None = None
     sync_open_seq: int | None = None
     file_grant: str | None = None  # Private launch grant for chat uploads and scratch files.
+    project_question: bool = False  # Set only from a bound background assignment.
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -413,7 +414,8 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
                    attachments: list[Path] | list[handin_files.Attachment] | None = None,
                    instance_dir: Path | None = None, research_thread: str | None = None,
                    collection: str | None = None, entry_id: str | None = None, entry_at: str | None = None,
-                   message_id: str | None = None, project_message: dict | None = None) -> str:
+                   message_id: str | None = None, project_message: dict | None = None,
+                   project_config: Config | None = None) -> str:
     """Record a hand-in, including any authenticated origin and retry identity."""
     payload = _handin_payload(summary, source, body, refs, labels)
     actor = "outside:handoff"
@@ -467,19 +469,38 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
             if attachments:
                 # Keep rollback armed through the database commit.
                 files.enter_context(handin_files.publish(home, handin_id, tmp))
-            store.append("handin_received", actor=actor, subject=handin_id, payload=payload)
+            receipt = store.append("handin_received", actor=actor, subject=handin_id, payload=payload)
+            if project_message and project_message.get("question") is True:
+                from .project_messages import receive_question
+
+                _require(project_config is not None, "Missing question destination")
+                receive_question(store, receipt, project_config)
     return handin_id
+
+
+def research_payload(question: str, refs: list[str] | None = None) -> dict:
+    _nonempty(question, "question")
+    _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) for r in refs),
+             "refs must be a list of strings")
+    payload = {"question": question, "refs": refs or []}
+    _require(len(dumps(payload).encode()) <= 16 * 1024, "question and refs exceed 16 KiB")
+    return payload
+
+
+def queue_research(store: Store, actor: str, payload: dict) -> Event:
+    with store.transaction():
+        return store.append("research_asked", actor=actor, subject=f"q-{store.max_seq() + 1}", payload=payload)
 
 
 def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[str, Any]]:
     rows = _rows(store.query(f"""
-        SELECT id, summary, source, source_packet, project_message, received_at, created_seq,
+        SELECT id, summary, source, source_packet, project_message, received_at, pending_seq,
                coalesce(json_array_length(attachments), 0) AS attachment_count
-        FROM {handins.WITH_SOURCE} WHERE state='pending' ORDER BY created_seq
+        FROM {handins.pending(store.conn)} ORDER BY pending_seq
     """))
     for row in rows:
         row["age_hours"] = round((now - datetime.fromisoformat(row.pop("received_at"))).total_seconds() / 3600, 2)
-        row["new_since_last_look"] = row.pop("created_seq") > last_look
+        row["new_since_last_look"] = row.pop("pending_seq") > last_look
     return rows
 
 
@@ -536,10 +557,12 @@ def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None
 
 def research_status(store: Store, last_look: int, *, all_answers: bool = False) -> dict[str, list[dict]]:
     groups: dict[str, list[dict]] = {"open": [], "answered": [], "stopped": []}
-    for row in store.query("SELECT id, question, agent, state, reason, updated_seq FROM research_questions"
-                           " WHERE state != 'answered' OR updated_seq > ? ORDER BY updated_seq DESC",
+    for row in store.query("SELECT id, question, agent, state, reason, updated_seq, message_id FROM research_questions"
+                           " WHERE state!='skipped' AND (state != 'answered' OR updated_seq > ?) ORDER BY updated_seq DESC",
                            (0 if all_answers else last_look,)):
         entry = dict(row)
+        if not entry["message_id"]:
+            entry.pop("message_id")
         entry["new_since_last_look"] = entry.pop("updated_seq") > last_look
         state = entry["state"]
         group = "open" if state in ("queued", "running") else "answered" if state == "answered" else "stopped"
@@ -893,11 +916,7 @@ class Core:
                      agent: str | None = None) -> dict[str, Any]:
         from . import research
 
-        _nonempty(question, "question")
-        _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) for r in refs),
-                 "refs must be a list of strings")
-        payload = {"question": question, "refs": refs or []}
-        _require(len(dumps(payload).encode()) <= 16 * 1024, "question and refs exceed 16 KiB")
+        payload = research_payload(question, refs)
         cfg = load_for_server(self.instance_dir)
         default = (cfg.policy if cfg else self.policy)["research_agent"]
         if agent is None:
@@ -908,17 +927,17 @@ class Core:
             payload["agent_override"] = True
         research.FLOW.preflight(cfg or Config(), agent)
         payload["agent"] = agent
-        with self.store.transaction():
-            id = f"q-{self.store.max_seq() + 1}"
-            ev = self.store.append("research_asked", actor=caller.actor, subject=id, payload=payload)
-        return {"id": id, "agent": agent, "state": "queued", "seq": ev.seq}
+        ev = queue_research(self.store, caller.actor, payload)
+        return {"id": ev.subject, "agent": agent, "state": "queued", "seq": ev.seq}
 
     @handle("chief")
     def research_get(self, caller: Caller, id: str) -> dict[str, Any]:
-        row = _row(self.store.query_one("SELECT id, question, refs, agent, state, run_id, report, reason"
+        row = _row(self.store.query_one("SELECT id, question, refs, agent, state, run_id, report, reason, message_id"
                                         " FROM research_questions WHERE id=?", (id,)))
         if row is None:
             raise HandleError(f"no research question {id!r}")
+        if not row["message_id"]:
+            row.pop("message_id")
         if row["report"] is not None:
             row["report"] = json.loads(row["report"])
         return row
@@ -933,6 +952,11 @@ class Core:
             _require(isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values),
                      f"{field} must be a list of non-empty strings")
         _require(len(dumps(report).encode()) <= RESEARCH_REPORT_BYTES, "report exceeds 16 KiB")
+        if caller.project_question:
+            cfg = load_for_server(self.instance_dir)
+            _require(cfg is not None, "Cannot check credentials for this report")
+            report = inspection.client_public(report, cfg)
+            _require(len(dumps(report).encode()) <= RESEARCH_REPORT_BYTES, "redacted report exceeds 16 KiB")
         with self.store.transaction():
             assigned = self.store.query_one("SELECT report FROM research_questions WHERE id=? AND state='running'"
                                             " AND run_id=? AND expires_at>?", (id, caller.actor.removeprefix("research:"),
@@ -1296,10 +1320,10 @@ class Core:
     @handle("chief", writes=True)
     def project_send(self, caller: Caller, request_id: str, recipient: str | None = None,
                      reply_to: str | None = None, summary: str | None = None, body: str | None = None,
-                     attachments: list[str] | None = None) -> dict:
+                     attachments: list[str] | None = None, question: bool = False) -> dict:
         from .project_messages import send
 
-        return send(self, caller, request_id, recipient, reply_to, summary, body, attachments)
+        return send(self, caller, request_id, recipient, reply_to, summary, body, attachments, question)
 
     @handle("chief")
     def project_history(self, caller: Caller, id: str | None = None) -> list[dict]:
@@ -1673,6 +1697,7 @@ class Core:
             held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact,
                                                         start("chief:revisits"))
             if caller.role == "chief":
+                from . import project_messages
                 from .research_threads import list_threads
 
                 collections = handins.collection_status(self.store.conn, settings)
@@ -1696,6 +1721,8 @@ class Core:
                     (start("chief:pr_feedback"),)))
                 questions = research_status(self.store, start("chief:research"),
                                             all_answers=peek and since_seq is None)
+                exchanges = project_messages.question_status(self.store, start("chief:research"),
+                                                             all_answers=peek and since_seq is None)
                 if acknowledge:
                     self.store.set_cursor("chief:app_actions", through)
                     self.store.set_cursor("chief:pr_feedback", through)
@@ -1799,6 +1826,9 @@ class Core:
             for group in (questions or {}).values():
                 for entry in group:
                     _preview(entry, "question", "reason")
+            if questions is not None:
+                for entry in exchanges:
+                    _preview(entry, "summary", "question", "answer")
             for entry in (inbox or []) + (sources or []):
                 _preview(entry, "summary", "source")
         if plan:
@@ -1821,6 +1851,7 @@ class Core:
         if questions is not None:
             result["research"] = questions
             result["research_threads"] = threads
+            result["project_questions"] = exchanges
         if service_status is not None:
             result["service"] = service_status
         if caller.role == "chief" and (context := project_context.status(self.store, settings.project or self.project)):

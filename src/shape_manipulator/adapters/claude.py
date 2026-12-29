@@ -18,7 +18,7 @@ from ..inspection import public_identifier
 from . import Flow, Grant, Model, ToolNames, resolve
 
 FLOWS = {"headless"}
-CAPABILITIES = {"web search", "published code", "packet files", "named sm tools"}
+CAPABILITIES = {"web search", "offline", "published code", "packet files", "named sm tools"}
 WEB_TOOLS = ["WebSearch", "WebFetch"]
 FILE_TOOLS = ["mcp__packet_files__read", "mcp__packet_files__search"]
 MODEL_ID = r"(?:opus|sonnet|haiku|fable|claude-[a-zA-Z0-9][a-zA-Z0-9._-]*)(?:\[1m\])?"
@@ -109,9 +109,13 @@ def tool_names(code: Path | None, *, attachments: bool = False) -> ToolNames:
 
 def configure(cfg: Config, plan: agents.RunPlan, flow: Flow, grant: Grant, guidance: str) -> None:
     code = grant.published
+    files = grant.packet_files
+    if code and "offline" in flow.capabilities:
+        files = dict(files, args=[*files["args"], "--published", str(code)])
+        code = None  # No built-in file or directory grant for outside questions.
     plan.mcp_servers = {
         "sm": {"type": "http", "url": cfg.mcp_url, "headers": {"Authorization": f"Bearer {grant.bearer}"}},
-        "packet_files": grant.packet_files,
+        "packet_files": files,
     }
     home = plan.cwd.parent
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(chief_copy.memory_dir(home)),
@@ -123,7 +127,9 @@ def configure(cfg: Config, plan: agents.RunPlan, flow: Flow, grant: Grant, guida
         "hooks": {"PreToolUse": [{"matcher": "^(Read|Grep|Glob)$",
                                  "hooks": [{"type": "command", "command": read_guard}]}]},
     }
-    allowed = [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *(f"mcp__sm__{name}" for name in grant.handles)]
+    # Outside questions use only the same scoped MCP reader as Codex.
+    builtins = [*agents.READ_TOOLS, *WEB_TOOLS] if "web search" in flow.capabilities else []
+    allowed = [*builtins, *FILE_TOOLS, *(f"mcp__sm__{name}" for name in grant.handles)]
     definition = {"description": "Submit the assigned background report.", "omitClaudeMd": True, "tools": allowed,
                   "prompt": guidance}
     assert plan.settings
@@ -132,7 +138,7 @@ def configure(cfg: Config, plan: agents.RunPlan, flow: Flow, grant: Grant, guida
         "--mcp-config", str(plan.mcp_path), "--no-session-persistence", "--disable-slash-commands",
         "--permission-mode", "dontAsk", "--settings", json.dumps(settings),
         "--agents", json.dumps({"investigator": definition}), "--agent", "investigator",
-        "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]), "--allowedTools", *allowed,
+        "--tools", ",".join(builtins), "--allowedTools", *allowed,
         "--max-turns", str(flow.max_responses), "--output-format", "json",
     ]
     plan.private_output = True

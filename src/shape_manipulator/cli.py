@@ -331,6 +331,18 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             out.append(f"  {thread['title']}  ({thread['first_turn']}{reason})  "
                        f"{thread['join_command'] or 'closed'}")
         out.append("")
+    from .project_messages import question_status
+
+    if exchanges := question_status(store, store.get_cursor("chief:research"), all_answers=True):
+        out.append("Project questions")
+        for row in exchanges:
+            route = f"{row['sender']} → {row['recipient']}"
+            out.append(f"  {row['id']}  {row['summary']}  ({route} · {row['state']} · {row['delivery']})")
+            if row["answer"]:
+                out.append(f"      {row['answer_id']}  {row['answer'][:240]}")
+            if row["error"]:
+                out.append(f"      {row['error']}")
+        out.append("")
     research = research_status(store, store.get_cursor("chief:research"), all_answers=True)
     for group, heading in (("open", "Open research"), ("answered", "Answered research"), ("stopped", "Stopped research")):
         if research[group]:
@@ -2345,7 +2357,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("key", nargs="?", type=_config_key,
                    help="shaper and hold rules listed below, project.merge_policy, policy.handoff_lanes, "
                         "policy.chief_permission_mode (auto or manual), "
-                        "policy.chief_shell and policy.chief_live_notices (true or false), "
+                        "policy.chief_shell, policy.chief_live_notices and policy.auto_answer_questions (true or false), "
                         "policy.chief_idle_seconds, policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
