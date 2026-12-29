@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import (
-    actions, arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
+    actions, arcs, checkins, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
     merge_checks, pr_checks, project_context, release_visions, replies, upgrade_pending,
 )
 from .chief_events import APP_ACTION_BY_EVENT
@@ -72,7 +72,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"additions", "evidence", "referenced_by", "restack_job", "check_fix", "landing", "implementer", "refs", "labels", "item_ids",
+JSON_COLUMNS = {"handback", "additions", "evidence", "referenced_by", "restack_job", "check_fix", "landing", "implementer", "refs", "labels", "item_ids",
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
@@ -253,7 +253,7 @@ def packet_steers(store: Store, packet_id: str) -> list[dict[str, Any]]:
 
 
 BLOCKED_WITHOUT_TENSION = """
-    FROM packets p WHERE p.state = 'blocked' AND p.execution = 'handoff'
+    FROM packets p WHERE p.state = 'blocked' AND p.execution = 'handoff' AND p.joined=0
     AND ((p.thread_id IS NOT NULL AND p.worktree IS NOT NULL) OR p.stop_reason = 'parent_closed')
     AND p.question IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)
@@ -676,7 +676,7 @@ class Core:
         fields = "*"
         if current:
             fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job, landing,
-                worktree, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
+                worktree, thread_id, handback, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
                 {", ".join(SHELF_FIELDS)},
                 {replies.stage_sql()} AS reply_stage"""
         p = _row(self.store.query_one(f"SELECT {fields} FROM packets p WHERE id = ? OR handle = ?", (ref, ref.lower())))
@@ -786,6 +786,12 @@ class Core:
     def _route(self, packet: dict) -> str:
         return packet["route"] or packet_route_name(packet, self._settings().route_settings)
 
+    def _review(self, p: dict) -> dict:
+        stage = (p.get("handback") or {}).get("stage")
+        if stage not in ("queued", "user", "running"):
+            return {}
+        return {"review": stage, **checkins.details(p, self.project.get("name") or self._settings().name)}
+
     def _summary(self, p: dict[str, Any]) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
@@ -795,13 +801,14 @@ class Core:
         )
         if p["state"] == "shelved":
             keys += (*SHELF_FIELDS, "pr_state")
-        return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p),
+        return {**{k: p.get(k) for k in keys}, **self._review(p), "route": self._route(p), "feedback_stage": feedback_stage(p),
                 "restack_note": conflicts.restack_note(self.store.query, p)}
 
     def _compact_packet(self, p: dict) -> dict:
         keys = ("id", "handle", "title", "state", "size", "execution", "revision_kept_go")
         entry = {key: p[key] for key in keys}
         entry["route"] = self._route(p)
+        entry.update(self._review(p))
         if p["state"] == "shelved":
             entry.update({k: p[k] for k in (*SHELF_FIELDS, "pr_url", "pr_state")})
             return _preview(entry, "title", "shelve_reason")
@@ -1802,6 +1809,7 @@ class Core:
             "fast_lane_in_review": [
                 summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
+            "check_ins": [stopped_summary(p) for p in blocked if p["stop_reason"] == "check_in"],
             "ready_for_you": [summary(p) if compact else {**summary(p), "plan": p["question"]} for p in blocked
                               if p["stop_reason"] == "plan_ready"],
             "with_shaper": [summary(p) for p in discussions if p["discussion_owner"] == "shaper"],
@@ -1813,12 +1821,12 @@ class Core:
             "failed": [summary(p) for p in self._packets(("failed",))],
             "blocked": [
                 stopped_summary(p) for p in blocked
-                if p["stop_reason"] != "plan_ready" and p["reply_stage"] not in replies.LABELS
+                if p["stop_reason"] not in ("plan_ready", "check_in", "handback") and p["reply_stage"] not in replies.LABELS
             ],
             "awaiting_resume": [
                 {**summary(p), "reply_label": replies.LABELS[p["reply_stage"]]}
                 for p in blocked if p["reply_stage"] in replies.LABELS
-            ],
+            ] + [{**summary(p), "reply_label": p["question"]} for p in blocked if p["stop_reason"] == "handback"],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
             "lesson_proposals": lessons.proposals(self.store, settings.policy["lesson_issue_repo"], self.project),
@@ -1887,6 +1895,7 @@ class Core:
     def _current_packet(self, p: dict) -> dict:
         state = p["state"]
         entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
+        entry.update(self._review(p))
         if p["landing"]:
             entry["landing"] = p["landing"]
         if p["check_fix"]:
@@ -1938,6 +1947,7 @@ class Core:
         p["route"] = self._route(p)
         if view == "current":
             return self._current_packet(p)
+        p.update(self._review(p))
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["pr_feedback"] = _rows(self.store.query(FEEDBACK_HISTORY + " AND f.subject=? ORDER BY f.seq", (p["id"],)))
         p["steers"] = packet_steers(self.store, p["id"])
@@ -2079,6 +2089,27 @@ class Core:
             ev = self.store.append("packet_dismissed", actor=caller.actor, subject=p["id"], ts=utc_iso(self.clock()),
                                    payload={"note": note})
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "dismissed", "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def handoff_control(self, caller: Caller, id: str, action: str) -> dict:
+        """Explicit ownership changes. Neither action resolves questions or grants landing approval."""
+        from . import codex_app
+        from .dispatch import CommandError
+
+        _require(action in ("step_in", "hand_back"), "Choose step_in or hand_back")
+        p = self._packet(id)
+        _require(checkins.eligible(p), "Requires a live Codex hand-off")
+        cfg = self._settings()
+        try:
+            if action == "step_in":
+                checkins.step_in(cfg, self.store, p, caller.actor)
+            else:
+                checkins.request(cfg, self.store, p, manual=True)
+        except (codex_app.AppServerError, CommandError, LockBusy, OSError, ValueError) as exc:
+            raise HandleError(str(exc) or "The thread is busy. Try again in a moment.") from exc
+        current = self._packet(id)
+        return {"id": p["id"], "state": current["state"], "seq": current["updated_seq"],
+                "message": current["question"], **self._review(current)}
 
     @handle("chief", writes=True)
     def packet_shelve(self, caller: Caller, id: str, reason: str, place: str | None = None) -> dict:
@@ -2573,7 +2604,7 @@ class Core:
             "linked_items": linked_items,
             "held_not_due": held_not_due,
             "packets": [{**p, "route": packet_route_name(p, routes)} for p in packets
-                        if p["state"] != "blocked" or p["stop_reason"] == "plan_ready"],
+                        if p["state"] != "blocked" or p["stop_reason"] in ("plan_ready", "check_in", "handback")],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),
             "newly_resolved": [
@@ -2805,7 +2836,7 @@ class Core:
 
     def _blocked_thread(self, packet_id: str) -> dict[str, Any]:
         p = self._packet(packet_id)
-        _require(p["state"] == "blocked" and p["execution"] == "handoff" and (p["stop_reason"] == "parent_closed" or
+        _require(p["state"] == "blocked" and not p["joined"] and p["execution"] == "handoff" and (p["stop_reason"] == "parent_closed" or
                  (p["thread_id"] and p["worktree"])),
                  "reply requires a blocked hand-off packet with a Codex thread and worktree")
         return p

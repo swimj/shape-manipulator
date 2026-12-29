@@ -40,6 +40,13 @@ for kind in BannerKind.allCases {
 var plan = notice(1, "run_blocked", reply: true)
 plan.execution = "attached"
 precondition(BannerKind.forNotice(plan) == .plan)
+var review = notice(1, "run_blocked", reply: true, packet: "layout")
+review.reference = "codex://threads/01a2c228-b59a-7c11-8125-ad7623e7b316"
+review.detail = "Compare layouts"
+let reviewBanner = Banner.arrivals([review], waiting: [1], for: b).first!
+precondition(reviewBanner.kind == .checkIn && reviewBanner.body.contains("Compare layouts"))
+review.reference = "codex://threads/../other"
+precondition(review.checkInLink == nil)
 var sync = notice(2, "sync_due")
 sync.actionable = false
 precondition(Banner.arrivals([sync], waiting: [], for: b).isEmpty)

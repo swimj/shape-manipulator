@@ -171,7 +171,9 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished','merge_check_failed') OR e.kind LIKE 'service_%'
                     THEN e.payload WHEN e.kind='handin_received' THEN json_extract(e.payload,'$.project_message.answer') END AS detail,
                CASE WHEN e.kind='packet_proposed' THEN json_extract(e.payload,'$.go_on_clear') END AS fast,
-               CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question
+               CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question,
+               CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.stop_reason') END AS stop_reason,
+               p.thread_id
         FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
@@ -221,6 +223,8 @@ def notice_label(row: sqlite3.Row) -> str | None:
         return None
     if kind == "pr_feedback_finished":
         return _feedback_notice(json.loads(row["detail"]))
+    if kind == "run_blocked" and row["stop_reason"] == "check_in":
+        return "Check-in in Codex"
     if kind == "run_blocked" and row["execution"] == "attached":
         return "Attached plan ready for you"
     return PACKET_NOTICE_LABELS.get(kind) or FEED_LABELS.get(kind)
@@ -238,7 +242,7 @@ def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
         UNION ALL
         SELECT blocked_seq FROM packets p
         WHERE state='blocked' AND NOT ({replies.queued_sql(db)})
-          AND ((execution='handoff' AND joined=0 AND trim(question)<>'')
+          AND ((execution='handoff' AND (joined=0 OR stop_reason='check_in') AND trim(question)<>'')
             OR (execution='attached' AND stop_reason='plan_ready'))
         UNION ALL
         SELECT (SELECT max(seq) FROM events WHERE subject=p.id AND kind='pr_feedback_finished')
@@ -303,10 +307,16 @@ def _actionable_seqs(db: sqlite3.Connection) -> list[int]:
     return [seq for (seq,) in rows if seq is not None]
 
 
+def _check_in_fields(row: sqlite3.Row) -> dict:
+    if row["stop_reason"] != "check_in":
+        return {}
+    return {"reference": f"codex://threads/{row['thread_id']}", "detail": (row["question"] or "")[:1200]}
+
+
 def _banner_fields(db: sqlite3.Connection, row: sqlite3.Row, actionable: set[int]) -> dict:
     kind = row["kind"]
     if kind == "run_blocked":
-        return {"execution": row["execution"]}
+        return {"execution": row["execution"], **_check_in_fields(row)}
     if kind in ("pr_merge_blocked", "sync_due"):
         return {"actionable": row["seq"] in actionable}
     if kind == "packet_revised":
@@ -359,6 +369,7 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
                 "seq": row["seq"], "ts": row["ts"], "kind": row["kind"], "project": project,
                 "packet_id": row["subject"] if row["handle"] else None,
                 "handle": row["handle"], "title": row["title"], "line": label, "class": "needs_reply",
+                **_check_in_fields(row),
             })
 
     stops = {(item["packet_id"], item["seq"]) for item in items if item["kind"] == "run_blocked"}

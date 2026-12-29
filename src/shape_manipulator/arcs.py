@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 PLAN_FIELDS = {"in_scope", "out_of_scope", "stages", "current"}
 LINK_FIELDS = ("vision", "vision_path", "coverage")
 # Read the same membership before a release in the projector and on every policy check.
-PACED_PACKET = """(execution='attached' OR hands_on) AND state IN
+PACED_PACKET = """(execution='attached' OR hands_on) AND stop_reason IS NOT 'check_in'
+    AND stop_reason IS NOT 'handback' AND state IN
     ('approved','queued','running','blocked','pr_open','merge_blocked','proposed','discuss')"""
 RESERVED = {"side", "after", "current", "later", "open", "start"}
 

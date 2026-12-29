@@ -155,6 +155,9 @@ project codebases ("codelines") and manages the work that flows into them:
   with a short explanation. Require at least one merged part and no live parts.
   The shaper has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
+  For one quick choice, suggest a Codex hand-off with a `## Check-in`
+  section naming the stop and what to show. Reserve attached for ongoing
+  collaboration or Justin's explicit choice. See [check-ins](docs/spec.md#codex-check-ins).
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
   For both modes, the rationale names the route and explains why. Use `default` for everyday
   work or when in doubt. Choose `complex` when design choices affect invariants such as
@@ -255,6 +258,9 @@ project codebases ("codelines") and manages the work that flows into them:
   never approval. Raise what needs him, what he's waiting for and what bears
   on the conversation. Verify questions are still open. Keep routine news quiet.
   Reserve a timed check and at most one follow-up for a specific expected result.
+  For `status.check_ins` give him the thread title, link and what to look at.
+  Keep the discussion in Codex. On his explicit word `handoff_control` can
+  `step_in` again or `hand_back` a joined hand-off. Neither approves landing.
   For an attached plan the terminal chief gives him `sm -i <project> attach <handle>`.
   The hosted chief points him to Work in the Mac app.
 - **Syncs** follow [the sync contract](docs/spec.md#sync-conversations).
@@ -1951,6 +1957,7 @@ sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, 
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
+sm -i <project> hand-back <handle> # return a joined hand-off after review
 sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a stop
 sm -i <project> land <pr> [<pr> ...]  # handles, numbers or links with open parents. Use one for --cancel
 sm -i <project> complete-merges  # write pending summaries in merge order
@@ -2289,6 +2296,19 @@ before pressing `q` at the menu to archive the thread and remove the test data.
 On 0.167.2 a fresh app-server can call `thread/archive` with the thread ID. The thread leaves
 the active list and `thread/read` still returns its turns. An archive error goes to the log.
 
+**Check-ins.** The implementer ends its named stop with `SM_CHECK_IN` on
+the first line and options and viewing instructions below. Prepare static
+images in the checkout and launch any detached, expiring loopback preview
+before the stop. Keep app permissions unchanged. Discuss and adjust there.
+When Justin is happy the agent replies only `SM_REVIEW_COMPLETE` and stops.
+Harvest reads only the packet's latest completed assistant reply. Keep the
+stop joined, out of shaper questions and free of both lane and attention
+limits. A queued return waits for Codex's writer and the terminal lock.
+Recheck thread, checkout and completed turn before continuing. Reuse the
+reply receipt across crashes. Only the continuation commits, pushes and
+delivers or updates the PR. Verify the PR against the checkout before
+restoring ordinary handling. Test with `tests/test_checkins.py`.
+
 **Terminal attach.** Use `sm -i <project> attach <handle-or-id>`. It restores an archived hand-off
 with `thread/unarchive`, records the join and resumes the recorded harness in the packet worktree.
 Codex 0.167.2 requires restoration before resume. An attached plan goes to Justin in that thread.
@@ -2329,6 +2349,11 @@ recap first. Only a successful launch can record `run_joined` with the matching
 as hands-on even at capacity. Replay uses the events alone.
 
 **Joining from the Codex desktop or phone app**
+
+For a check-in, follow the `codex://threads/<id>` link on the mini. No terminal
+or detach step is needed. A joined hand-off can also return with
+`sm -i <project> hand-back <handle>`. Keep attached work with Justin.
+For a terminal transfer to the app, use these steps.
 
 1. Run `sm -i <project> attach <handle>` in a terminal on the Mac mini.
 2. Type `/app` in the resumed Codex session to open the thread in the mini's desktop app.

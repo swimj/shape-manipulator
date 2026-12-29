@@ -117,7 +117,7 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id", "pr_checks": "id",
-                "pr_rebase": "id", "pr_feedback": "id",
+                "pr_rebase": "id", "pr_feedback": "id", "handoff_control": "id",
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
                 "packet_shelve": "id", "packet_move_shelved": "id", "packet_drop_shelved": "id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
@@ -227,12 +227,14 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
         ("discuss", lambda p: p["discussion_owner"] == "human", "Flagged by the shaper for your input", None),
         ("discuss", lambda p: p["discussion_owner"] == "shaper", "Waiting on shaper", None),
+        ("blocked", lambda p: p["stop_reason"] == "check_in", "Needs you · check-in in Codex", None),
+        ("blocked", lambda p: p["stop_reason"] == "handback", "Review complete · waiting to resume", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
         ("blocked", lambda p: p["reply_stage"] in replies.LABELS, "Queued", None),
         ("blocked", lambda p: replies.issue(p), "Needs you · answered hand-off", None),
         ("blocked", lambda p: p["stop_reason"] == "parent_closed" and not p["reply_stage"],
          "Needs you · parent PR closed", None),
-        ("blocked", lambda p: p["stop_reason"] not in ("plan_ready", "parent_closed") and not p["reply_stage"],
+        ("blocked", lambda p: p["stop_reason"] not in ("plan_ready", "parent_closed", "check_in", "handback") and not p["reply_stage"],
          "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("merge_blocked", None, "Needs you · hand-off PR still open", None),
@@ -450,10 +452,14 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             elif state == "blocked":
                 q = " ".join((p.get("question") or "").split())
                 out.append(f"      said: {q[:200] + ('…' if len(q) > 200 else '') if q else '(see the thread)'}")
-                if p.get("thread_id") and p["execution"] == "handoff":
+                if p["stop_reason"] in ("check_in", "handback"):
+                    out.append(f"      sm: {p['title']} · codex://threads/{p['thread_id']}")
+                elif p.get("thread_id") and p["execution"] == "handoff":
                     out.append(f"      answer the shaper's question in `sm -i {name} chief`")
                 elif not p.get("thread_id") and p.get("worktree"):
                     out.append(f"      worktree: {p['worktree']}")
+            if p["joined"] and p["execution"] == "handoff" and p["stop_reason"] != "handback" and state != "shelved":
+                out.append(f"      with you · return with `sm -i {name} hand-back {p['handle']}`")
             if p.get("thread_id") and p.get("worktree") and state in ("running", "blocked", "merge_blocked", "failed"):
                 out.append(f"      join with `{cfg.attach_command(p['handle'])}`")
             if p.get("pr_url"):
@@ -2023,11 +2029,17 @@ def _plan_startup_failed(cfg: config.Config, packet: dict, client: subprocess.Po
         implementer.app_server_argv(cfg), Path(packet["worktree"]), packet["thread_id"], turn)
 
 
-def _record_join(store: Store, packet: dict) -> None:
+def _record_join(store: Store, packet: dict, after_turn: str | None = None) -> None:
+    from . import checkins
+
     payload = {"thread_id": packet["thread_id"]}
+    if after_turn:
+        payload["after_turn"] = after_turn
     if packet["state"] == "shelved":
         payload["shelved_seq"] = packet["shelved_seq"]
     store.append("run_joined", actor="human:attach", subject=packet["id"], payload=payload)
+    if (packet["handback"] or {}).get("stage") in ("queued", "running"):
+        checkins.pause(store, packet, "human:attach", after_turn)
 
 
 def _start_waiting(cfg: config.Config, store: Store, packet: dict, session: ExitStack, lock_fd: int) -> subprocess.Popen:
@@ -2162,8 +2174,24 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
             return _failure(args, 2, exc, "error: ", "Could not join the research thread")
 
 
+def cmd_hand_back(args: argparse.Namespace) -> int:
+    from . import checkins, launchd
+    from .codex_app import AppServerError
+
+    try:
+        cfg = config.load()
+        with closing(_store(cfg)) as store:
+            packet = Core(store)._packet(args.packet)
+            checkins.request(cfg, store, packet, manual=True)
+        launchd.kick_dispatcher(cfg.instance_dir or cfg.db_path.parent)
+        print(f"{packet['handle']}: hand-back queued. sm will wait for Codex to release the thread.")
+        return 0
+    except (OSError, ValueError, AppServerError) as exc:
+        return _failure(args, 2, exc, "error: ", "Could not hand back the packet")
+
+
 def cmd_attach(args: argparse.Namespace) -> int:
-    from . import implementer
+    from . import checkins, codex_app, implementer
     from .agents import locked
     from .codex_app import AppServerError
     from .core import holds_handoff_lane
@@ -2194,9 +2222,19 @@ def cmd_attach(args: argparse.Namespace) -> int:
                         client = _start_waiting(cfg, store, packet, session, lock.f.fileno())
                     else:
                         argv = _resume_command(cfg, store, packet)
+                        after = None
+                        if checkins.eligible(packet):
+                            try:
+                                turn = codex_app.latest_turn(implementer.app_server_argv(cfg), instance_dir, packet["thread_id"])
+                                after = turn["id"] if turn else None
+                            except (OSError, AppServerError, KeyError, TypeError):
+                                pass  # Keep the terminal fallback even if history is unavailable.
+                            hint = f"Ask Codex to reply with exactly {checkins.SIGNAL}, or " if after else ""
+                            print(f"To return this hand-off: {hint}run sm -i {cfg.name} hand-back {packet['handle']}.",
+                                  file=sys.stderr)
                         with store.transaction():
                             held_lane = holds_handoff_lane(store, packet["id"])
-                            _record_join(store, packet)
+                            _record_join(store, Core(store)._packet(packet["id"]), after)
                 if held_lane:
                     nudge_if_waiting(store, instance_dir)
             if client is not None:
@@ -2541,6 +2579,9 @@ def build_parser() -> argparse.ArgumentParser:
                 description=f"Join the packet in a terminal on the mini. Shelved work resumes with a recap. {app_help}")
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_attach)
+    p = command("hand-back", "one instance", "return a joined Codex hand-off for one continuation")
+    p.add_argument("packet", help="packet handle or full id")
+    p.set_defaults(func=cmd_hand_back)
 
     command("record-chief", "one instance", "record chief usage and backfill transcript measurements"
             ).set_defaults(func=cmd_record_chief)

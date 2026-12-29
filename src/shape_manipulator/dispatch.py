@@ -31,7 +31,7 @@ from threading import Lock
 from typing import Any, Callable
 from uuid import uuid4
 
-from . import agents, config, conflicts, implementer, launchd, merge_completion, project_context, upgrade_pending
+from . import agents, checkins, config, conflicts, implementer, launchd, merge_completion, project_context, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import Config
@@ -209,14 +209,28 @@ def next_packet(store: Store, active: Collection[str] = (), *, independent_only:
 
 def pending_reply(store: Store, attempted: Collection[int] = (), *, lanes: int = 1,
                   ordinary_only: bool = False) -> dict[str, Any] | None:
-    return _row(store.query_one(f"""
+    free = _free_lanes(store, lanes) > 0
+    args = (json.dumps(list(attempted)), not ordinary_only, free)
+    pending = _row(store.query_one(f"""
         SELECT a.* FROM packet_amendments a JOIN packets p ON p.id = a.packet_id AND p.blocked_seq = a.blocked_seq
-        WHERE a.seq NOT IN (SELECT value FROM json_each(?))
+        WHERE p.joined=0 AND a.seq NOT IN (SELECT value FROM json_each(?))
           AND (? OR ({NEEDS_HANDOFF_LANE}))
           AND ((p.state = 'blocked' AND (? OR NOT ({NEEDS_HANDOFF_LANE})))
                OR (p.state = 'running' AND p.run_id = a.run_id))
         ORDER BY a.seq LIMIT 1
-    """, (json.dumps(list(attempted)), not ordinary_only, _free_lanes(store, lanes) > 0)))
+    """, args))
+    if pending:
+        return pending
+    # A review has no tension or human answer. It shares the reply scheduler and receipt.
+    return _row(store.query_one("""
+        SELECT id AS packet_id, blocked_seq AS seq, json_extract(handback,'$.run_id') AS run_id,
+               1 AS is_handback, '' AS reply
+        FROM packets WHERE execution='handoff' AND blocked_seq NOT IN (SELECT value FROM json_each(?))
+          AND (? OR urgent=0)
+          AND ((state='blocked' AND joined=1 AND json_extract(handback,'$.stage')='queued' AND (? OR urgent))
+            OR (state='running' AND joined=0 AND json_extract(handback,'$.stage')='running'))
+        ORDER BY blocked_seq LIMIT 1
+    """, args))
 
 
 def _pending_conflict(store: Store, active: Collection[str]) -> dict[str, Any] | None:
@@ -442,6 +456,17 @@ def _orphaned_kickoffs(store: Store, instance_dir: Path) -> Iterator[tuple[Row, 
                 yield packet, trace
 
 
+def _review_branch(wt: str | None, base: str, cmd: Cmd) -> dict[str, str]:
+    if wt:
+        try:
+            branch = cmd(["git", "branch", "--show-current"], cwd=Path(wt)).strip()
+            if branch and branch != base:
+                return {"review_branch": branch}
+        except (OSError, CommandError):
+            pass  # Keep the notice. A missing checkout blocks hand-back.
+    return {}
+
+
 def _recover_outcome(cfg: Config, instance_dir: Path, packet: Row) -> tuple[str, dict] | None:
     reason = "Dispatcher exited before recording the hand-off outcome."
     if packet["thread_id"]:
@@ -475,8 +500,18 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
             if not wt:
                 wt = find_run_worktree(proj, trace, pid, cmd, exclusive=False)
             target = replace(proj, base=packet["base_branch"] or proj.base)
-            prs = find_prs(target, pid, wt, [], cmd, base_commit=packet["base_commit"]) if wt else []
-            outcome = None if prs else _recover_outcome(cfg, instance_dir, packet)
+            reviewing = checkins.named(packet["body_md"])
+            outcome = _recover_outcome(cfg, instance_dir, packet) if reviewing else None
+            if outcome and outcome[0] == "run_blocked" and (review := checkins.stop(packet["body_md"], outcome[1]["question"])):
+                outcome[1].update(stop_reason="check_in", question=review, thread_id=packet["thread_id"],
+                                  **_review_branch(wt, target.base, cmd))
+                prs = []
+            else:
+                prs = find_prs(target, pid, wt, [], cmd, base_commit=packet["base_commit"]) if wt else []
+                if prs:
+                    outcome = None
+                elif not reviewing:
+                    outcome = _recover_outcome(cfg, instance_dir, packet)
             if not prs and not outcome:
                 return f"{pid}: Codex turn still in progress"
             with store.transaction():
@@ -494,6 +529,8 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
             _wake_after_merge(instance_dir, wake)
         if kind == "pr_merge_blocked":
             notify_merge_blocked(cfg, packet, payload)
+        if kind == "run_blocked" and payload.get("stop_reason") == "check_in":
+            return _notify_check_in(cfg, packet, payload["question"])
         if kind == "run_blocked":
             agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {_brief(payload['question'])}")
         else:
@@ -572,7 +609,10 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                     assert packet is not None
                     if packet["base_branch"]:
                         proj = replace(proj, base=packet["base_branch"])
-                    if packet["state"] == "blocked":
+                    if amendment.get("is_handback") and packet["state"] == "blocked":
+                        # Do not take ownership or a lane until Codex has granted its writer.
+                        amendment["context_version"] = project_context.version(store)
+                    elif packet["state"] == "blocked":
                         amendment["context_version"] = project_context.version(store)
                         store.append("run_resumed", actor=actor, subject=packet["id"],
                                      payload={"run_id": amendment["run_id"], "base_commit": packet["start_commit"],
@@ -655,6 +695,7 @@ def dispatch_once(
                   run_agent=run_agent, worktree_setup=Lock())
     active: dict[Future[str], str] = {}
     attempted: set[int] = set()
+    review_retries: dict[int, tuple[str, float]] = {}
     retry_later: set[str] = set()
     route_retries: dict[str, float] = {}
     conflict_retries: dict[str, tuple[float, float]] = {}  # packet -> (deadline, delay)
@@ -672,6 +713,12 @@ def dispatch_once(
             try:
                 unavailable = retry_later.union(active.values())
                 now = time.monotonic()
+                # An app may hold its writer briefly after Justin leaves. A long-running
+                # sibling can keep this dispatcher alive through many harvest ticks.
+                for seq, (pid, deadline) in tuple(review_retries.items()):
+                    if deadline <= now and pid not in active.values():
+                        attempted.discard(seq)
+                        del review_retries[seq]
                 unavailable.update(pid for pid, (deadline, _) in conflict_retries.items() if deadline > now)
                 claim = _claim_next(cfg, store, instance_dir, actor, unavailable, attempted,
                                     check_route=run_agent is None and agents.is_app_server(cfg),
@@ -691,6 +738,8 @@ def dispatch_once(
                     if claim.amendment:
                         # A disconnected reply is recovered on the next invocation.
                         attempted.add(claim.amendment["seq"])
+                        if claim.amendment.get("is_handback"):
+                            review_retries[claim.amendment["seq"]] = (pid, now + 30)
                     continue
             except _RouteWait as exc:
                 print(exc, flush=True)
@@ -756,6 +805,11 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 launchd.kick_worker(instance_dir, "harvester")
             implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
         return result
+    handback = bool(amendment and amendment.get("is_handback"))
+    strict_pr = handback or (packet.get("handback") or {}).get("stage") == "verify"
+    if strict_pr:
+        from .restack import Restack
+        stack = Restack(proj, store, instance_dir, cmd, actor)
     before = None  # only harnesses that make their own worktree need a before/after comparison
     exclusive = False
     queued_seq = None if amendment else packet["updated_seq"]
@@ -776,6 +830,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         cwd = Path(packet["worktree"])
     else:
         try:
+            if packet["execution"] == "handoff" and checkins.named(packet["body_md"]) and not agents.is_app_server(cfg):
+                raise CommandError("a check-in needs the Codex app-server implementer")
             if packet["execution"] == "attached" and not agents.is_app_server(cfg):
                 raise CommandError("attached planning requires a resumable implementer (codex app-server)")
             with worktree_setup:
@@ -818,11 +874,29 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     kickoff_settings = claim.kickoff
 
+    def check_handback(*, claiming: bool = False) -> None:
+        if not store.query_one("SELECT 1 FROM packets WHERE id=? AND blocked_seq=? AND thread_id=?"
+                               " AND json_extract(handback,'$.run_id')=?", (packet["id"], packet["blocked_seq"],
+                                                                           packet["thread_id"], plan.run_id)):
+            raise _QueueClaimLost
+        if claiming and packet["state"] == "blocked" and not packet["urgent"] and _free_lanes(store, cfg.handoff_lanes) <= 0:
+            raise _QueueClaimLost
+        if upgrade_pending.is_pending(instance_dir):
+            raise _UpgradePending
+
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> Kickoff | None:
         nonlocal queued_seq
         kickoff = None
         payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name,
                                    "base_commit": plan.base_commit, **(effective or {})}
+        if handback:
+            # The app-server owns the writer and has ruled out a prior receipt.
+            # Check Git and GitHub here, before the database write, even on retry.
+            existing = checkins.delivery(stack, packet, finished=False)
+            if existing:
+                packet.update(pr_url=existing[0]["url"], branch=existing[0]["headRefName"])
+            if run_agent:
+                plan.task = checkins.continuation(packet)
         if amendment:
             # A retry before turn/start can reopen the thread for this same reply.
             if effective and packet["run_id"] == plan.run_id and all(packet[k] == v for k, v in effective.items()):
@@ -841,6 +915,13 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             payload["thread_id"] = thread_id
         with store.transaction():
             check_queue_claim()
+            if handback:
+                check_handback(claiming=True)
+                if packet["state"] == "blocked":
+                    store.append("run_resumed", actor=actor, subject=packet["id"],
+                                 payload={"run_id": plan.run_id, "base_commit": plan.base_commit, "handback": True,
+                                          "context_version": plan.context_version, "pr_url": packet["pr_url"],
+                                          "branch": packet["branch"]})
             if not amendment and upgrade_pending.is_pending(instance_dir):
                 raise _UpgradePending
             if before is not None:
@@ -879,7 +960,23 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     print(f"Starting implementer for {packet['id']}. Follow the log with tail -f {plan.log_path}", flush=True)
     try:
-        with agents.locked(instance_dir, f"implementer-{packet['id']}") as lock:
+        with agents.locked(instance_dir, f"implementer-{packet['id']}") as lock, ExitStack() as joining:
+            if amendment:
+                assert plan.reply
+                joining.enter_context(agents.locked(instance_dir, f"attach-{packet['id']}"))
+                joining.enter_context(implementer.join_lock(instance_dir, packet["id"], wait=False))
+                if not handback and not store.query_one("SELECT 1 FROM packets WHERE id=? AND run_id=? AND joined=0",
+                                                        (packet["id"], plan.run_id)):
+                    raise _QueueClaimLost
+                plan.reply = replace(plan.reply, on_receipt=lambda _: joining.close())
+                if handback:
+                    check_handback(claiming=True)
+                    checkins.check_location(stack, packet)
+                    plan.reply = replace(plan.reply, before_send=lambda: checkins.continuation(packet))
+                    if run_agent:
+                        record_start(packet["thread_id"])
+                if run_agent:
+                    joining.close()
             kickoff = record_start() if not amendment and (run_agent or before is not None) else None
             if run_agent:
                 result = run_agent(cfg, plan)
@@ -887,25 +984,41 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                     kickoff.record("kickoff")
             elif before is None:
                 git_dirs = proj.git_writable_roots(plan.cwd, cmd)
-                steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
+                steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent, continuation=handback)
                             if packet["execution"] == "handoff" else None)
-                if plan.reply:
+                if handback:
+                    settings = implementer.recorded_settings(store, packet["id"])
+                elif plan.reply:
                     settings = implementer.resume_settings(cfg, store, instance_dir, packet, plan)
                 else:
                     assert kickoff_settings is not None
                     settings = kickoff_settings.values
                 # If dispatch dies, keep a retry out until this app-server has exited.
-                result = agents.execute_app_thread(plan, git_dirs=git_dirs,
-                                                   inbox=cfg if packet["execution"] == "handoff" and not packet["joined"] else None,
+                grant = packet["execution"] == "handoff" and (handback or not packet["joined"])
+                result = agents.execute_app_thread(plan, git_dirs=git_dirs, inbox=cfg if grant else None,
                                                    pass_fds=(lock.f.fileno(),),
                                                    steering=steering, settings=settings, on_thread_started=record_start)
             else:
                 result = agents.execute(cfg, plan, pass_fds=(lock.f.fileno(),), kickoff=kickoff)
+    except agents.LockBusy:
+        if amendment:
+            return f"{packet['id']}: waiting for the thread to be released"
+        raise
     except AppServerDisconnected as exc:
         if amendment:
             return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
     except (CommandError, AppServerError, ValueError, OSError) as exc:
+        if handback:
+            if isinstance(exc, AppServerError) and "already has an active writer" in str(exc):
+                return f"{packet['id']}: waiting for Codex to release the thread"
+            question = f"Hand-back held · {str(exc)[:400]}"
+            with store.transaction():
+                check_handback()
+                store.append("run_blocked", actor=actor, subject=packet["id"],
+                             payload={"stop_reason": "check_in", "turn_id": packet["blocked_turn_id"],
+                                      "question": question})
+            return _notify_check_in(cfg, packet, question)
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
     worktree: str | None = str(plan.cwd) if before is None else None
     try:
@@ -917,13 +1030,23 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             worktree = find_run_worktree(proj, trace, packet["id"], cmd, exclusive=exclusive and not overlap)
     except (CommandError, ValueError, OSError):
         pass
+    planning = packet["execution"] == "attached"
+    review = (checkins.stop(packet["body_md"], result.text)
+              if not planning and not strict_pr and result.exit_code == 0 and result.thread_id and result.turn_id else None)
     lookup_error = None
     try:
-        prs = find_prs(proj, packet["id"], worktree, [], cmd, base_commit=packet["base_commit"]) if worktree else []
-    except CommandError as exc:
+        if review or (strict_pr and result.asked):
+            prs = []
+        elif strict_pr:
+            prs = checkins.delivery(stack, packet, finished=True)
+        else:
+            prs = find_prs(proj, packet["id"], worktree, [], cmd, base_commit=packet["base_commit"]) if worktree else []
+    except (CommandError, ValueError, OSError) as exc:
         lookup_error = str(exc)
         prs = []
     where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
+    if review:
+        where.update(stop_reason="check_in", **_review_branch(worktree, proj.base, cmd))
     if queued_seq is not None and packet["base_commit"]:
         # A thread can fail to open. Harvest still needs the boundary of this worktree.
         where.update(base_branch=proj.base, base_commit=packet["base_commit"])
@@ -934,7 +1057,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         # A joined thread can be harvested before its original turn finishes.
         if current["state"] not in ("queued", "running"):
             return f"{packet['id']}: {current['state']}"
-        planning = packet["execution"] == "attached"
+        if handback and current["joined"]:
+            return f"{packet['id']}: continuing with you in the thread"
         # Harvest can still discover an auto PR after a temporary gh outage.
         unverified = current["merge_policy"] == "auto" and lookup_error is not None
         if prs:
@@ -946,8 +1070,10 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         elif current["joined"]:
             return f"{packet['id']}: continuing with you in the thread"
         else:
-            question = agents.stop_message(result, planning=planning)
-            if unverified:
+            question = review or agents.stop_message(result, planning=planning)
+            if strict_pr and result.asked:
+                where["asked"] = True
+            if unverified or (strict_pr and lookup_error and not result.asked):
                 question = f"Could not verify the hand-off PR: {lookup_error}.\n\n{question}"
             kind, payload = "run_blocked", {"question": question, "turn_id": result.turn_id}
             if planning:
@@ -971,6 +1097,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         return f"{packet['id']}: needs you: {payload['reason']}"
     if wake_dispatcher:
         launchd.kick_dispatcher(instance_dir)
+    if where.get("stop_reason") == "check_in":
+        return _notify_check_in(cfg, {**packet, "thread_id": result.thread_id}, question)
     if result.thread_id:
         join = cfg.attach_command(packet["handle"])
         next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"
@@ -981,6 +1109,13 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     message = f"{_brief(question)} ({next_step})"
     agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {message}")
     return f"{packet['id']}: needs you: {message}"
+
+
+def _notify_check_in(cfg: Config, packet: dict | Row, question: str) -> str:
+    info = checkins.details(dict(packet), cfg.name)
+    message = f"{info['thread_title']} · {_brief(question)} · {info['link']} · {info['attach']}"
+    agents.notify(cfg, f"sm: {cfg.name} check-in", message)
+    return f"{packet['id']}: check-in: {message}"
 
 
 def _brief(text: str, limit: int = 200) -> str:

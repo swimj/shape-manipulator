@@ -784,6 +784,12 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "packet_dismiss", id=id, note=note)
 
     @registry.add_tool
+    async def handoff_control(ctx: Context, id: str, action: str) -> dict[str, Any]:
+        """Only on Justin's explicit request. step_in returns a live hand-off to him in Codex.
+        hand_back queues a continuation after review. Never infer this from a question or PR. [chief]"""
+        return await call(ctx, "handoff_control", id=id, action=action)
+
+    @registry.add_tool
     async def packet_shelve(ctx: Context, id: str, reason: str, place: str | None = None) -> dict[str, Any]:
         """Only on Justin's explicit word with his reason. Ask him to confirm the desktop thread is closed.
         Shelve started attached work or a joined hand-off until sm attach. Optional place is a later
