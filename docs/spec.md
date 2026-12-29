@@ -500,7 +500,7 @@ the unknown field even if it ignores the replay header after a downgrade.
 
 | Path | Additional fields |
 | --- | --- |
-| `packets/{id}/decision` | Full packet ID in path. Require `action` and integer `seen_through` from the snapshot's `through_seq`. Use `go`, `no-go`, `defer`, `undefer`, `dismiss`, `run-next`, `urgent`, `not-urgent`, `land` or `cancel-landing`. Accept `rebase` for saved Mac requests. Both `run-next` and the v1 Mac action `urgent` mean Run next, including on offline delivery. Only land requires the confirmed `revision` from the Mac read `packets/{id}/landing`. Only no-go and defer take an optional string `note`. Dismiss requires a nonblank `note`. |
+| `packets/{id}/decision` | Full packet ID in path. Require `action` and integer `seen_through` from the snapshot's `through_seq`. Use `go`, `no-go`, `defer`, `undefer`, `dismiss`, `run-next`, `urgent`, `not-urgent`, `land` or `cancel-landing`. Accept `rebase` for saved Mac requests. Both `run-next` and the v1 Mac action `urgent` mean Run next, including on offline delivery. Only land requires a confirmed `revision` from the snapshot's `landing_preview` or the live Mac read `packets/{id}/landing`. Only no-go and defer take an optional string `note`. Dismiss requires a nonblank `note`. |
 | `handins/{id}/review` | Full hand-in ID in path. Use `action: "accept"` with an optional clarified `summary` string, or `action: "dismiss"` with a `reason` string. A reason is optional on the Mac. The phone requires a nonblank reason. |
 | `settings` | Require the `revision` from GET settings and an `edits` object using the [public batch format](#saving-a-settings-batch). Optional boolean `restart` defaults to false and applies to the project's `sm serve`. |
 
@@ -562,7 +562,7 @@ a miss. The server returns a JSON `error` for failures.
 | 400 | `invalid_request` for invalid arguments, unavailable actions and private edits, or `invalid_parameters` for query errors. Correct the request. |
 | 401 / 403 | `unauthorized` requires a valid paired device. `write_forbidden` requires a local grant. The transport checks also apply. |
 | 404 | `unknown_project` for an instance outside discovery. |
-| 409 | `stale_packet`, `stale_revision` or `handin_reviewed` requires a refresh. A reviewed hand-in includes `state` and `applied:false`. |
+| 409 | `stale_packet`, `stale_landing`, `stale_revision` or `handin_reviewed` requires a refresh. A reviewed hand-in includes `state` and `applied:false`. |
 | 409 | `request_conflict` for a different device, target, operation or body using an admitted ID. No result is disclosed. |
 | 409 | `request_not_received` reserves a missed original against late delivery. Follow the retry rules above. |
 | 409 | `history_changed` requires review of the replacement project. `delivery_expired` requires renewed consent. |
@@ -841,7 +841,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **project_messages** links each local sent message or received project hand-in to its thread and creation event. Store question state on the original and a unique `answer_for` on each automatic reply. Sent rows track the unique local request ID, delivery confirmation, last error and any retry exhaustion sequence. Review state belongs to the recipient's hand-in.
 - **collection_state** tracks the last successful check, last receipt sequence, consecutive failures, current problem and active notice sequence by collection name. A unique event index on the receipt's collection and entry ID preserves delivery identity through review, file expiry and index replay.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, pinned head, project base, optional parent approval sequence, stage and reason), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, optional reviewed head, pinned head, project base, optional parent approval sequence, stage and reason), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **merge_watches** holds each recorded PR's project branch, merge time, final head, landing, prior base and checks still outstanding on each commit.
@@ -2188,16 +2188,27 @@ in parent-first order. Leave children alone unless requested. Report each
 queued and already queued PR, waits, failed checks and each refused target
 with its reason. A failed check requires no extra confirmation.
 
-Approval belongs to the packet and PR. The confirmation revision binds the
-project base, ordered packet IDs, PR URLs, branches, existing parent approvals
-and latest relevant decisions. Sample heads and checks again on confirmation.
-Check identity and decision history under the writer, including cancellations
-made through a different member of the path. Reject an obsolete revision or snapshot that
-predates a newer approval, cancellation, feedback request or rebase stop. Accept ordinary progress
-and changed commits or check results. Preserve the v1 Mac confirmation and
-receipt format. A replay returns the saved result without new work.
+Approval belongs to the packet and PR. The identity revision binds the project
+base, ordered packet IDs, PR URLs, branches, existing parent approvals and latest
+relevant decisions. Chief and `sm land` read live heads and checks at approval.
+Keep this live lookup and the 64-digit hexadecimal identity revision for released
+Macs. Do all Git and GitHub work outside the writer.
 
-Record each path in `pr_landing_approved` with its current heads as merge leases.
+Mac Work can approve a recorded path over the service or SSH. Its v2 revision
+carries the observation sequence and ordered full head SHAs. A digest binds
+both to the identity revision. The live preview supplies this as `review_revision`
+alongside its identity revision. For v2 rebuild the path from the store under
+the writer, check the digest and record approval without GitHub. Check decisions
+against both the observation and the original displayed snapshot. Reject a
+replacement, a newer approval, cancellation, join, feedback request or rebase
+stop, including withdrawals through another stack member. Allow check and job
+progress. Check service receipts before admission. Replays return the saved
+result even after cancellation.
+
+Record each path in `pr_landing_approved` with its pinned heads as merge leases.
+Preserve the exact v2 `reviewed_head` separately. Advance the lease only through
+the verified pushes described below, including events between display and
+confirmation. Never substitute the latest stored or live head on delivery.
 Split paths at shared and separately named parents. Reuse active approvals,
 record the parent approval sequence on a dependent path and wait for its
 confirmed merge. A stopped or withdrawn parent requires review of dependent
@@ -2229,6 +2240,15 @@ sequence order. A wait or stop suspends only that path and its dependants.
 Use no hand-off lane. Release the writer before
 Git or GitHub calls. Never hold the harvest lock while waiting for a landing or a turn.
 Limit each `git` or `gh` call during landing to three minutes.
+
+Before acting on a v2 approval, check the entire remaining path on GitHub,
+including before retrying a stopped rebase. Check PR identity, branch,
+repository, target and head, and require one active PR per packet. A stacked
+PR’s omitted parent must have merged. Stop for an unexpected open parent,
+closed or replaced PR, retargeting or unverified head. Allow GitHub to
+retarget a child onto the project base after its parent merges. Finish
+verification of an in-flight push before using its result. On a temporary
+lookup failure show the wait for GitHub and retry in the background.
 
 Recheck the repository, head and project base before a head-matched squash. If GitHub
 reports unknown mergeability or shows a stale head or target immediately after a
@@ -3905,8 +3925,12 @@ Defer parks the packet and Undefer returns it to Needs you. No-go and
 Dismiss take it out of Work and leave the decision and note on the open
 page while waiting. Show Run next at the front of ordinary approvals and
 clear the urgent flag on Clear urgent. Show the expected outcome in the
-hand-in sheet and remove the review from Needs you. Leave worker starts,
-actual dispatch order, PR operations and new intake IDs to the mini.
+hand-in sheet and remove the review from Needs you. For Land PR show only
+Waiting to land. For Cancel landing remove the landing from the displayed
+packet. Keep Confirming… until the mini replies. Use the receipt sequence
+for both. Restore the mini’s version on refusal and explain when GitHub
+already received a merge request. Leave worker starts, actual dispatch order,
+rebases, checks, merges and new intake IDs to the mini.
 Keep one outstanding action per target. Confirmation commits the choice.
 
 Keep saved reads separate. A packet's optional `updated_seq` identifies a
@@ -3940,7 +3964,9 @@ with a new five minutes or **Discard**. For an uncertain attempt offer only
 **Check receipt**. A miss then needs the same send or discard decision.
 Keep unknown results explicit until Justin checks them on the mini.
 SSH uses the displayed packet sequence and the pending hand-in check.
-Run each command once, never queue it or resend after uncertainty.
+Show the same expected landing or cancellation in memory during the command
+and through the refresh to its returned sequence. Run each command once,
+never queue it or resend after uncertainty.
 
 **Connection status.** Show at most one prompt in the main window. Include
 one next step and a named button. For a terminal step show the command as
@@ -4659,10 +4685,17 @@ For background landing, offer Land PR on eligible review hand-offs even when
 the PR conflicts or a rebase stopped. Keep the reason visible and offer Land PR
 again after a failed retry. Offer Cancel landing for an unsubmitted approval.
 Show the optional `landing` stage and reason on the row and packet page.
-Show a stop under Needs you and active work under In progress. The Land PR
-sheet loads the live preview from the service or `sm land <id> --preview` over SSH
-and shows waits and failed checks. Offer it during PR work. Send the revision
-for the PR identities and decisions on confirmation. Cancellation lists remaining PRs.
+Show a stop under Needs you and active work under In progress. Offer the
+sheet during PR work. Snapshot v1 includes optional `pr_head` and
+`landing_preview`. Open Land PR with the recorded parent-first list,
+heads, waits and failed checks. Allow confirmation immediately when the path
+has a revision and every head. Load live details from the service or
+`sm land <id> --preview` over SSH. Keep a complete saved review usable
+if the lookup fails. Use the saved revision for unchanged PRs and heads,
+even when checks change. A changed list or head requires explicit review
+of the new details. Capture the revision on click. With a missing head or
+no saved preview, wait for the live lookup and use its `review_revision`,
+falling back to `revision` on older minis. Cancellation lists remaining PRs.
 
 Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app posts the full packet ID and `seen_through` to the service decision endpoint or runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|land|cancel-landing|urgent|not-urgent> [--note TEXT] [--revision REVISION]` once over SSH with `--seen-through`. Both use the packet’s original displayed snapshot sequence. Packet updates require a fresh look except for the [landing and cancellation rules](#background-landing). Land PR over SSH has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
 

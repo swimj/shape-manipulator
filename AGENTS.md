@@ -794,8 +794,11 @@ on snapshots and hand-in reads. Save the last verified write grant for
 offline acceptance. Bind each action to its pairing, project history and
 absolute five-minute deadline. Allow one unresolved action per target.
 After the private save show the expected decision in Work, the packet page,
-Inbox, counts and linked hand-ins. Go shows Queued. Keep worker and PR
-progress authoritative. Keep projections out of saved reads. Use packet
+Inbox, counts and linked hand-ins. Go shows Queued. Land PR shows Waiting
+to land and cancellation clears the landing. Keep Confirming… and the
+five-minute service deadline. Use the receipt sequence for both choices.
+Show a refusal or an already submitted merge and restore the mini’s view.
+Keep worker and PR progress authoritative. Keep projections out of saved reads. Use packet
 `updated_seq` for newer edits. Preserve confirmed results by history and
 receipt sequence until the relevant caches catch up independently. Restore
 the authoritative view and explain refusals and unknown outcomes.
@@ -1097,9 +1100,11 @@ Keep the v1 Mac action `urgent` for Run next. Map it to `run_next=true` over HTT
 and SSH with `--seen-through`, including offline decisions. A plain terminal
 `sm decide <handle> urgent` grants an extra lane.
 The optional snapshot field `app_actions` lists the available buttons. For Land PR
-show the live PRs, waits and failed checks. Send the identity revision on
-confirmation. Preserve queued request receipts. Reject stale decisions after
-cancellation, new feedback or a rebase stop. Head, check and job progress can change.
+use `landing_preview` with the recorded PRs, heads, waits and failed checks.
+Allow immediate confirmation with every head. Look up live details in parallel.
+Require review of a changed path or head. Freeze the displayed revision on click.
+Wait for the lookup on a missing head or older mini. Use the same revision over
+the client service and SSH. Keep SSH predictions in memory for one send and refresh.
 Show the optional `landing` stage and reason on the row and packet page.
 Snapshot v1 carries shelved packets in the deferred group with `shelved_at`,
 `shelve_reason` and no decision actions. Decode them into Work's own Shelved
@@ -1536,6 +1541,15 @@ named and shared parents separate. If a rebase stopped before approval, use
 PR on the path. Preserve the identity and idle-thread checks. Stop the path on
 a new failure, even after a restart. Unanswered feedback and check fixes that
 need Justin still prevent approval.
+
+For a Mac v2 revision rebuild the recorded path under the writer. Check the
+base, membership, branches, earlier approvals, decisions and reviewed heads.
+Reject newer feedback, joins, cancellations, approvals and rebase stops.
+Save without GitHub. Preserve `reviewed_head` and follow only verified push
+events since display. Before any rebase, push or merge, check the whole path
+live outside the writer. Stop for unexpected open parents, changed PRs or
+unverified heads. Wait on temporary GitHub errors. Keep live admission for
+the Chief, `sm land` and released Macs with identity-only revisions.
 
 Run the durable queue outside the harvest lock and hand-off lanes.
 Wait for busy checkouts, rebases, check fixes and earlier feedback.

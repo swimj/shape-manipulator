@@ -590,6 +590,7 @@ final class ReadTransport: ObservableObject {
     @Published private(set) var notices: [ChangeNotice] = []
     @Published private(set) var pending: [PendingChange] = []
     @Published private var confirmed: [DecisionEffect] = []
+    @Published private var sshLandings: [UUID: DecisionEffect] = [:]
     private var positions: [String: ProjectPosition] = [:]
     private var snapshotThrough: [String: Int] = [:]
     private var inboxThrough: [String: Int] = [:]
@@ -739,6 +740,7 @@ final class ReadTransport: ObservableObject {
 
     func blocked(_ project: String, _ target: ChangeTarget) -> String? {
         if let problem = target == .settings ? writeProblem : deliveryProblem { return problem }
+        if confirmingSSH(project, target) { return "Waiting for the mini to confirm." }
         if let id = unfinished(project, target) {
             if let notice = notices.first(where: { $0.id == id }) { return notice.text }
             return "Waiting for the outcome of the previous change."
@@ -804,6 +806,7 @@ final class ReadTransport: ObservableObject {
         journalError = nil
         pending = []
         confirmed = []
+        sshLandings = [:]
         positions = [:]
         snapshotThrough = [:]
         inboxThrough = [:]
@@ -1220,9 +1223,39 @@ final class ReadTransport: ObservableObject {
         }
     }
 
+    func confirmingSSH(_ project: String, _ target: ChangeTarget) -> Bool {
+        sshLandings.values.contains { $0.project == project && $0.target == target && $0.confirmed == nil }
+    }
+
+    // One in-flight command, never a journal entry or an automatic retry.
+    func sendLanding(_ effect: DecisionEffect, title: String, refresh: @escaping () -> Void,
+                     send: @escaping () async throws -> Int) {
+        let id = UUID()
+        sshLandings[id] = effect
+        Task {
+            do {
+                let seq = try await send()
+                guard sshLandings[id] != nil else { return }
+                sshLandings[id]?.confirmed = seq
+            } catch {
+                guard sshLandings.removeValue(forKey: id) != nil else { return }
+                let message = error is ConnectionError ? error.localizedDescription
+                    : "The mini didn’t confirm the decision. Check the packet before trying again."
+                notices.append(ChangeNotice(id: id, text: "\(effect.project) · \(title) · \(message)"))
+            }
+            refresh()
+        }
+    }
+
+    func receivedSSH(_ connection: Connection, through: Int) {
+        guard !enabled, host == connection.host, !sshLandings.isEmpty else { return }
+        sshLandings = sshLandings.filter { $0.value.project != connection.instance || $0.value.applies(through: through) }
+    }
+
     func effects(for connection: Connection) -> [DecisionEffect] {
-        guard enabled, host == connection.host else { return [] }
+        guard host == connection.host else { return [] }
         let project = connection.instance
+        if !enabled { return sshLandings.values.filter { $0.project == project } }
         let history = positions[project]?.history_id
         var results = confirmed.filter { $0.project == project && (history == nil || history == $0.history) }
         guard deliveryProblem == nil else { return results }

@@ -191,3 +191,54 @@ for (stage, label) in [("waiting", "Waiting to land"), ("landing", "Landing"),
     precondition(packet.statusLabel == label + " · unit")
     precondition(packet.group == (stage == "needs_you" ? "Needs you" : "In progress"))
 }
+
+// The sheet can display known PRs before the optional live read finishes.
+let savedHead = String(repeating: "a", count: 40)
+func landingDetails(head: String? = savedHead, parent: Bool = true, legacy: Bool = false,
+                    live: Bool = false, failure: String = "lint") throws -> LandingPreview {
+    var member: [String: Any] = ["id": "p1", "pr_url": "https://example.org/pull/2", "handle": "h1",
+                                  "branch": "topic", "decision_seq": 9, "failed": [failure]]
+    member["head"] = head
+    let ancestor: [String: Any] = ["id": "p0", "pr_url": "https://example.org/pull/1", "handle": "h0",
+                                   "branch": "parent", "head": savedHead, "failed": []]
+    var value: [String: Any] = ["base": "main", "prs": parent ? [ancestor, member] : [member]]
+    if live {
+        value["revision"] = "legacy"
+        if !legacy { value["review_revision"] = "live" }
+    } else if head != nil {
+        value["revision"] = "recorded"
+    }
+    return try JSONDecoder().decode(LandingPreview.self, from: JSONSerialization.data(withJSONObject: value))
+}
+let recorded = try landingDetails()
+let initialReview = LandingReview(recorded: recorded, live: nil)
+precondition(initialReview.revision(reviewedChanges: false) == "recorded")
+let updatedChecks = try landingDetails(live: true, failure: "unit")
+let details = LandingReview(recorded: recorded, live: updatedChecks)
+precondition(details.details?.prs.last?.failed == ["unit"] && !details.changed)
+precondition(details.revision(reviewedChanges: false) == "recorded")
+for changed in [try landingDetails(head: String(repeating: "b", count: 40), live: true),
+                try landingDetails(parent: false, live: true)] {
+    let review = LandingReview(recorded: recorded, live: changed)
+    precondition(review.changed && review.revision(reviewedChanges: false) == nil)
+    precondition(review.revision(reviewedChanges: true) == "live")
+}
+let missing = try landingDetails(head: nil)
+precondition(LandingReview(recorded: missing, live: nil).revision(reviewedChanges: false) == nil)
+precondition(LandingReview(recorded: missing, live: updatedChecks).revision(reviewedChanges: false) == "live")
+let oldMini = try landingDetails(legacy: true, live: true)
+precondition(LandingReview(recorded: nil, live: nil).revision(reviewedChanges: false) == nil)
+precondition(LandingReview(recorded: nil, live: oldMini).revision(reviewedChanges: false) == "legacy")
+
+// Once a submission wins, cancellation cannot hide it, even during a slow reply.
+let withdrawal = DecisionEffect(sshProject: "a", packetID: "p1", action: .cancelLanding, seen: 10, history: nil)
+landingPacket["landing"] = ["stage": "waiting", "reason": "", "prs": ["https://example.org/pull/2"]]
+let awaitingLanding = try workSnapshot([landingPacket], seq: 10)
+precondition(awaitingLanding.displaying([withdrawal]).packets[0].landing == nil)
+precondition(awaitingLanding.packets[0].landing?.stage == "waiting")
+landingPacket["landing"] = ["stage": "submitted", "reason": "", "prs": ["https://example.org/pull/2"]]
+let submitted = try workSnapshot([landingPacket], seq: 11)
+precondition(submitted.displaying([withdrawal]).packets[0].landing?.stage == "submitted")
+let tooLate = Data(#"{"state":"already submitted","applied":true}"#.utf8)
+guard case .refused(let reason, _) = ChangeReply.decode(tooLate, status: 200, target: .packet("p1")),
+      reason.contains("GitHub already received") else { fatalError("Late cancellation must explain submission") }

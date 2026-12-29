@@ -238,11 +238,23 @@ def test_service_reads_and_resume(tmp_path):
     assert not any(b"sm-device." in (tmp_path / name).read_bytes() for name in ("requests", "swift.log", "server.log"))
 
 
+def landing_packet(cfg, tmp_path):
+    with config.edit_config(cfg.instance_dir / "config.toml") as doc:
+        doc["project"]["repo_path"] = str(tmp_path)
+    with closing(Store(cfg.db_path)) as db:
+        db.append("packet_proposed", actor="shaper", subject="pkt_land",
+                  payload={"handle": "land", "title": "Review", "body_md": "Brief", "execution": "handoff"})
+        db.append("run_started", actor="dispatcher", subject="pkt_land",
+                  payload={"merge_policy": "review", "base_branch": "main"})
+        db.append("pr_opened", actor="harvester", subject="pkt_land",
+                  payload={"pr_url": "https://example.test/pull/13", "branch": "candidate",
+                           "pr_head": "a" * 40, "pr_state": "OPEN"})
+
+
 def test_confirmed_changes_with_ssh_offline_and_relaunch(tmp_path):
     alpha = project("alpha")
     project("beta")
-    with config.edit_config(alpha.instance_dir / "config.toml") as doc:
-        doc["project"]["repo_path"] = str(tmp_path)
+    landing_packet(alpha, tmp_path)
     with closing(Store(alpha.db_path)) as db:
         for name in ("failed", "rebase", "other", "denied", "gateway", "delay"):
             db.append("packet_proposed", actor="shaper", subject="pkt_" + name,
@@ -277,6 +289,13 @@ if [ "$1" = client ] && [ "$2" = mini-id ]; then
 fi
 echo "$3" >> ssh-writes
 [ ! -f offline ] || exit 255
+if [ "$5" = land ]; then
+    [ "$6" = --seen-through=30 ] && [ "$7" = --revision=v2.test ] || exit 2
+    echo '{"state":"waiting","seq":31}'
+elif [ "$5" = cancel-landing ]; then
+    echo 'GitHub already received a merge request.' >&2
+    exit 1
+fi
 if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
 """)
     sm.chmod(0o700)
@@ -305,10 +324,11 @@ if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
                     wait("recovered")
                     assert app.wait(timeout=15) == 0
     assert (tmp_path / "late-refused").exists()
-    assert (tmp_path / "ssh-writes").read_text().splitlines() == ["decide", "handin", "config"]
+    assert (tmp_path / "ssh-writes").read_text().splitlines() == ["decide"] * 3 + ["handin", "config"]
     assert (tmp_path / "restarts").read_text().splitlines() == ["restart", "restart"]
     deliveries = (tmp_path / "deliveries").read_text().splitlines()
     assert [d.rsplit(" ", 1)[1] for d in deliveries if "pkt_rebase" in d] == ["send", "lookup"]
+    assert [d.rsplit(" ", 1)[1] for d in deliveries if "pkt_land" in d] == ["send", "lookup"] * 2
     for packet in ("denied", "gateway", "delay"):
         assert [d.rsplit(" ", 1)[1] for d in deliveries if f"pkt_{packet}/" in d] == ["send", "lookup", "send"]
     assert deliveries[-2:] == [
@@ -317,7 +337,7 @@ if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
         assert sorted(e.subject for e in db.events(kinds=["packet_go"]) if e.actor == "human:app") == [
             "pkt_delay", "pkt_denied", "pkt_gateway", "pkt_open"]
         for kind in ("packet_deferred", "packet_undeferred", "packet_no_go",
-                     "packet_dismissed", "pr_rebase_requested", "item_added"):
+                     "packet_dismissed", "pr_rebase_requested", "item_added", "pr_landing_approved", "pr_landing_cancelled"):
             assert len([e for e in db.events(kinds=[kind]) if e.actor == "human:app"]) == 1, kind
         assert len(db.events(kinds=["packet_reprioritized"])) == 2
         assert db.verify() == []
@@ -392,6 +412,7 @@ def test_immediate_decisions_during_slow_and_stale_reads(tmp_path):
 
 def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
     alpha, beta = project("alpha"), project("beta")
+    landing_packet(alpha, tmp_path)
     with closing(Store(alpha.db_path)) as db:
         for name in ("cancel", "sleep", "discard", "restart", "stale", "saved", "handover", "uncertain", "lastinstant"):
             db.append("packet_proposed", actor="shaper", subject="pkt_" + name,

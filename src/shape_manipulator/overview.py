@@ -10,7 +10,7 @@ from typing import Literal
 from . import conflicts, landing, replies, upgrade_pending
 from .activity import recent_activity
 from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
-from .core import DECISIONS, LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
+from .core import DECISIONS, LESSONS_BY_STATE, PacketChanged, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks, queue_front_field
 from .projector import NEEDS_YOU, OPEN_PACKET
 from .restack import rebase_advice, rebase_refusal, stopped_rebase
@@ -309,7 +309,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         if index_version >= 51:
             run_fields += ",shelved_at,shelve_reason,shelved_from"
         if index_version >= 54:
-            run_fields += ",landing,merge_policy"
+            run_fields += ",landing,merge_policy,pr_head"
         detail_fields += ",p.route_wait" if index_version >= 50 else ",NULL AS route_wait"
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
@@ -325,6 +325,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         paused = upgrade_pending.is_pending(home)
         runs_dir = home / "runs"
         routes = cfg.route_settings
+        through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
         for packet in packets:
             if index_version >= 7:
                 if issue := replies.issue(packet):
@@ -341,6 +342,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                 packet.update({k: choice[k] for k in PACKET_IMPLEMENTER_KEYS if isinstance(choice.get(k), str)})
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
             if index_version >= 54:
+                if not packet["pr_head"]:
+                    packet.pop("pr_head")
                 can_land = cfg.merge_policy == "review" and landing.approval_refusal(packet) is None
                 approval = packet.pop("landing")
                 packet.pop("merge_policy")
@@ -354,6 +357,10 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                         packet["app_actions"].append("cancel-landing")
                 if can_land and (not approval or approval["stage"] == "needs_you"):
                     packet["app_actions"].append("land")
+                    try:
+                        packet["landing_preview"] = landing.recorded(cfg, db, packet["id"], through)
+                    except PacketChanged:
+                        pass  # Require a live lookup for an incomplete or ineligible path.
                 if stopped_rebase(packet) and rebase_refusal(packet) is None:
                     # Include a next step even for stops saved before the app upgrade.
                     note = packet["restack_note"] or "Rebase needs attention."
@@ -431,7 +438,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             if payload is not None:
                 event["detail"] = _run_detail(json.loads(payload))
         result = {
-            "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
+            "version": 1, "project": cfg.name, "through_seq": through,
             "implementer_routes": routes,
             "packets": packets + completed, "pr_stacks": pr_stacks(packets),
             "backlog": backlog, "tensions": tensions,
