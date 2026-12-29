@@ -104,7 +104,7 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         }),
         "pr_landing_progress": st.fixed_dictionaries({
             "approval_seq": st.integers(1, 60), "reason": text,
-            "stage": st.sampled_from(["waiting", "landing", "submitted", "confirmed", "resolving", "needs_you"]),
+            "stage": st.sampled_from(["waiting", "landing", "submitted", "confirmed", "resolving", "fixing", "needs_you"]),
         }),
         "pr_landing_cancelled": st.fixed_dictionaries({"approval_seq": st.integers(1, 60)}),
         "pr_checks_changed": st.fixed_dictionaries({"head": text, "failed": st.lists(text, max_size=2),

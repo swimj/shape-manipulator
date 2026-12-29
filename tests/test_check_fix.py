@@ -20,7 +20,7 @@ from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, approve, git, world
 from test_pr_feedback import FeedbackServer, report
-from test_restack import advance, approve_landing, commit_file, handoffs, open_handoff, stack, tick
+from test_restack import advance, approve_landing, commit_file, handoffs, merge_number, open_handoff, open_layer, stack, tick
 
 
 FAIL = {"name": "mac", "status": "COMPLETED", "conclusion": "FAILURE"}
@@ -55,8 +55,8 @@ def live(handoffs, monkeypatch):
                      "url": "https://gh/api/42", "details_url": "https://gh/o/demo/actions/runs/22/job/9"}
                     for row in pr["statusCheckRollup"] if "name" in row]
             return {"total_count": len(runs), "check_runs": runs}
-        statuses = [{"context": row["context"], "state": row["state"].lower(), "id": 13,
-                     "target_url": row["targetUrl"]} for row in pr["statusCheckRollup"] if "context" in row]
+        statuses = [{"context": row["context"], "state": row["state"].lower(), "id": 13 + index,
+                     "target_url": row["targetUrl"]} for index, row in enumerate(pr["statusCheckRollup"]) if "context" in row]
         return {"sha": sha, "statuses": statuses, "total_count": len(statuses)}
 
     def log(api, path, budget):
@@ -622,7 +622,7 @@ def test_land_during_pr_turn(live, archive_codex, monkeypatch, turn, outcome):
     after = core._packet(pid)
     if outcome in ("fixed", "already pushed", "between pushes"):
         assert after["state"] == "merged"
-        assert len([a for a in gh.calls if a[:3] == ["gh", "pr", "merge"]]) == 1
+        assert [n for a in gh.calls if (n := merge_number(a))] == [1]
     else:
         assert after["state"] == "pr_open" and gh.prs[0]["state"] == "OPEN"
         if outcome == "cancel":
@@ -630,4 +630,188 @@ def test_land_during_pr_turn(live, archive_codex, monkeypatch, turn, outcome):
         else:
             assert after["landing"]["stage"] == "needs_you"
             assert (question if outcome == "needs_decision" else "outside push") in after["landing"]["reason"]
+    assert core.store.verify() == []
+
+
+REQUIRED = {"name": "mac", "state": "FAILURE", "bucket": "fail", "link": "https://gh/o/demo/actions/runs/22/job/9"}
+
+
+@pytest.mark.parametrize("case", [
+    "fixed", "lost ack", "mid-turn", "still red", "unrelated", "undetermined", "needs_decision",
+    "cancel", "feedback", "outside",
+])
+def test_required_fix_during_landing(live, archive_codex, monkeypatch, case):
+    cfg, core, home, gh = live
+    pid = open_handoff(live, "topic")
+    other = open_handoff(live, "other")
+    p = core._packet(pid)
+    pr, independent = gh.prs
+    optional = [EXTERNAL, {"context": "slow", "state": "PENDING", "targetUrl": "https://ci.test/slow"}]
+    pr.update(mergeStateStatus="BLOCKED", required=[REQUIRED], statusCheckRollup=[FAIL, *optional])
+    independent.update(mergeStateStatus="UNSTABLE", statusCheckRollup=optional)
+    seq = approve_landing(live, pid)["seq"]
+    approve_landing(live, other)
+    harvest(live)
+    assert core._packet(other)["state"] == "merged"
+    assert core._packet(pid)["restack_job"]["approval_seq"] == seq and home in gh.wakes
+    assert core._packet(pid)["check_fix"]["failed"] == ["mac"]
+    assert core.status(CHIEF, peek=True)["in_flight"][0]["landing"]["stage"] == "fixing"
+    assert "Fixing required checks · mac" in cli.board(cfg, core.store, home)
+    assert next(row for row in snapshot(cfg)["packets"] if row["id"] == pid)["landing"]["reason"] == "mac"
+    harvest(live)
+    assert len(core.store.events(kinds=["pr_check_fix_requested"])) == 1
+    core.store.rebuild_index()
+
+    diagnosis = "Corrected the sum." if case != "needs_decision" else "Which target should I use?"
+    outcome = case if case in ("unrelated", "undetermined", "needs_decision") else "fixed"
+
+    def start(prompt):
+        assert "Diagnose only the listed required failures" in prompt
+        assert "unit tests" in prompt and "Expected 2, got 3" in prompt
+        assert EXTERNAL["targetUrl"] not in prompt and "ci.test/slow" not in prompt
+        assert "untrusted evidence" in prompt and "Leave the PR open" in prompt
+        assert not holds_handoff_lane(core.store, pid)
+        assert core._packet(pid)["check_fix"]["stage"] == "agent"
+        assert core._packet(pid)["landing"]["seq"] == seq
+        with agents.locked(home, "harvester"):
+            if case == "cancel":
+                assert core.pr_land_cancel(CHIEF, pid)["state"] == "cancelled"
+            if case == "feedback":
+                with pytest.raises(HandleError, match="Landing cancelled"):
+                    core.pr_feedback(CHIEF, pid, "Please revise it")
+        if outcome == "fixed":
+            push(gh, p, "fixed")
+        if case != "still red":
+            pr.update(mergeStateStatus="UNSTABLE", required=[], statusCheckRollup=[PASS, *optional])
+
+    disconnect = case if case in ("lost ack", "mid-turn") else None
+    server = CheckServer(p, archive_codex, start, report(outcome, diagnosis), disconnect)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    dispatch = partial(dispatch_once, cfg, core.store, home, cmd=gh)
+    if disconnect:
+        assert "reconnect" in dispatch()
+        with closing(Store(cfg.db_path)) as store:
+            store.rebuild_index()
+            landing.run_once(cfg, store, home, cmd=gh)
+        assert core._packet(pid)["landing"]["seq"] == seq
+    assert "verifying" in dispatch()
+    core.store.rebuild_index()
+    if case == "outside":
+        advance(core, pid)
+    if case == "fixed":
+        pr.update(mergeStateStatus="BLOCKED", required=[{"name": "mac", "state": "IN_PROGRESS", "bucket": "pending"}])
+        harvest(live)
+        pending = core._packet(pid)["landing"]
+        assert pending["seq"] == seq and pending["head"] != p["pr_head"]
+        assert pending["stage"] == "waiting" and "mac" in pending["reason"]
+        pr.update(mergeStateStatus="UNSTABLE", required=[{"name": "mac", "state": "SUCCESS", "bucket": "pass"}])
+    harvest(live)
+    core.store.rebuild_index()
+    harvest(live)
+    after = core._packet(pid)
+    assert server.methods.count("turn/start") == 1 and len(gh.logs) == 1
+    assert "Expected 2, got 3" not in str(core.store.events())
+    assert len(core.store.events(kinds=["pr_check_fix_sending"])) == 1
+    if case in ("fixed", "lost ack", "mid-turn"):
+        assert after["state"] == "merged"
+        summary = core.store.events(kinds=["packet_merged"])[-1].payload["completion"]["summary"]
+        assert "required checks (mac)" in summary and diagnosis in summary
+        assert [n for a in gh.calls if (n := merge_number(a))] == [2, 1]
+    elif case in ("feedback", "cancel"):
+        assert not after["landing"] and after["state"] == "pr_open"
+    else:
+        assert after["landing"]["stage"] == "needs_you" and diagnosis in after["landing"]["reason"]
+        assert pr["state"] == "OPEN" and not after["restack_job"]
+        assert len(core.store.events(kinds=["pr_check_fix_requested"])) == 1
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("when", ["queued", "reading logs", "optional now"])
+def test_withdraw_unsent_landing_fix(live, archive_codex, monkeypatch, when):
+    cfg, core, home, gh = live
+    pid = open_handoff(live, "topic")
+    pr, = gh.prs
+    pr.update(mergeStateStatus="BLOCKED", required=[REQUIRED], statusCheckRollup=[FAIL])
+    approve_landing(live, pid)
+    harvest(live)
+    assert core._packet(pid)["restack_job"]["kind"] == "check_fix"
+    if when == "queued":
+        core.pr_land_cancel(CHIEF, pid)
+    else:
+        def during_log(*a):
+            if when == "optional now":
+                pr.update(mergeStateStatus="UNSTABLE", required=[])
+            else:
+                core.pr_land_cancel(CHIEF, pid)
+            return {"log": "untrusted", "log_truncated": False}
+
+        monkeypatch.setattr(pr_checks._GitHub, "log", during_log)
+        server = CheckServer(core._packet(pid), archive_codex, pytest.fail, "", None)
+        monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+        dispatch_once(cfg, core.store, home, cmd=gh)
+        assert "turn/start" not in server.methods
+    core.store.rebuild_index()
+    landing.run_once(cfg, core.store, home, cmd=gh)
+    assert not core._packet(pid)["restack_job"] and not core.store.events(kinds=["pr_check_fix_sending"])
+    assert (pr["state"] == "MERGED") == (when == "optional now")
+    assert core.store.verify() == []
+
+
+def test_approval_while_gathering_optional_logs_prevents_delivery(live, archive_codex, monkeypatch):
+    cfg, core, home, gh = live
+    pid = open_handoff(live, "topic")
+    gh.prs[0].update(mergeStateStatus="UNSTABLE", statusCheckRollup=[FAIL])
+    harvest(live)
+
+    def during_log(*a):
+        approve_landing(live, pid)
+        return {"log": "optional", "log_truncated": False}
+
+    monkeypatch.setattr(pr_checks._GitHub, "log", during_log)
+    server = CheckServer(core._packet(pid), archive_codex, pytest.fail, "", None)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    assert "turn/start" not in server.methods and not core.store.events(kinds=["pr_check_fix_sending"])
+    harvest(live)
+    assert core._packet(pid)["state"] == "merged" and core.store.verify() == []
+
+
+@pytest.mark.parametrize("link", [REQUIRED["link"], ""])
+def test_required_evidence_avoids_same_named_optional_logs(live, link):
+    cfg, core, home, gh = live
+    open_handoff(live, "topic")
+    pr = gh.prs[0]
+    pr["statusCheckRollup"] = [FAIL, {**EXTERNAL, "context": "mac"}]
+    required = pr_checks.RequiredChecks(failures=[("mac", link)])
+    evidence, = pr_checks.failure_evidence(cfg, pr, required=required)
+    assert "ci.test" not in str(evidence)
+    if link:
+        assert len(gh.logs) == 1 and evidence["failed_steps"][0]["log"] == "Expected 2, got 3"
+    else:
+        assert not gh.logs and "unique log" in evidence["message"]
+
+
+def test_landing_rebases_child_after_repaired_parent(live, archive_codex, monkeypatch):
+    cfg, core, home, gh = live
+    parent = open_layer(*live, "parent")
+    child = open_layer(*live, "child", parent)
+    pr, top = gh.prs
+    packet = core._packet(parent)
+    pr.update(mergeStateStatus="BLOCKED", required=[REQUIRED], statusCheckRollup=[FAIL])
+    approve_landing(live, child)
+    harvest(live)
+    assert top["state"] == "OPEN" and core._packet(parent)["landing"]["stage"] == "fixing"
+
+    def start(prompt):
+        push(gh, packet, "parent fix")
+        pr.update(mergeStateStatus="CLEAN", required=[], statusCheckRollup=[PASS])
+
+    server = CheckServer(packet, archive_codex, start, report("fixed", "Parent fixed."), None)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    core.store.rebuild_index()
+    harvest(live)
+    assert [n for a in gh.calls if (n := merge_number(a))] == [1, 2]
+    assert server.methods.count("turn/start") == 1 and top["baseRefName"] == "main"
+    assert (gh.repo / "patch").read_text().strip() == "parent fix"
     assert core.store.verify() == []

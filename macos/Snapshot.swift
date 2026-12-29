@@ -155,6 +155,7 @@ struct Landing: Codable {
         switch stage {
         case "waiting": return "Waiting to land"
         case "resolving": return "Resolving a conflict"
+        case "fixing": return "Fixing required checks"
         case "needs_you": return "Needs you"
         case "confirmed": return "Merged"
         default: return "Landing"

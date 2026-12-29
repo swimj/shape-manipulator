@@ -17,7 +17,7 @@ from shape_manipulator.overview import heartbeat, snapshot
 from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, approve, git, propose, world
-from test_restack import commit_file, handoffs, open_handoff, outside_rebase, stack, tick
+from test_restack import commit_file, handoffs, merge_number, open_handoff, outside_rebase, stack, tick
 
 
 @pytest.fixture(autouse=True)
@@ -573,7 +573,7 @@ def test_answer_then_rebase_and_send_more_feedback(handoffs, archive_codex, monk
     assert packet["feedback_outcome"] == "answered" and not packet["feedback_question"]
     assert packet["feedback_reply"] == answer and packet["pr_feedback"][0]["request_seq"] == seq
     assert not packet["restack_job"] and heartbeat(cfg)["needs_you"] == before
-    assert gh.prs[0]["state"] == "OPEN" and not any(c[:3] == ["gh", "pr", "merge"] for c in gh.calls)
+    assert gh.prs[0]["state"] == "OPEN" and not any(merge_number(c) for c in gh.calls)
     assert chief_events.notices(core.store, seq, core.store.max_seq()) == [
         f"sm event. PR feedback answered: {p['handle']}."]
     page = chief_events.notice_page(cfg, seq, 20)

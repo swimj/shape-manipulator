@@ -22,6 +22,12 @@ from shape_manipulator.overview import heartbeat, snapshot
 from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, Writer, app_world, approve, git, propose, world
 
 
+def merge_number(argv):
+    if argv[:4] == ["gh", "api", "--method", "PUT"]:
+        assert argv[4].startswith("repos/o/demo/pulls/") and argv[4].endswith("/merge")
+        return int(argv[4].split("/")[-2])
+
+
 class StackGitHub(FakeGh):
     def __init__(self, repo):
         super().__init__()
@@ -34,9 +40,19 @@ class StackGitHub(FakeGh):
 
     def __call__(self, argv, cwd=None, stdin=None):
         self.calls.append(argv)
+        if number := merge_number(argv):
+            pr = self.prs[number - 1]
+            assert argv[5:] == ["--hostname", "gh", "--include", "-f", "merge_method=squash",
+                                "-f", "sha=" + self.head(pr["headRefName"])]
+            assert pr["state"] == "OPEN"
+            self.squash(pr)
+            return "HTTP/2 200 OK\n\n" + json.dumps({"merged": True, "sha": self.head("main")})
+        if argv[:3] == ["gh", "pr", "checks"]:
+            assert "--required" in argv
+            return json.dumps(self.prs[int(argv[3]) - 1].get("required", []))
         if argv[:3] == ["gh", "repo", "view"]:
             return "https://gh/o/demo" if Path(argv[-1]) == self.repo.parent / "origin.git" else "https://gh/o/other"
-        if argv[:2] != ["gh", "pr"] or argv[2] not in ("view", "edit", "comment", "merge"):
+        if argv[:2] != ["gh", "pr"] or argv[2] not in ("view", "edit", "comment"):
             return super().__call__(argv, cwd, stdin)
         pr = self.prs[int(argv[3]) - 1]
         if argv[2] == "view":
@@ -51,10 +67,6 @@ class StackGitHub(FakeGh):
             if self.fail_comment:
                 self.fail_comment = False
                 raise CommandError("comment acknowledgement lost")
-        if argv[2] == "merge":
-            assert "--squash" in argv
-            assert argv[argv.index("--match-head-commit") + 1] == self.head(pr["headRefName"])
-            self.squash(pr)
         return ""
 
     def squash(self, pr, *, stack=False):
@@ -473,7 +485,7 @@ def test_landing_follows_only_the_pinned_child_head(stack, late_push):
 
     def run(argv, **kwargs):
         result = gh(argv, **kwargs)
-        if argv[:4] == ["gh", "pr", "merge", "1"]:
+        if merge_number(argv) == 1:
             assert core._packet(child)["landing"]["head"] == head
             if late_push:
                 advance(core, child)

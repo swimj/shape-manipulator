@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import BinaryIO, Callable
+from typing import TYPE_CHECKING, BinaryIO, Callable
 from urllib.parse import quote
 
 from . import config
@@ -17,6 +17,9 @@ from .inspection import (
     GitHubHTTPError, PRReadError, gh_output, pr_secrets, project_pr, redact_pr, redacted_pr_chunks,
 )
 from .read_limits import ARTIFACT_BYTES
+
+if TYPE_CHECKING:
+    from .restack import Restack
 
 EXPIRED = "The Actions log has expired or was deleted."
 RUNNING = "The Actions job is still running or queued. Retry after it finishes."
@@ -305,7 +308,78 @@ def observation(cfg: config.Config, pr: dict) -> dict:
     return {"head": head, "failed": sorted(failed), "pending": None in results, "passed": passed}
 
 
-def failure_evidence(cfg: config.Config, pr: dict) -> list[dict]:
+@dataclass
+class RequiredChecks:
+    # Keep the links in memory to disambiguate jobs with the same display name.
+    failures: list[tuple[str, str]] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
+    cancelled: list[str] = field(default_factory=list)
+
+    @property
+    def failed(self) -> list[str]:
+        return sorted(name for name, _ in self.failures)
+
+
+def required(cfg: config.Config, stack: Restack, pr: dict) -> RequiredChecks:
+    """Only GitHub decides which checks are required for this PR."""
+    from .dispatch import CommandError
+    from .restack import RetryLater
+
+    try:
+        data = stack.gh(pr["url"], "checks", "--required", "--json", "name,bucket,state,link")
+    except CommandError as exc:
+        # gh can exit 8 for pending checks or 1 for failures and still return JSON.
+        # Its error text can include that JSON, including arbitrary check names.
+        if exc.returncode in (1, 8) and exc.stdout.lstrip().startswith("["):
+            data = exc.stdout
+        elif not exc.stdout.strip() and ("no required checks reported" in str(exc)
+                                         or "no checks reported" in str(exc)):
+            return RequiredChecks()
+        else:
+            raise RetryLater("Could not read required checks") from exc
+    secrets = pr_secrets(cfg)
+    result = RequiredChecks()
+    try:
+        rows = json.loads(data)
+    except ValueError as exc:
+        raise RetryLater("Unreadable required checks") from exc
+    if not isinstance(rows, list) or not all(
+            isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("link") or "", str)
+            and isinstance(c.get("state"), str) and isinstance(c.get("bucket"), str) for c in rows):
+        raise RetryLater("Incomplete required checks")
+    for row in rows:
+        name = redact_pr(secrets, row["name"].encode()).decode()
+        if row["bucket"] == "fail" or row["state"] == "STARTUP_FAILURE":
+            link = redact_pr(secrets, (row.get("link") or "").encode()).decode()
+            result.failures.append((name, link))
+        elif row["bucket"] == "cancel":
+            result.cancelled.append(name)
+        elif row["bucket"] == "pending":
+            result.pending.append(name)
+        elif row["bucket"] not in ("pass", "skipping"):
+            raise RetryLater("Unknown required check state")
+    result.failures.sort()
+    return result
+
+
+def _required_rows(rows: list, required: RequiredChecks, url: str) -> tuple[list, list[dict]]:
+    """Never send a same-named optional job's log, even on an ambiguous match."""
+    selected, missing = [], []
+    for name, link in required.failures:
+        matches = [(c, raw) for c, raw in rows if c["name"] == name and (not link or c["link"] == link)]
+        if len(matches) != 1:
+            # gh has an authoritative, paged required-only list. An absent
+            # or ambiguous log match needn't cause an endless queue/cancel loop.
+            missing.append({"name": name, "link": link or url + "/checks",
+                            "message": "Could not match the required check to a unique log."})
+        elif _result(matches[0][0]) not in FAILURES:
+            return [], []
+        else:
+            selected.extend(matches)
+    return selected, missing
+
+
+def failure_evidence(cfg: config.Config, pr: dict, *, required: RequiredChecks | None = None) -> list[dict]:
     """Refresh latest attempts once, then share the log budget across failed jobs."""
     sha = pr["headRefOid"]
     github = _GitHub(cfg, pr["url"])
@@ -314,19 +388,26 @@ def failure_evidence(cfg: config.Config, pr: dict) -> list[dict]:
     except PRReadError as exc:
         # Some installations allow the GraphQL PR lookup but restrict the
         # Checks API. Only a complete, fresh rollup can stand in for that list.
+        if str(exc) == STALE:
+            raise
+        if required is not None:
+            return [{"name": name, "link": link or pr["url"] + "/checks", "message": str(exc)}
+                    for name, link in required.failures]
         checks = pr.get("statusCheckRollup") or []
-        if not checks or len(checks) >= 100 or str(exc) == STALE:
+        if not checks or len(checks) >= 100:
             raise
         if any(_result(c) is None for c in checks):
             return []
         return [{"name": github.clean(c.get("name") or c.get("context") or "Unnamed check"),
                  "link": github.clean(c.get("detailsUrl") or c.get("targetUrl") or pr["url"] + "/checks"),
                  "conclusion": _result(c), "message": str(exc)} for c in checks if _result(c) in FAILURES]
+    evidence = []
+    if required is not None:
+        rows, evidence = _required_rows(rows, required, pr["url"])
     if any(_result(check) is None for check, _ in rows):
         return []
     failures = [(check, raw) for check, raw in rows if _result(check) in FAILURES]
     budget = ARTIFACT_BYTES // max(1, sum(c["actions"] for c, _ in failures))
-    evidence = []
     for check, raw in failures:
         try:
             detail = github.failure(sha, check, raw, limit=budget)

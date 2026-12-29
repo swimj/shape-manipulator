@@ -327,11 +327,15 @@ def _gh_read(args: list[str], *, cwd: Path | None = None, limit: int = -1) -> by
         return output.read(limit)
 
 
-def project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
+def parse_pr_url(url: str) -> tuple[str, str, str, str]:
     pr = re.fullmatch(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+)/pull/([1-9][0-9]*)", url, re.ASCII)
     if not pr or any(part in (".", "..") for part in pr.groups()):
         raise PRReadError("Invalid recorded PR URL")
-    host, owner, repo, number = pr.groups()
+    return pr.groups()
+
+
+def project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
+    host, owner, repo, number = parse_pr_url(url)
     github = cfg.project.get("github")
     if github:
         if not isinstance(github, str):

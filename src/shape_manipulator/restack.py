@@ -987,8 +987,9 @@ If you need a decision or cannot safely finish, stop and explain the blocker and
                 return f"PR turn will reconnect to the agent: {exc}"
             except Replanned as exc:
                 return str(exc)
-            except RetryLater as exc:
-                # No turn was sent. Keep the lease and client message ID for the next dispatch.
+            except (RetryLater, subprocess.TimeoutExpired) as exc:
+                # Keep the lease and client message ID. Recovery checks for
+                # the receipt before it does any more work on this turn.
                 return pending(self.store, p, self.actor, p["restack_job"], str(exc))
             except check_fix.Obsolete as exc:
                 return check_fix.cancel(self, p, str(exc))

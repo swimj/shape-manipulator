@@ -359,6 +359,18 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                     AND coalesce(json_extract(payload,'$.problem'),'Git conflict')='Git conflict'
                     AND json_extract(payload,'$.pr_url')=?""", (pid, packet["pr_url"])):
                 record["summary"] += " The original agent resolved a rebase conflict and sm verified the push."
+            fix = store.query_one("""
+                SELECT json_extract(r.payload,'$.job.required'), json_extract(f.payload,'$.reply')
+                FROM events f JOIN events r ON r.seq=json_extract(f.payload,'$.request_seq')
+                WHERE f.kind='pr_check_fix_finished' AND f.subject=? AND r.subject=f.subject
+                  AND r.kind='pr_check_fix_requested' AND json_extract(r.payload,'$.job.required') IS NOT NULL
+                  AND json_extract(f.payload,'$.pr_url')=? AND json_extract(f.payload,'$.outcome')='fixed'
+                ORDER BY f.seq DESC LIMIT 1""", (pid, packet["pr_url"]))
+            if fix:
+                from .landing import display
+
+                names = ", ".join(json.loads(fix[0]))[:250]
+                record["summary"] += display(cfg, f" The original agent fixed failing required checks ({names}). {fix[1][:500]}")
             if "concerns" in c:
                 record["concerns"] = c["concerns"]
                 record["attention_reason"] = " ".join(item["summary"] for item in c["concerns"])

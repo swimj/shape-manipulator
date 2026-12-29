@@ -51,10 +51,15 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
     core = Core(store)
     with store.transaction():
         p = core._packet(ref)
-        if p["landing"]:
-            result = cancel(core, actor, p["id"], reason="New PR feedback")
-            if result["state"] != "cancelled":
-                raise CommandError("Merge already submitted. Wait for harvest before asking about the merge.")
+        withdrawal = cancel(core, actor, p["id"], reason="New PR feedback") if p["landing"] else None
+    # Commit the withdrawal even when we can't deliver a new message yet.
+    if withdrawal:
+        if withdrawal["state"] != "cancelled":
+            raise CommandError("Merge already submitted. Wait for harvest before asking about the merge.")
+        job = p["restack_job"] or {}
+        if job.get("kind") == "check_fix" and job["stage"] != "queued":
+            raise CommandError("Landing cancelled. A check fix is in progress on this PR. "
+                               "Send the feedback again after verification.")
     _check_available(p)
     pid = p["id"]
     if p["state"] == "merged":
