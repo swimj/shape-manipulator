@@ -1923,11 +1923,20 @@ perform or waive a hand check.
 1. Bump `version` in `pyproject.toml` in a PR and squash-merge it into `main`.
 2. Before tagging **every** release, including wheel-only releases, check out the
    version-bump squash commit on a Mac with the Xcode Command Line Tools and uv.
-   Run `uv run --frozen ops/check-mac-recovery.py`. Stop on any failure, skip or
-   missing result. The command downloads the newest stable tag selected by
-   `sm upgrade` from GitHub. It runs the tagged service and Swift client, then
-   the candidate, with temporary projects, a test credential store, loopback
-   HTTP and simulated launchd jobs.
+   Run `uv run --frozen ops/check-mac-recovery.py`. Require all 11 named passes.
+   A failure, skip, crash, timeout or missing result blocks tagging. The check
+   prints elapsed time per scenario and total wall time. The sleep and wake
+   scenario runs first and includes the shared Swift build. Up to three of
+   the six stream scenarios run together. The command runs network recovery,
+   both restart sequences and the previous-release upgrade one at a time.
+   The upgrade downloads the newest stable tag selected by `sm upgrade` from
+   GitHub. It runs the tagged service and Swift client, then the candidate.
+
+   Keep each scenario in its own pytest process with temporary projects,
+   a test credential store, loopback HTTP and simulated launchd jobs. Pass
+   each concurrent service its own bound socket. Build the unoptimized
+   Swift clients only inside the run's short `/tmp` directory. Keep tagged
+   and candidate builds separate. Ordinary pytest runs use Swift scripts.
 
    **Known limits.** The automated check cannot reproduce login Keychain approval
    after an app update, real network and VPN switching, or actual system sleep.
@@ -1979,6 +1988,7 @@ results local. Failure text can include private data.
 ```bash
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
+uv run --frozen pytest tests/mac_recovery_check.py  # test the release runner itself
 uv run python ops/test-time.py   # serial pytest, local record and slowest groups
 uv run python ops/test-time.py --report DIR --all  # replay a saved run, including every group
 sm -i <project> dispatch --once  # send eligible approved packets out

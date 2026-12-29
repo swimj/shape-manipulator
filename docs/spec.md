@@ -4064,7 +4064,24 @@ load. It buffers the whole body and separately flushes a prefix before
 buffering. It verifies automatic recovery, slower retries, continued Work
 reads and interrupted replay across resets. The candidate must reopen the
 latest release’s paired device, grants and saved cursor, catch up and receive
-new live notices. A skipped scenario blocks release.
+new live notices.
+
+Run all 11 scenarios with `uv run --frozen ops/check-mac-recovery.py`. The
+sleep and wake scenario runs alone and includes the first Swift build. Run
+up to three of the six stream scenarios together, longest waits first.
+Keep network path recovery, both restart sequences and the previous-release
+upgrade separate. Give each scenario a new pytest process group, temporary
+home, projects, sockets and credentials. Pass a dedicated bound loopback
+socket to each concurrent service. Keep the real timing limits and launch
+a fresh Swift process for every client.
+
+Within one check, compile each distinct client once with assertions enabled.
+Match the assembled Swift source, compiler options and source checkout before
+reuse. Discard builds, module cache and test data on exit or interruption
+and stop any remaining worker processes. Report wall time for each scenario
+and the full check. Require a successful worker exit and a single passing
+result for each expected case. Failures, skips, crashes, timeouts and missing
+results identify the scenario and block release.
 
 **Preferences → Copy Connection Log** copies the last 600 service events on
 this Mac. Keep them across launches in
