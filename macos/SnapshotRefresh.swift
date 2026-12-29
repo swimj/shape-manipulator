@@ -94,6 +94,8 @@ struct LiveSnapshotCache {
         store.save(read, as: .snapshot, for: connection) {
             if let history = snapshot.history_id {
                 ReadTransport.shared.savedSnapshot(connection, history: history, through: snapshot.through_seq)
+            } else {
+                ReadTransport.shared.receivedSSH(connection, through: snapshot.through_seq)
             }
         }
         if !background { live = connection }

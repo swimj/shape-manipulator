@@ -96,7 +96,10 @@ func draft(_ settings: InstanceSettings, value: String?) -> SettingsDraft {
 @MainActor
 func decide(_ action: PacketAction, id: String = "pkt_open", note: String = "") async throws {
     let page = try await a.read()
-    try await a.decide(action, packetID: id, note: note, through: page.through_seq, history: page.history_id)
+    let original = page.packets.first { $0.id == id }
+    let revision = action == .land ? original?.landing_preview?.revision : nil
+    try await a.decide(action, packetID: id, note: note, through: page.through_seq,
+                       history: page.history_id, revision: revision)
     let change = route.waiting(a.instance, .packet(id))!
     precondition(change.delivery?.phase == .waiting)
     func displayed() -> Packet? {
@@ -109,11 +112,20 @@ func decide(_ action: PacketAction, id: String = "pkt_open", note: String = "") 
     case .noGo, .dismiss: precondition(displayed() == nil)
     case .notUrgent: precondition(displayed()?.urgent == 0)
     case .runNext: precondition(displayed()?.state == "approved" && displayed()?.urgent == 0)
-    case .land, .cancelLanding: precondition(DecisionEffect(change) == nil)
+    case .land:
+        precondition(original?.landing == nil && displayed()?.statusLabel == "Waiting to land")
+    case .cancelLanding:
+        precondition(original?.landing?.stage == "waiting" && displayed()?.landing == nil)
     }
     try await until { route.unfinished(a.instance, .packet(id)) == nil }
     if action == .defer { precondition(displayed()?.group == "Deferred") }
     if action == .go { precondition(displayed()?.group == "Queued") }
+    if action == .land || action == .cancelLanding {
+        let saved = try journal.results().first { $0.target == change.target }
+        precondition(saved?.packet == action && saved!.confirmed! > page.through_seq)
+        precondition(displayed()?.actions.isEmpty == true)
+        precondition((displayed()?.landing?.stage == "waiting") == (action == .land))
+    }
     precondition(route.notices.last?.id == change.id && route.notices.last?.needsReview == false)
 }
 
@@ -177,6 +189,10 @@ if first {
     try await decide(.notUrgent)
     try await decide(.noGo, id: "pkt_other", note: "private-words")
     try await decide(.dismiss, id: "pkt_failed", note: "closed deliberately")
+    for action: PacketAction in [.land, .cancelLanding] {
+        try mark("fault", "lose-reply")
+        try await decide(action, id: "pkt_land")
+    }
     // A released Mac saved this confirmation before the upgrade. Recover
     // its original bytes, including after the service loses the first reply.
     let page = try await a.read()
@@ -254,6 +270,19 @@ if first {
     account.enabled = false
     route.select(a.host, account: account)
     try await a.decide(.go, packetID: "pkt_other", note: "", through: 1)
+    var refreshed = 0
+    try await a.decide(.land, packetID: "pkt_land", note: "", through: 30, revision: "v2.test",
+                       refreshLanding: { refreshed += 1 })
+    precondition(route.confirmingSSH("alpha", .packet("pkt_land")) && route.pending.isEmpty)
+    try await until { refreshed == 1 }
+    precondition(route.effects(for: a).first?.confirmed == 31)
+    route.receivedSSH(a, through: 31)
+    precondition(route.effects(for: a).isEmpty)
+    try await a.decide(.cancelLanding, packetID: "pkt_land", note: "", through: 31,
+                       refreshLanding: { refreshed += 1 })
+    precondition(route.effects(for: a).first?.packet == .cancelLanding)
+    try await until { refreshed == 2 }
+    precondition(route.effects(for: a).isEmpty && route.notices.last?.text.contains("GitHub already received") == true)
     let review = try await a.reviewHandin("hin_test", action: .accept, value: "Test")
     precondition(review?.applied == true && review?.state == .accepted)
     try await a.save(draft(current, value: "5"), restart: true)

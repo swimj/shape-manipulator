@@ -166,14 +166,51 @@ struct CheckFix: Codable {
     }
 }
 
-struct LandingPreview: Decodable {
-    struct Member: Decodable, Identifiable {
+struct LandingPreview: Codable {
+    struct Member: Codable, Identifiable {
         let id, handle, pr_url: String
+        let branch, head: String?
+        let decision_seq, existing: Int?
         let reason: String?
         let failed: [String]
     }
-    let base, revision: String
+    let base: String
+    let revision, review_revision: String?
     let prs: [Member]
+
+    var complete: Bool {
+        !prs.isEmpty && prs.allSatisfy {
+            $0.head?.range(of: #"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z"#, options: .regularExpression) != nil
+        }
+    }
+
+    // Check results and wait reasons may change freely. Filling in an
+    // unknown head is part of the initial lookup, never a change of lease.
+    func matches(_ live: Self) -> Bool {
+        base == live.base && prs.count == live.prs.count && zip(prs, live.prs).allSatisfy { saved, next in
+            saved.id == next.id && saved.pr_url == next.pr_url && saved.branch == next.branch
+                && (saved.head == nil || saved.head == next.head)
+                && saved.existing == next.existing && saved.decision_seq == next.decision_seq
+        }
+    }
+}
+
+struct LandingReview {
+    let recorded, live: LandingPreview?
+
+    var details: LandingPreview? { live ?? recorded }
+    var changed: Bool {
+        guard let recorded, let live else { return false }
+        return !recorded.matches(live)
+    }
+
+    func revision(reviewedChanges: Bool) -> String? {
+        if changed && !reviewedChanges { return nil }
+        if !changed, let recorded, recorded.complete, let revision = recorded.revision { return revision }
+        guard let live, live.complete else { return nil }
+        // A released mini has only the original synchronous revision.
+        return live.review_revision ?? (recorded == nil ? live.revision : nil)
+    }
 }
 
 struct Landing: Codable {
@@ -215,7 +252,9 @@ struct Packet: Codable, Identifiable {
     let stop_reason, attach_command, restack_note, rebase_stage, route_wait, dispatch_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
-    let landing: Landing?
+    let pr_head: String?
+    let landing_preview: LandingPreview?
+    var landing: Landing?
     let restack_attention, pr_conflicting: Int?
     let blocked_seq, reply_queued: Int?
     let reply_label, reply_issue: String?
@@ -604,7 +643,18 @@ struct Snapshot: Codable {
                     view.packets.insert(packet, at: front)
                 }
                 continue
-            case .land, .cancelLanding: continue
+            case .land, .cancelLanding:
+                guard packet.state == "pr_open", packet.actions.contains(action) else { continue }
+                if action == .land {
+                    let urls = packet.landing_preview?.prs.map(\.pr_url) ?? [packet.pr_url].compactMap { $0 }
+                    packet.landing = Landing(stage: "waiting", reason: "", prs: urls)
+                } else {
+                    guard let active = packet.landing, !["submitted", "confirmed"].contains(active.stage) else { continue }
+                    packet.landing = nil
+                }
+                packet.app_actions = []
+                view.packets[index] = packet
+                continue
             }
             packet.decision_note = effect.note
             packet.discussion_owner = nil
@@ -1280,7 +1330,7 @@ struct Connection: Hashable, Codable {
     func landingPreview(_ id: String) async throws -> LandingPreview {
         try await query(["packets", id, "landing"], ssh: "land", arguments: [id, "--preview"]) {
             let preview = try JSONDecoder().decode(LandingPreview.self, from: $0)
-            guard preview.prs.last?.id == id, !preview.revision.isEmpty else {
+            guard preview.prs.last?.id == id, preview.complete, preview.revision?.isEmpty == false else {
                 throw ConnectionError.message("Couldn’t verify the selected PR.")
             }
             return preview
@@ -1289,7 +1339,8 @@ struct Connection: Hashable, Codable {
 
     @MainActor
     func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, history: String? = nil,
-                title: String = "", revision: String? = nil, sshConfig: URL? = nil) async throws {
+                title: String = "", revision: String? = nil, sshConfig: URL? = nil,
+                refreshLanding: (() -> Void)? = nil) async throws {
         let body = ChangeBody(history_id: history, action: action.rawValue,
                               note: action.takesNote && !note.isEmpty ? note : nil, seen_through: seq, revision: revision)
         if try await ReadTransport.shared.change(self, target: .packet(packetID), body: body,
@@ -1297,6 +1348,17 @@ struct Connection: Hashable, Codable {
         var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
         if let revision { arguments.append("--revision=" + revision) }
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
+        if let refreshLanding, action == .land || action == .cancelLanding {
+            let effect = DecisionEffect(sshProject: instance, packetID: packetID, action: action, seen: seq, history: history)
+            ReadTransport.shared.sendLanding(effect, title: title, refresh: refreshLanding) { [arguments] in
+                struct Receipt: Decodable { let seq: Int }
+                return try await command("decide", arguments: arguments, sshConfig: sshConfig,
+                                         timeout: action == .land ? nil : 30, write: true) {
+                    try JSONDecoder().decode(Receipt.self, from: $0).seq
+                }
+            }
+            return
+        }
         try await command("decide", arguments: arguments, sshConfig: sshConfig,
                           timeout: action == .land ? nil : 30, write: true) { _ in () }
     }

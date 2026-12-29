@@ -94,6 +94,18 @@ if phase == "first" {
     precondition(displayed("open")?.group == "Queued")
     precondition(!inbox.items(for: [a]).contains { $0.notice.packet_id == "pkt_open" })
     try await until { queued("open")?.delivery?.phase == .checking && !route.sending.contains(waiting.id) }
+    let landing = LandingReview(recorded: displayed("land")!.landing_preview, live: nil)
+    let revision = landing.revision(reviewedChanges: false)!
+    try await a.decide(.land, packetID: "pkt_land", note: "", through: seen,
+                       history: cache[a]!.value.history_id, revision: revision)
+    let land = queued("land")!
+    precondition(displayed("land")?.statusLabel == "Waiting to land")
+    precondition(land.delivery?.deadline == clock.addingTimeInterval(300))
+    clock = clock.addingTimeInterval(300)
+    precondition(route.expired(land))
+    route.cancel(land.id)
+    precondition(displayed("land")?.landing == nil)
+    clock = clock.addingTimeInterval(-300)
     try await go("cancel")
     try await Task.sleep(for: .milliseconds(200))
     route.cancel(queued("cancel")!.id)

@@ -1210,7 +1210,9 @@ private struct DeliveryLabel: View {
     @ObservedObject private var transport = ReadTransport.shared
 
     var body: some View {
-        if let change = transport.waiting(project, target), change.delivery != nil {
+        if transport.confirmingSSH(project, target) {
+            Text("Confirming…").font(.caption).foregroundStyle(.secondary)
+        } else if let change = transport.waiting(project, target), change.delivery != nil {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let paused = !transport.enabled || transport.deliveryProblem != nil || change.delivery?.unresolved != nil
                 Text(transport.expired(change) ? "Needs confirmation" : paused ? "Check delivery" : "Confirming…")
@@ -1283,11 +1285,20 @@ private struct DecisionConfirmation: View {
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var note = ""
-    @ViewState private var preview: LandingPreview?
+    @ViewState private var live: LandingPreview?
+    @ViewState private var lookupFailed = false
+    @ViewState private var reviewedChanges = false
     @ViewState private var submitting = false
     @ViewState private var error: String?
     @ObservedObject private var transport = ReadTransport.shared
     private var blocked: String? { transport.blocked(decision.connection.instance, .packet(decision.packet.id)) }
+    private var review: LandingReview {
+        let saved = decision.packet.landing_preview
+        return LandingReview(recorded: saved?.prs.last?.id == decision.packet.id ? saved : nil, live: live)
+    }
+    private var revision: String? {
+        decision.action == .land ? review.revision(reviewedChanges: reviewedChanges) : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1295,13 +1306,17 @@ private struct DecisionConfirmation: View {
             Text(verbatim: "\(decision.packet.handle ?? decision.packet.id)  \(decision.packet.title)").font(.headline)
             Text(verbatim: decision.action.confirmation(for: decision.packet))
             if decision.action == .land {
-                if let preview {
+                if let preview = review.details {
                     Text(verbatim: "Landing on " + preview.base).font(.headline)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(preview.prs) { pr in
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(verbatim: pr.handle + " · " + pr.pr_url)
+                                    if let head = pr.head {
+                                        Text(verbatim: String(head.prefix(12))).font(.caption.monospaced())
+                                            .foregroundStyle(.secondary).help(head)
+                                    }
                                     if let reason = pr.reason, !reason.isEmpty {
                                         Text(verbatim: reason).font(.caption)
                                     }
@@ -1313,8 +1328,16 @@ private struct DecisionConfirmation: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }.frame(maxHeight: 200)
-                } else if error == nil {
-                    ProgressView("Looking up PRs and checks…").controlSize(.small)
+                }
+                if review.changed {
+                    Toggle("The PRs or commits changed. I’ve reviewed the updated list.", isOn: $reviewedChanges)
+                        .toggleStyle(.checkbox).disabled(submitting)
+                } else if lookupFailed {
+                    Text("Live details unavailable. sm will check GitHub before landing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if live == nil && error == nil {
+                    ProgressView(revision == nil ? "Looking up PRs and checks…" : "Showing saved details. Checking GitHub…")
+                        .controlSize(.small)
                 }
             } else if decision.action == .cancelLanding, let landing = decision.packet.landing {
                 ScrollView {
@@ -1346,7 +1369,7 @@ private struct DecisionConfirmation: View {
                 if error == nil {
                     Button(decision.action.label, action: submit)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(blocked != nil || !canSubmit() || submitting || (decision.action == .land && preview == nil) || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(blocked != nil || !canSubmit() || submitting || (decision.action == .land && revision == nil) || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
@@ -1355,15 +1378,23 @@ private struct DecisionConfirmation: View {
         .task(id: decision.id) {
             guard decision.action == .land else { return }
             do {
-                preview = try await decision.connection.landingPreview(decision.packet.id)
+                let details = try await decision.connection.landingPreview(decision.packet.id)
+                guard !submitting, !Task.isCancelled else { return }
+                live = details
             } catch {
-                self.error = "Couldn’t confirm this review PR and its open parents. Refresh Work and review their status before retrying."
+                guard !submitting, !Task.isCancelled else { return }
+                if revision != nil {
+                    lookupFailed = true
+                } else {
+                    self.error = "Couldn’t confirm this review PR and its open parents. Refresh Work and review their status before retrying."
+                }
             }
         }
     }
 
     private func submit() {
-        guard !submitting, blocked == nil, decision.action != .land || preview != nil else { return }
+        let confirmed = revision
+        guard !submitting, blocked == nil, decision.action != .land || confirmed != nil else { return }
         guard canSubmit() else {
             error = "Refresh the packet and review it before confirming."
             return
@@ -1373,7 +1404,7 @@ private struct DecisionConfirmation: View {
             do {
                 try await decision.connection.decide(decision.action, packetID: decision.packet.id, note: note,
                                                      through: decision.through, history: decision.history,
-                                                     title: decision.packet.title, revision: preview?.revision)
+                                                     title: decision.packet.title, revision: confirmed, refreshLanding: refresh)
                 dismiss()
             } catch {
                 self.error = error is TransportFailure
@@ -1381,7 +1412,7 @@ private struct DecisionConfirmation: View {
                     : error.localizedDescription
             }
             submitting = false
-            if !transport.enabled { refresh() }
+            if !transport.enabled && decision.action != .land && decision.action != .cancelLanding { refresh() }
         }
     }
 }
@@ -1898,7 +1929,9 @@ private struct PacketDetail: View {
                     note("Failure", failure)
                 }
                 pullRequest
-                if let change = transport.waiting(snapshot.project, .packet(packet.id)), change.delivery != nil {
+                if transport.confirmingSSH(snapshot.project, .packet(packet.id)) {
+                    DeliveryLabel(project: snapshot.project, target: .packet(packet.id))
+                } else if let change = transport.waiting(snapshot.project, .packet(packet.id)), change.delivery != nil {
                     DeliveryControls(change: change)
                 } else if !packet.actions.isEmpty {
                     HStack(spacing: 8) {

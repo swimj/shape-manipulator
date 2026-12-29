@@ -81,12 +81,25 @@ struct PendingChange: Codable, Identifiable, Equatable {
 struct DecisionEffect: Codable {
     let project: String
     let target: ChangeTarget
-    let history: String
+    let history: String?
     let seen: Int?
     let packet: PacketAction?
     let review: HandinState?
     let note, title: String?
-    let confirmed: Int?
+    var confirmed: Int?
+
+    // SSH has no durable queue or history of its own. This effect lives
+    // only for the selected host, until the one command and refresh finish.
+    init(sshProject: String, packetID: String, action: PacketAction, seen: Int, history: String?) {
+        project = sshProject
+        target = .packet(packetID)
+        self.history = history
+        self.seen = seen
+        packet = action
+        review = nil
+        note = nil
+        title = nil
+    }
 
     init?(_ change: PendingChange, confirmed: Int? = nil) {
         guard let delivery = change.delivery, delivery.unresolved == nil,
@@ -95,10 +108,7 @@ struct DecisionEffect: Codable {
         switch change.target {
         case .packet:
             guard let decision = PacketAction(rawValue: action), request.seen_through != nil else { return nil }
-            switch decision {
-            case .go, .noGo, .defer, .undefer, .dismiss, .runNext, .notUrgent: packet = decision
-            case .land, .cancelLanding: return nil
-            }
+            packet = decision
             review = nil
         case .handin:
             guard let choice = HandinAction(rawValue: action) else { return nil }
@@ -222,6 +232,8 @@ enum ChangeReply {
                 return .refused("This project’s history was replaced. Your change wasn’t applied. Review the new version and confirm again.")
             case (409, "stale_packet"):
                 return .refused("The packet changed. Your decision wasn’t applied. Review the latest version before deciding again.")
+            case (409, "stale_landing"):
+                return .refused("The PRs or landing decisions changed. Your choice wasn’t applied. Review the latest PRs in Work.")
             case (409, "handin_reviewed"):
                 let outcome = try? JSONDecoder().decode(HandinResult.self, from: data)
                 return .refused("This hand-in was already reviewed. Check the current outcome.", outcome)
@@ -251,8 +263,8 @@ enum ChangeReply {
             if state == "already submitted" {
                 return .refused("GitHub already received a merge request. Check Work for the result.")
             }
-            if applied && state == "waiting" { return .success("Waiting to land. Follow progress in Work.") }
-            if applied && state == "cancelled" { return .success("Landing cancelled.") }
+            if applied && state == "waiting" { return .success("Waiting to land. Follow progress in Work.", seq: result.seq) }
+            if applied && state == "cancelled" { return .success("Landing cancelled.", seq: result.seq) }
             if !applied && state == "pending" { return .success("This request is already pending.") }
             guard applied, let seq = result.seq, seq > 0 else { return .lost }
             return .success("Packet decision recorded.", seq: seq)
