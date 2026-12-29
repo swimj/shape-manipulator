@@ -404,3 +404,38 @@ def test_validation_and_git_boundary(app):
         with pytest.raises(HandleError):
             core.diagnostic_call(CHIEF, "activity")
     assert not origin.received
+
+
+def test_private_origin_and_per_endpoint_path_refusals(app):
+    cfg, core, origin, other = app
+    cfg = approve(cfg, {other.url: ["separate"], origin.url: ["stats"]})
+    missing = declaration("/first").replace("[activity]", "[missing]").replace('credential = "stats"', "")
+    unknown = declaration("/second").replace("[activity]", "[unknown]").replace('"stats"', '"other"')
+    publish(cfg, missing + unknown + declaration("/visits"))
+    with serving(cfg, core):
+        listing = payload(call(cfg, "chief", "diagnostic_list"))["diagnostics"]
+        assert [item["url"] for item in listing] == ["/first", "/second", "/visits"]
+        assert origin.url not in str(listing) and other.url not in str(listing)
+        for item, setting in zip(listing[:2], ["credential", "diagnostics.origins"], strict=True):
+            assert setting in item["refusal"]
+            error = call(cfg, "chief", "diagnostic_call", {"endpoint": item["endpoint"]})
+            assert error.is_error and item["refusal"] in error.content[0].text
+            assert origin.url not in str(error) and other.url not in str(error)
+        assert not origin.received and not other.received
+        result = payload(call(cfg, "chief", "diagnostic_call", ARGS))
+        assert result == {"endpoint": "activity", "status": 200, "body": DATA}
+        assert origin.url not in str(result) and not other.received
+    (method, target, headers), = origin.received
+    assert method == "GET" and urlsplit(target).path == "/visits"
+    assert parse_qs(urlsplit(target).query) == {k: [v] for k, v in PARAMS.items()}
+    assert headers["Authorization"] == "Bearer " + TOKEN
+
+
+def test_ambiguous_paths_never_reach_transport(app, monkeypatch):
+    cfg, core, origin, _ = app
+    monkeypatch.setattr(diagnostics, "request", lambda *a, **kw: pytest.fail("unexpected request"))
+    for path in ["//example.org/visits", "/\\host", "/a b", "/a\tb", "/a?", "/a#", "/" + "a" * 2047]:
+        publish(cfg, declaration("/visits").replace('"/visits"', json.dumps(path)))
+        with pytest.raises(HandleError) as error:
+            core.diagnostic_call(CHIEF, "activity")
+        assert origin.url not in str(error.value)
