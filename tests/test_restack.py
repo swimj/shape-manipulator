@@ -50,6 +50,14 @@ class StackGitHub(FakeGh):
         if argv[:3] == ["gh", "pr", "checks"]:
             assert "--required" in argv
             return json.dumps(self.prs[int(argv[3]) - 1].get("required", []))
+        if argv[:3] == ["gh", "api", "graphql"]:
+            assert argv[3:5] == ["--hostname", "gh"] and "owner=o" in argv and "repo=demo" in argv
+            number = next(int(arg.split("=")[1]) for arg in argv if arg.startswith("number="))
+            pr = self.prs[number - 1]
+            page = {"nodes": [], "pageInfo": {"hasPreviousPage": False}}
+            return json.dumps({"data": {"repository": {"pullRequest": {
+                "url": pr["url"], "headRefOid": pr["headRefOid"], "commits": page, "timelineItems": page,
+            }}}})
         if argv[:3] == ["gh", "repo", "view"]:
             return "https://gh/o/demo" if Path(argv[-1]) == self.repo.parent / "origin.git" else "https://gh/o/other"
         if argv[:2] != ["gh", "pr"] or argv[2] not in ("view", "edit", "comment"):
@@ -605,6 +613,8 @@ def test_conflict_turn_retargets_before_send_and_recovers_lost_edit(stack, monke
     p = core._packet(child)
     queued = p["restack_job"]
     assert queued["stage"] == "conflict" and pr["baseRefName"] == parent["headRefName"]
+    pr["statusCheckRollup"] = [{"name": "build", "conclusion": "SUCCESS"}]
+    approve_landing(stack, child)
     sent = []
 
     def resolve(plan, **kwargs):
@@ -619,6 +629,7 @@ def test_conflict_turn_retargets_before_send_and_recovers_lost_edit(stack, monke
         git("add", "child", cwd=plan.cwd)
         git("-c", "core.editor=true", "rebase", "--continue", cwd=plan.cwd)
         push_head(p, queued["lease"])
+        pr["statusCheckRollup"] = []
         return RunResult(plan.run_id, 0, "Resolved.", 1, turn_id="resolution")
 
     def offline(argv, **kwargs):
@@ -641,6 +652,7 @@ def test_conflict_turn_retargets_before_send_and_recovers_lost_edit(stack, monke
     result, = core.store.events(kinds=["pr_restacked"])
     assert result.payload["push_path"] == [queued["lease"], gh.head(p["branch"])]
     assert result.payload["method"] == "agent" and core.store.verify() == []
+    assert core._packet(child)["landing"]["missing_since"] and pr["state"] == "OPEN"
 
 
 def test_recover_published_restack_still_targeting_parent(stack):

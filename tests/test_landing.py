@@ -3,7 +3,7 @@
 import json
 import os
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -771,6 +771,246 @@ def test_rebased_child_waits_for_fresh_head_but_not_optional_checks(stack):
     tick(stack)
     assert merges(gh) == [1, 2] and not core.store.events(kinds=["pr_check_fix_requested"])
     assert git("log", "--format=%s", "--reverse", "main", cwd=gh.repo).splitlines() == ["init", "PR 1", "PR 2"]
+
+
+def test_child_missing_checks_waits_across_restart_then_same_head_can_land(stack, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    other = open_handoff(stack[:4], "independent")
+    pr = gh.prs[1]
+    pr["statusCheckRollup"] = [{"name": "test", "conclusion": "SUCCESS"}]
+    old = pr["headRefOid"]
+    approve(stack, child)
+    approve(stack, other)
+
+    def publish(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:2] == ["git", "push"]:
+            assert pr["baseRefName"] == "main"
+            pr["statusCheckRollup"] = []
+        return result
+
+    landing.run_once(cfg, core.store, home, cmd=publish)
+    assert merges(gh) == [1, 3]
+    wait = core._packet(child)["landing"]
+    assert wait["stage"] == "waiting" and wait["head"] == pr["headRefOid"] != old
+    assert "No checks" in wait["reason"] and "earlier commit" in wait["reason"]
+    assert wait["reason"] in cli.board(cfg, core.store, home)
+    assert next(p for p in snapshot(cfg)["packets"] if p["id"] == child)["landing"]["reason"] == wait["reason"]
+    status = core.status(CHIEF, peek=True)["in_flight"]
+    assert next(p for p in status if p["id"] == child)["landing"]["reason"] == wait["reason"]
+    start = datetime.fromisoformat(wait["missing_since"])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return start + timedelta(seconds=elapsed)
+
+    def outage(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "view"]:
+            raise CommandError("offline")
+        return gh(argv, **kwargs)
+
+    monkeypatch.setattr(landing, "datetime", Clock)
+    elapsed = 599
+    landing.run_once(cfg, core.store, home, cmd=outage)
+    store = Store(cfg.db_path)
+    try:
+        store.rebuild_index()
+        landing.run_once(cfg, store, home, cmd=gh)
+        assert core._packet(child)["landing"]["missing_since"] == wait["missing_since"]
+        assert core._packet(child)["landing"]["stage"] == "waiting"
+        elapsed = 600
+        landing.run_once(cfg, store, home, cmd=gh)
+    finally:
+        store.close()
+    stop = core._packet(child)["landing"]
+    assert stop["stage"] == "needs_you" and "10 minutes" in stop["reason"]
+    assert "again" in stop["reason"] and wait["head"][:12] in stop["reason"]
+    core.store.rebuild_index()
+    tick(stack)
+    assert merges(gh) == [1, 3]
+    plan = mac_plan(cfg, child)
+    assert "without checks" in plan["prs"][0]["reason"]
+    confirm_mac(core, child, plan)
+    core.store.rebuild_index()
+    tick(stack)
+    assert merges(gh) == [1, 3, 2] and core.store.verify() == []
+
+
+@pytest.mark.parametrize("risk", ["auto-merge", "outside push", "outage"])
+def test_landing_does_not_merge_old_head_during_base_change(stack, risk):
+    cfg, core, home, gh, root, child = stack
+    pr = gh.prs[1]
+    old = pr["headRefOid"]
+    approve(stack, child)
+    if risk == "auto-merge":
+        pr["autoMergeRequest"] = {"enabledAt": "today"}
+
+    def publish(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:3] == ["gh", "pr", "edit"]:
+            assert risk != "auto-merge"
+            if risk == "outside push":
+                contributor = home / "contributor"
+                git("worktree", "add", "--detach", str(contributor), old, cwd=gh.repo)
+                commit_file(contributor, "outside", "independent edit")
+                git("push", "origin", f"HEAD:refs/heads/{pr['headRefName']}", cwd=contributor)
+            else:
+                raise CommandError("lost edit response")
+        return result
+
+    landing.run_once(cfg, core.store, home, cmd=publish)
+    assert merges(gh) == [1] and not any(a[:3] == ["git", "push", "--no-follow-tags"] for a in gh.calls)
+    item = core._packet(child)["landing"]
+    assert item["head"] == old
+    if risk == "outage":
+        assert core._packet(child)["restack_job"]["stage"] == "ready" and item["stage"] == "waiting"
+        pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+        core.store.rebuild_index()
+        tick(stack)
+        assert not core.store.events(kinds=["pr_rebase_requested"]) and merges(gh) == [1]
+        pr.update(mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        tick(stack)
+        assert merges(gh) == [1, 2] and pr["headRefOid"] != old
+    else:
+        assert item["stage"] == "needs_you"
+        if risk == "auto-merge":
+            assert "auto-merge" in item["reason"] and pr["baseRefName"] != "main"
+        else:
+            assert "changed" in item["reason"] and gh.head(pr["headRefName"]) != old
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("history", ["commit", "force push", "unavailable", "no checks"])
+def test_landing_checks_github_history_when_sm_missed_earlier_heads(handoffs, history):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "one")
+    pr, = gh.prs
+    # An observation on a different PR for this packet is not evidence.
+    core.store.append("pr_checks_changed", actor="harvester", subject=pid, payload={
+        "pr_url": pr["url"] + "0", "head": "a"*40, "present": True, "passed": True})
+
+    def github(argv, **kwargs):
+        result = gh(argv, **kwargs)
+        if argv[:3] != ["gh", "api", "graphql"]:
+            return result
+        assert not core.store.in_transaction
+        assert any("HEAD_REF_FORCE_PUSHED_EVENT" in arg for arg in argv)
+        if history == "unavailable":
+            raise CommandError("network error")
+        response = json.loads(result)
+        data = response["data"]["repository"]["pullRequest"]
+        checked = {"oid": "b"*40, "statusCheckRollup": {"contexts": {"totalCount": 1}}}
+        data["commits"]["nodes"] = [{"commit": {**checked, "oid": pr["headRefOid"], "statusCheckRollup": None}}]
+        if history == "commit":
+            data["commits"]["nodes"].insert(0, {"commit": checked})
+        if history == "force push":
+            if "pushes=older" in argv:
+                data["timelineItems"]["nodes"] = [{"beforeCommit": checked}]
+            else:
+                data["timelineItems"]["pageInfo"] = {"hasPreviousPage": True, "startCursor": "older"}
+        return json.dumps(response)
+
+    if history == "unavailable":
+        confirm_mac(core, pid, mac_plan(cfg, pid))
+    else:
+        plan = landing.preview(cfg, core.store, home, pid, cmd=github)
+        assert ("No checks" in plan["prs"][0]["reason"]) == (history != "no checks")
+        landing.approve(core, CHIEF.actor, plan, plan["revision"])
+    landing.run_once(cfg, core.store, home, cmd=github)
+    item = core._packet(pid)["landing"]
+    if history == "no checks":
+        assert merges(gh) == [1] and item["stage"] == "confirmed"
+    elif history == "unavailable":
+        assert not merges(gh) and "retry" in item["reason"] and "missing_since" not in item
+    else:
+        assert not merges(gh) and item["stage"] == "waiting" and item["missing_since"]
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("arrives", ["optional", "required", "skipped"])
+def test_missing_checks_in_recorded_and_live_preview_then_arrive(stack, arrives, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    pr["statusCheckRollup"] = [{"context": "ci", "state": "PENDING"}]
+    tick(stack)
+    tick(stack)
+    assert len(core.store.events(kinds=["pr_checks_changed"])) == 1
+    gh.squash(parent)
+    tick(stack)
+    pr["statusCheckRollup"] = []
+    through = core.store.max_seq()
+    live = landing.preview(cfg, core.store, home, child, cmd=gh)
+    for plan in (live, mac_plan(cfg, child)):
+        assert "earlier commit" in plan["prs"][0]["reason"]
+    assert core.store.max_seq() == through
+    assert "No checks" in approve(stack, child)["prs"][0]["reason"]
+    tick(stack)
+    assert not merges(gh) and core._packet(child)["landing"]["missing_since"]
+    # Even at the deadline, an actual rollup takes precedence.
+    monkeypatch.setattr(landing, "CHECK_GRACE", timedelta(0))
+    if arrives == "required":
+        pr.update(mergeStateStatus="BLOCKED", statusCheckRollup=[{"name": "unit", "status": "QUEUED"}],
+                  required=[{"name": "unit", "bucket": "pending", "state": "QUEUED"}])
+        tick(stack)
+        item = core._packet(child)["landing"]
+        assert "unit" in item["reason"] and "missing_since" not in item and not merges(gh)
+        pr.update(mergeStateStatus="CLEAN", statusCheckRollup=[{"name": "unit", "conclusion": "SUCCESS"}])
+    elif arrives == "optional":
+        pr.update(mergeStateStatus="UNSTABLE", statusCheckRollup=[{"context": "lint", "state": "FAILURE"},
+                                                                 {"context": "slow", "state": "PENDING"}])
+    else:
+        pr["statusCheckRollup"] = [{"name": "skip", "conclusion": "SKIPPED"}]
+    tick(stack)
+    assert merges(gh) == [2] and not core.store.events(kinds=["pr_check_fix_requested"])
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("change", ["outside", "rebase", "protection", "cancel"])
+def test_retry_without_checks_is_only_for_the_timed_out_commit(handoffs, change, monkeypatch):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "one")
+    pr, = gh.prs
+    pr["statusCheckRollup"] = [{"name": "unit", "conclusion": "SKIPPED"}]
+    tick((*handoffs, None, None))
+    commit_file(gh.repo, "base", "new base")
+    git("push", "origin", "main", cwd=gh.repo)
+    core.pr_rebase(CHIEF, pid)
+    pr["statusCheckRollup"] = []
+    approve(handoffs, pid)
+
+    def poll():
+        landing.run_once(cfg, core.store, home, cmd=gh)
+
+    poll()
+    assert core._packet(pid)["landing"]["missing_since"]
+    if change == "cancel":
+        core.pr_land_cancel(CHIEF, pid)
+    else:
+        monkeypatch.setattr(landing, "CHECK_GRACE", timedelta(0))
+        poll()
+        assert core._packet(pid)["landing"]["stage"] == "needs_you"
+    approve(handoffs, pid)
+    if change == "outside":
+        advance(core, pid)
+    elif change == "protection":
+        pr.update(mergeStateStatus="BLOCKED", required=[{"name": "unit", "bucket": "pending", "state": "QUEUED"}])
+    elif change == "rebase":
+        commit_file(gh.repo, "upstream", "advance")
+        git("push", "origin", "main", cwd=gh.repo)
+        pr["mergeStateStatus"] = "BEHIND"
+    poll()
+    item = core._packet(pid)["landing"]
+    if change == "outside":
+        assert item["stage"] == "needs_you" and "outside push" in item["reason"]
+        approve(handoffs, pid)
+        poll()
+        assert core._packet(pid)["landing"]["missing_since"]
+    elif change == "protection":
+        assert "unit" in item["reason"]
+    else:
+        assert item["stage"] == "waiting" and item["missing_since"] and not item.get("allow_missing")
+    assert not merges(gh) and core.store.verify() == []
 
 
 @pytest.mark.parametrize("off_base", [False, True])

@@ -17,6 +17,9 @@ from .restack import MergePending, Restack, RetryLater
 MERGEABILITY = "waiting for mergeability"
 MERGE_FIELDS = ",mergeable,mergeStateStatus,statusCheckRollup,isDraft,reviewDecision,autoMergeRequest,mergedAt"
 UNEXPLAINED = "GitHub is blocking the merge. Waiting for required checks to appear or protection to clear."
+MISSING = "No checks on this commit. An earlier commit of this PR had checks."
+WAIT_CHECKS = MISSING + " Waiting up to 10 minutes for checks to appear."
+RETRY_CHECKS = MISSING + " Landing again allows this commit without checks if GitHub permits."
 
 
 def conflicts(pr: dict) -> bool:
@@ -89,6 +92,7 @@ class Merge:
     on_rejection: Callable[[], None]
     submitted: bool = False
     blocked: bool | None = None
+    missing: bool | None = None
     failed: list[str] | None = None
 
     def _checks(self, cfg: Config, stack: Restack, pr: dict, *, blocked: bool) -> str | None:
@@ -133,13 +137,23 @@ class Merge:
             raise CommandError("PR still needs review. Get the required GitHub approval, then land again.")
         if pr.get("autoMergeRequest"):
             return "Waiting for GitHub's existing auto-merge"
+        # A clean merge can race workflow startup even without protection.
+        # Only an explicit retry of this timed-out head may skip this wait.
+        observed = pr_checks.observation(cfg, pr)
+        approval = p["landing"]
+        if observed["present"]:
+            self.missing = False
+        elif (not approval.get("allow_missing") and
+              (approval.get("missing_since") or pr_checks.earlier_head(stack, p, pr))):
+            self.missing = True
+            self.blocked = False
+            return WAIT_CHECKS
         if state == "BLOCKED":
             return self._checks(cfg, stack, pr, blocked=True)
         if pr["mergeable"] == "UNKNOWN" or state == "UNKNOWN" or conflicts(pr) or state == "BEHIND":
             return MERGEABILITY
         if pr["mergeable"] != "MERGEABLE" or state not in ("CLEAN", "UNSTABLE", "HAS_HOOKS"):
             raise CommandError(f"GitHub reports {state}. Check the merge requirements before approving again.")
-        observed = pr_checks.observation(cfg, pr)
         if state == "UNSTABLE" or observed["failed"] or observed["pending"]:
             if wait := self._checks(cfg, stack, pr, blocked=False):
                 return wait

@@ -1539,6 +1539,10 @@ def _landing_approved(conn: sqlite3.Connection, e: Event) -> None:
             landing["parent_seq"] = parent_seq
         if reviewed := _str(pr.get("reviewed_head")):
             landing["reviewed_head"] = reviewed
+        if checked := _str(pr.get("checked_head")):
+            landing["checked_head"] = checked
+        if pr.get("allow_missing") is True:
+            landing["allow_missing"] = True
         conn.execute("UPDATE packets SET landing=?,updated_seq=? WHERE id=?", (_json(landing), e.seq, pr["id"]))
 
 
@@ -1564,6 +1568,12 @@ def _landing_progress(conn: sqlite3.Connection, e: Event) -> None:
         approval.setdefault("blocked_since", e.ts)
     elif e.payload.get("blocked") is False:
         approval.pop("blocked_since", None)
+    if e.payload.get("missing") is True:
+        approval.setdefault("missing_since", e.ts)
+    elif e.payload.get("missing") is False:
+        approval.pop("missing_since", None)
+    if stage == "needs_you" and e.payload.get("missing_timeout") is True and approval.get("missing_since"):
+        approval["missing_timeout"] = True
     if stage == "submitted" and e.payload.get("accepted") is True:
         approval["accepted"] = True
     _set_packet(conn, e, landing=_json(approval))
@@ -1607,7 +1617,8 @@ def _follow_push(conn: sqlite3.Connection, e: Event) -> None:
         approval = json.loads(row[0])
         head = landing_head(approval, e)
         if head != approval["head"]:
-            conn.execute("UPDATE packets SET landing=json_remove(json_set(landing,'$.head',?), '$.blocked_since')"
+            conn.execute("UPDATE packets SET landing=json_remove(json_set(landing,'$.head',?), '$.blocked_since',"
+                         " '$.missing_since', '$.missing_timeout', '$.allow_missing')"
                          " WHERE id=?", (head, e.subject))
 
 

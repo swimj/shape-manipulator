@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from . import config
 from .inspection import (
-    GitHubHTTPError, PRReadError, gh_output, pr_secrets, project_pr, redact_pr, redacted_pr_chunks,
+    GitHubHTTPError, PRReadError, gh_output, parse_pr_url, pr_secrets, project_pr, redact_pr, redacted_pr_chunks,
 )
 from .read_limits import ARTIFACT_BYTES
 
@@ -325,7 +325,94 @@ def observation(cfg: config.Config, pr: dict) -> dict:
     failed = [redact_pr(secrets, (c.get("name") or c.get("context") or "Unnamed check").encode()).decode()
               for c, result in zip(checks, results) if result in FAILURES]
     passed = "success" in results and all(r in ("success", "neutral", "skipped") for r in results)
-    return {"head": head, "failed": sorted(failed), "pending": None in results, "passed": passed}
+    return {"head": head, "failed": sorted(failed), "pending": None in results, "passed": passed,
+            "present": bool(checks)}
+
+
+def recorded_head(query_one: Callable, p: dict) -> str | None:
+    """Last positive evidence for this exact PR, even after a force push."""
+    row = query_one("""
+        SELECT coalesce(json_extract(payload,'$.checked_head'), json_extract(payload,'$.head'))
+        FROM events WHERE subject=? AND json_extract(payload,'$.pr_url')=? AND (
+            (kind='pr_checks_changed' AND json_extract(payload,'$.present')=1) OR
+            (kind='pr_restacked' AND json_extract(payload,'$.checked_head') IS NOT NULL))
+        ORDER BY seq DESC LIMIT 1
+    """, (p["id"], p["pr_url"]))
+    return row[0] if row else None
+
+
+# A rebase removes the previous head from the PR's commit list. The PR
+# timeline still links the head before each force push. Ask only for counts.
+_HISTORY = """
+query($owner:String!, $repo:String!, $number:Int!, $commits:String, $pushes:String) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$number) {
+      url headRefOid
+      commits(last:50, before:$commits) {
+        nodes { commit { ...checks } }
+        pageInfo { hasPreviousPage startCursor }
+      }
+      timelineItems(last:50, before:$pushes, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes { ... on HeadRefForcePushedEvent { beforeCommit { ...checks } } }
+        pageInfo { hasPreviousPage startCursor }
+      }
+    }
+  }
+}
+fragment checks on Commit { oid statusCheckRollup { contexts { totalCount } } }
+"""
+
+
+def earlier_head(stack: Restack, p: dict, pr: dict, *, preview: bool = False) -> str | None:
+    """Find a different checked commit when the current rollup is empty."""
+    from .dispatch import CommandError
+    from .restack import RetryLater
+
+    head = pr["headRefOid"]
+    approval = p["landing"] or {}
+    if approval.get("pr_url") == pr["url"] and approval.get("checked_head") not in (None, head):
+        return approval["checked_head"]
+    known = recorded_head(stack.store.query_one, p)
+    if known and known != head:
+        return known
+    host, owner, repo, number = parse_pr_url(pr["url"])
+    args = ["gh", "api", "graphql", "--hostname", host, "-f", "query=" + _HISTORY,
+            "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "number=" + number]
+    cursors = {}
+    while True:
+        page = [arg for name, cursor in cursors.items() for arg in ("-f", f"{name}={cursor}")]
+        try:
+            response = json.loads(stack.cmd(args + page, cwd=stack.project.repo))
+            if not isinstance(response, dict) or response.get("errors"):
+                raise ValueError
+            data = response["data"]["repository"]["pullRequest"]
+            if data["url"] != pr["url"]:
+                raise ValueError
+            if data["headRefOid"] != head:
+                # Approval can overlap a verified push. Keep the preview's
+                # original lease. Only the worker needs final-head evidence.
+                if preview:
+                    return None
+                raise ValueError
+            more = False
+            for name, field, key in (("commits", "commits", "commit"), ("pushes", "timelineItems", "beforeCommit")):
+                connection = data[field]
+                for node in connection["nodes"]:
+                    commit = node[key]
+                    if commit and commit["oid"] != head and commit["statusCheckRollup"]:
+                        if commit["statusCheckRollup"]["contexts"]["totalCount"] > 0:
+                            return commit_sha(commit["oid"])
+                info = connection["pageInfo"]
+                if info["hasPreviousPage"]:
+                    cursor = info["startCursor"]
+                    if not cursor or cursor == cursors.get(name):
+                        raise ValueError
+                    cursors[name] = cursor
+                    more = True
+            if not more:
+                return None
+        except (CommandError, KeyError, TypeError, ValueError) as exc:
+            raise RetryLater("Could not confirm this PR's earlier checks") from exc
 
 
 @dataclass

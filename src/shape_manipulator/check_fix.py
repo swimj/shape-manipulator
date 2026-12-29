@@ -61,7 +61,8 @@ def for_landing(stack: Restack, p: dict, pr: dict, failed: list[str]) -> None:
         raise CommandError(reason + "Automatic fix already tried. Decide whether to request changes or rerun the checks. "
                            + (checks.get("diagnosis") or ""))
     stack.store.append("pr_checks_changed", actor=stack.actor, subject=p["id"],
-                       payload={"head": head, "failed": failed, "pending": False, "passed": False})
+                       payload={"pr_url": pr["url"], "head": head, "present": True,
+                                "failed": failed, "pending": False, "passed": False})
     _queue(stack, p, pr, approval_seq=seq, required=failed, thread_id=p["thread_id"])
 
 
@@ -81,10 +82,14 @@ def observe(cfg: Config, stack: Restack, pid: str, pr: dict) -> None:
             return
         failed = observed["failed"]
         head = observed["head"]
-        if ((failed or state) and
+        # A passing, pending or skipped run may be the only evidence before
+        # a rewrite. Keep one positive observation even without a check fix.
+        first = observed["present"] and pr_checks.recorded_head(stack.store.query_one, p) != head
+        if first or ((failed or state) and
                 (any(state.get(k) != observed[k] for k in ("head", "failed", "pending"))
                  or (observed["passed"] and state.get("attempts")))):
-            stack.store.append("pr_checks_changed", actor=stack.actor, subject=pid, payload=observed)
+            stack.store.append("pr_checks_changed", actor=stack.actor, subject=pid,
+                               payload={**observed, "pr_url": pr["url"]})
         if job.get("kind") == "check_fix" and (
                 job["lease"] != head or not failed or observed["pending"] or p["pr_conflicting"]):
             cancel(stack, p, "PR head, checks or conflict status changed before delivery")
