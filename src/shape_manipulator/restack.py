@@ -105,7 +105,7 @@ def _existing_request(p: dict) -> str | None:
             raise CommandError("A check fix is in progress on this PR")
         if p["restack_job"].get("kind") == "feedback":
             raise CommandError("PR feedback is already pending on this PR")
-        if stopped_rebase(p) or p["restack_job"]["stage"] in ("requested", "planned", "ready"):
+        if stopped_rebase(p) or p["restack_job"]["stage"] in ("requested", "planned"):
             return None
         return f"Rebase already pending · {p['restack_note']}"
     return None
@@ -394,7 +394,8 @@ class Restack:
             self.check_worktree(p)
             self.check_idle(p)
 
-        pr = self.view(p)
+        planning = not observe_only and (not job or job["stage"] in ("requested", "planned"))
+        pr = self.view(p, ",statusCheckRollup,autoMergeRequest" if planning else "")
         if job and job["stage"] == "verify":
             return self.verify_push(p, job, pr)
         if pr["state"] != "OPEN":
@@ -425,7 +426,10 @@ class Restack:
             if not target:
                 return p["restack_note"]
             self.branch_destination(p, pr, target.branch)
-            if (target.branch, target.commit) != (job["base_branch"], job["base_commit"]):
+            # A different landing may have advanced main during publication.
+            # Finish the pinned replay if its target is still on main.
+            if target.branch != job["base_branch"] or (target.commit != job["base_commit"] and (
+                    target.branch != self.project.base or not self.is_ancestor(job["base_commit"], target.commit))):
                 raise CheckoutProblem("The base advanced after the local rebase")
         else:
             requested = job is not None
@@ -436,6 +440,8 @@ class Restack:
         if pr["baseRefName"] not in (job.get("prior_target", p["base_branch"]), job["base_branch"]):
             raise CommandError("PR target moved during the rebase")
         if job["stage"] == "planned":
+            if pr.get("autoMergeRequest") and pr["baseRefName"] != job["base_branch"]:
+                raise CommandError("Disable GitHub auto-merge before restacking this PR.")
             job = self.mechanical(p, job, pr)
         return self.publish(p, job, pr)
 
@@ -641,6 +647,7 @@ class Restack:
             raise CommandError("Missing PR head · check the PR on GitHub and retry")
         destination = self.branch_destination(p, pr, target.branch)
         return {"pr_url": p["pr_url"], "branch": p["branch"], "lease": pr["headRefOid"],
+                **({"checked_head": pr["headRefOid"]} if pr.get("statusCheckRollup") else {}),
                 "thread_id": p["thread_id"], "destination": destination, "prior_target": pr["baseRefName"],
                 "base_branch": target.branch, "base_commit": target.commit, "stacked": self.stacked(p),
                 "parent_head": (target.parent_pr or {}).get("headRefOid"), "agent_push": True}
@@ -648,7 +655,7 @@ class Restack:
     def queue_recovery(self, p: dict, problem: str) -> str:
         """Inspect again after a local failure or lost lease. Never reuse the local result as the PR head."""
         prior = p["restack_job"] or {}
-        pr = self.view(p)
+        pr = self.view(p, ",statusCheckRollup")
         target = self.target(p)
         if not target:
             return p["restack_note"]
@@ -686,6 +693,35 @@ class Restack:
         pending(self.store, p, self.actor, job, f"Publishing restack onto {job['base_branch']}")
         return job
 
+    def prepare_target(self, p: dict, job: dict, head: str) -> None:
+        """Make the leased push a synchronize event on the final PR base.
+
+        The ready result or unsent agent turn is already durable. After a
+        lost edit response, read the live base before doing anything else.
+        """
+        base = job["base_branch"]
+        prior = job.get("prior_target", p["base_branch"])
+        if base != self.project.base or (prior == base and not self.stacked(p)):
+            return
+
+        def current_base() -> str:
+            pr = self.view(p, ",autoMergeRequest")
+            if (pr["state"] != "OPEN" or pr.get("isCrossRepository") is not False
+                    or pr["headRefOid"] != head or pr["baseRefName"] not in (prior, base)):
+                raise CommandError("PR changed while retargeting the rebased branch. Review the PR before retrying.")
+            if pr.get("autoMergeRequest"):
+                raise CommandError("Disable GitHub auto-merge before restacking this PR.")
+            return pr["baseRefName"]
+
+        if current_base() == base:
+            return
+        try:
+            self.gh(p["pr_url"], "edit", "--base", base)
+        except (CommandError, OSError) as exc:
+            raise RetryLater(f"Could not retarget the PR to {base}") from exc
+        if current_base() != base:
+            raise RetryLater(f"Waiting for GitHub to confirm the PR targets {base}")
+
     def publish(self, p: dict, job: dict, pr: dict) -> str:
         head = self.worktree_head(p)
         wt = Path(p["worktree"])
@@ -698,6 +734,7 @@ class Restack:
         if pr["headRefOid"] not in (job["lease"], head) or remote not in (job["lease"], head):
             raise CheckoutProblem("PR branch moved since the recorded lease")
         if remote != head:
+            self.prepare_target(p, job, job["lease"])
             try:
                 self.git(wt, "push", "--no-follow-tags", "--recurse-submodules=no",
                          f"--force-with-lease={ref}:{job['lease']}", "origin", f"{head}:{ref}")
@@ -770,17 +807,10 @@ class Restack:
 
     def record_result(self, p: dict, job: dict, pr: dict, head: str) -> str:
         if job["base_branch"] == self.project.base and pr["baseRefName"] != job["base_branch"]:
+            # A saved publication or delivered turn can predate base-first pushes.
             if pr["state"] != "OPEN":
                 raise CommandError(f"PR closed against {pr['baseRefName']}")
-            try:
-                self.gh(p["pr_url"], "edit", "--base", job["base_branch"])
-            except (CommandError, OSError) as exc:
-                raise RetryLater(f"Could not retarget the PR to {job['base_branch']}") from exc
-            updated = self.view(p)
-            if updated.get("isCrossRepository") is not False or updated["headRefOid"] != head:
-                raise CommandError("PR changed while retargeting the rebased branch")
-            if updated["baseRefName"] != job["base_branch"]:
-                raise RetryLater(f"Waiting for GitHub to confirm the PR targets {job['base_branch']}")
+            self.prepare_target(p, job, head)
         note = f"Rebased onto {job['base_branch']} at {job['base_commit'][:12]} ({job['method']})"
         comment = (f"Rebased `{job['lease'][:12]}` onto `{job['base_branch']}` at `{job['base_commit'][:12]}` "
                    f"({job['method']}). New head: `{head[:12]}`.")
@@ -865,11 +895,11 @@ If you need a decision or cannot safely finish, stop and explain the blocker and
         ref = "refs/heads/" + p["branch"]
         lease = shlex.quote(f"--force-with-lease={ref}:{job['lease']}")
         prompt += (f"Fetch {shlex.quote(ref)} from origin and verify the live PR head before replaying. "
-                   "Stop if the head, target, PR or repository changed. Verify your result. Push only with "
+                   f"sm has prepared the PR base. Verify it targets {job['base_branch']} immediately before pushing. "
+                   "Do not edit the PR base. Stop if the head, target, PR or repository changed or auto-merge "
+                   "is enabled. Verify your result. Push only with "
                    f"git push --no-follow-tags --recurse-submodules=no {lease} origin {shlex.quote('HEAD:' + ref)}. "
                    "Stop if the lease fails. Never use plain force or change the lease. ")
-        if job["prior_target"] != job["base_branch"]:
-            prompt += f"Retarget this PR to {job['base_branch']} after pushing. "
         prompt += ("Merge it using the repository's merge method once checks pass."
                    if p["merge_policy"] == "auto" else "Leave the PR open for human review and merge.")
         return prompt
@@ -921,6 +951,8 @@ If you need a decision or cannot safely finish, stop and explain the blocker and
                     if job.get("sending", True):
                         raise CommandError("Could not confirm delivery of the rebase request. Check the Codex thread")
                     self.check_recovery(p, job)
+                    if job.get("agent_push"):
+                        self.prepare_target(p, job, job["lease"])
                     with self.store.transaction():
                         if upgrade_pending.is_pending(self.home):
                             raise _UpgradePending

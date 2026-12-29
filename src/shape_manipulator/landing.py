@@ -145,9 +145,25 @@ def _decision_seq(query_one: Callable, p: dict) -> int:
     """, (p["id"], p["id"], p["pr_url"]))[0]
 
 
-def _member(p: dict, decision: int, head: str | None, failed: list[str], reason: str) -> dict:
+def _retry_missing(p: dict, head: str | None) -> bool:
+    prior = p["landing"] or {}
+    return (prior.get("stage") == "needs_you" and prior.get("missing_timeout") is True
+            and prior["head"] == head and prior["pr_url"] == p["pr_url"] and prior["branch"] == p["branch"])
+
+
+def _reason(p: dict, head: str | None, checked: str | None, wait: str) -> str:
+    retry = _retry_missing(p, head)
+    if head and checked != head and (checked or retry):
+        warning = squash.RETRY_CHECKS if retry else squash.WAIT_CHECKS
+        return " · ".join(filter(None, (wait, warning)))
+    return wait
+
+
+def _member(p: dict, decision: int, head: str | None, failed: list[str], reason: str, checked: str | None) -> dict:
     result = {"id": p["id"], "handle": p["handle"], "pr_url": p["pr_url"], "branch": p["branch"],
-              "head": head, "failed": failed, "reason": reason, "decision_seq": decision}
+              "head": head, "failed": failed, "reason": _reason(p, head, checked, reason), "decision_seq": decision}
+    if checked:
+        result["checked_head"] = checked
     if p["landing"] and p["landing"]["stage"] != "needs_you":
         result.update(existing=p["landing"]["seq"], reason=p["landing"]["reason"] or "Already queued")
     return result
@@ -191,7 +207,8 @@ def recorded(cfg: Config, db: sqlite3.Connection, pid: str, through: int) -> dic
         if approval_refusal(p) or not p["branch"]:
             raise PacketChanged(STALE)
         checks = p["check_fix"] or {}
-        pr = _member(p, _decision_seq(one, p), p["pr_head"], checks.get("failed", []), _wait(None, p))
+        pr = _member(p, _decision_seq(one, p), p["pr_head"], checks.get("failed", []), _wait(None, p),
+                     pr_checks.recorded_head(one, p))
         if pr.get("existing"):
             if p["id"] == pid:
                 raise PacketChanged(STALE)
@@ -210,8 +227,10 @@ def _inspect(cfg: Config, stack: Restack, p: dict) -> dict | None:
     head = squash.preflight(stack, p, pr, busy=bool(reason))
     if not re.fullmatch(SHA, head):
         raise HandleError("Cannot pin this PR without a full head SHA")
-    failed = [display(cfg, name) for name in pr_checks.observation(cfg, pr)["failed"]]
-    return _member(p, _decision_seq(stack.store.query_one, p), head, failed, reason)
+    observed = pr_checks.observation(cfg, pr)
+    failed = [display(cfg, name) for name in observed["failed"]]
+    checked = head if observed["present"] else pr_checks.earlier_head(stack, p, pr, preview=True)
+    return _member(p, _decision_seq(stack.store.query_one, p), head, failed, reason, checked)
 
 
 def preview(cfg: Config, store: Store, home: Path, ref: str | int, *, cmd: Cmd | None = None,
@@ -299,7 +318,10 @@ def _validate(core: Core, plan: dict, revision: str, seen_through: int | None) -
         elif p["landing"] and p["landing"]["stage"] != "needs_you":
             raise PacketChanged(STALE)
         else:
-            pr["reason"] = _wait(core.instance_dir, p)
+            if (_retry_missing(p, pr["head"]) and member["head"] == pr["head"]
+                    and p["landing"]["base"] == plan["base"]):
+                pr["allow_missing"] = True
+            pr["reason"] = _reason(p, pr["head"], pr.get("checked_head"), _wait(core.instance_dir, p))
         result.append(pr)
     return result
 
@@ -435,7 +457,8 @@ def _active(store: Store, pid: str, seq: int) -> dict:
 
 
 def _progress(store: Store, pid: str, seq: int, stage: str, reason: str = "", *, head: str | None = None,
-              blocked: bool | None = None, accepted: bool = False) -> None:
+              blocked: bool | None = None, missing: bool | None = None, missing_timeout: bool = False,
+              accepted: bool = False) -> None:
     with store.transaction():
         p = _active(store, pid, seq)
         current = p["landing"]
@@ -445,18 +468,22 @@ def _progress(store: Store, pid: str, seq: int, stage: str, reason: str = "", *,
             raise Withdrawn
         if ((current["stage"], current["reason"]) != (stage, reason)
                 or (accepted and not current.get("accepted"))
+                or (missing is not None and missing != bool(current.get("missing_since")))
                 or (blocked is not None and blocked != bool(current.get("blocked_since")))):
             store.append("pr_landing_progress", actor=ACTOR, subject=pid,
                          payload={"approval_seq": seq, "stage": stage, "reason": reason,
                                   **({"blocked": blocked} if blocked is not None else {}),
+                                  **({"missing": missing} if missing is not None else {}),
+                                  **({"missing_timeout": True} if missing_timeout else {}),
                                   **({"accepted": True} if accepted else {})})
 
 
-def _stop(store: Store, seq: int, handle: str, reason: str) -> None:
+def _stop(store: Store, seq: int, handle: str, reason: str, *, missing_timeout: str | None = None) -> None:
     with store.transaction():
         for m in _members(store, seq):
             if m["landing"]["stage"] != "confirmed":
-                _progress(store, m["id"], seq, "needs_you", f"{handle} · {reason}")
+                _progress(store, m["id"], seq, "needs_you", f"{handle} · {reason}",
+                          missing_timeout=m["id"] == missing_timeout)
 
 
 def _settled(stack: Restack, p: dict, seq: int, *, rebase: bool = False) -> bool:
@@ -601,7 +628,7 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
     _check_approval(cfg, stack, p)
     item = p["landing"]
     sent = item["stage"] == "submitted"
-    retried = stopped_rebase(p)
+    retried = stopped_rebase(p) or (p["restack_job"] or {}).get("stage") in ("ready", "verify")
     if not sent:
         if not _settled(stack, p, seq):
             return False
@@ -647,7 +674,7 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
 
     def mark_submission() -> None:
         # Linearize each attempt against cancellation and feedback under the join lock.
-        _progress(store, pid, seq, "submitted", "Confirming merge on GitHub", head=item["head"])
+        _progress(store, pid, seq, "submitted", "Confirming merge on GitHub", head=item["head"], missing=False)
 
     merge = squash.Merge(item["head"], before_submit=mark_submission,
                          on_rejection=partial(_resume_open, store, pid, seq), submitted=sent)
@@ -662,15 +689,22 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
                 if current["restack_job"] or current["joined"] or current["landing"]["head"] != item["head"]:
                     raise Withdrawn
                 check_fix.for_landing(stack, current, pr, merge.failed)
-                _progress(store, pid, seq, "fixing", display(cfg, ", ".join(merge.failed))[:500], blocked=False)
+                _progress(store, pid, seq, "fixing", display(cfg, ", ".join(merge.failed))[:500],
+                          blocked=False, missing=False)
             launchd.kick_dispatcher(stack.home)
+            return False
+        if (merge.missing and item.get("missing_since")
+                and datetime.now(UTC) - datetime.fromisoformat(item["missing_since"]) >= CHECK_GRACE):
+            reason = (f"{squash.MISSING} No checks appeared in 10 minutes. Check the workflow or land "
+                      f"{item['head'][:12]} again to proceed without checks if GitHub permits.")
+            _stop(store, seq, p["handle"], reason, missing_timeout=pid)
             return False
         if (merge.blocked and item.get("blocked_since")
                 and datetime.now(UTC) - datetime.fromisoformat(item["blocked_since"]) >= CHECK_GRACE):
             raise CommandError("GitHub still blocks the merge after 10 minutes without listing a pending or failed "
                                "required check. Check for a missing workflow or another PR rule before approving again.")
         _progress(store, pid, seq, "submitted" if merge.submitted else "waiting", display(cfg, wait)[:1000],
-                  blocked=merge.blocked, accepted=merge.submitted)
+                  blocked=merge.blocked, missing=merge.missing, accepted=merge.submitted)
         return False
     _progress(store, pid, seq, "confirmed", "Awaiting harvest")
     return True

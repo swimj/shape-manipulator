@@ -251,8 +251,10 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> 
             # The worker owns the approval until it has verified the merge on
             # the fetched base, including a restart during push verification.
             continue
-        if stage == "agent" and not packet["joined"]:
-            continue  # The turn can merge its own PR. Verify its push before harvesting the merge.
+        if stage in ("agent", "ready") and not packet["joined"]:
+            # A rebase can have its final base but still show the old head
+            # and a temporary conflict. Finish publication before inspecting it.
+            continue
         if (stage == "verify" and not packet["joined"]) or (structured and packet["joined"]):
             note = stacks.sync(pid)
             if note:

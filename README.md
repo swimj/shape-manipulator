@@ -948,7 +948,7 @@ Harvest rebases `q9` and leaves it open.
 
 In Mac Work, click **Land PR**. You can confirm as soon as the sheet opens
 if sm has recorded the PR and each open parent’s commit. The sheet shows
-those commits and known failed checks while it looks up live details.
+those commits and known missing or failed checks while it looks up live details.
 If the PR list or a commit changes, review the updated list before confirming.
 A missing commit or an older mini requires the lookup first.
 
@@ -974,6 +974,12 @@ checkout, feedback, a rebase, checks or your decision. Your approval follows
 verified rebases and pushes by the packet’s agent. An outside or unverifiable
 push goes to **Needs you** for fresh review.
 
+If an earlier commit of the PR had checks and the final commit has none,
+sm waits up to ten minutes for them to appear. If none do, **Needs you**
+shows the commit. Check the workflow or land the same commit again to
+proceed without checks. For example, the changed files might fall outside
+a workflow’s path filter. PRs that have never had checks skip this wait.
+
 sm names pending required checks. If GitHub blocks the merge without listing
 a pending or failed check, sm gives the checks up to ten minutes to appear.
 Once the required checks finish, **Fixing required checks** means the original
@@ -982,8 +988,8 @@ waits for GitHub and continues on the same approval. The merge summary names
 the check and describes the fix. If checks fail again, the agent needs a decision
 or the cause is unrelated or unclear, **Needs you** shows the diagnosis.
 
-sm squash-merges as soon as GitHub allows, even with failed or unfinished
-optional checks. This can break the base. sm respects branch protection and
+Failed or unfinished optional checks do not hold up a squash merge when
+GitHub allows it. This can break the base. sm respects branch protection and
 matches each request to the approved commit. If a response is lost, sm checks
 GitHub and retries only if the same PR is still open and unchanged. It confirms
 the merge on the fetched project base and [follows checks after merge](#checks-after-merge).
@@ -1001,7 +1007,9 @@ When one packet needs another packet’s code, the shaper sets `builds_on` to th
 
 A child waits until a review parent has an open PR, then starts on its branch and targets that branch in its own PR. An auto parent must merge first. After sm records a merge, the child starts on the freshly fetched project base. Waiting children leave lanes available for unrelated work. The parent’s kickoff policy governs the wait, and the child’s kickoff policy governs its merge.
 
-`sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected, abandoned or dismissed parent brings the child to Justin’s attention. For review hand-offs, sm creates the child's PR branch. Harvest keeps the child current as the parent changes. You can merge the stack on GitHub. Once the parent's merge commit reaches the project base, harvest rebases each remaining child and retargets its PR if needed. When sm performs a rebase, Work and a comment on the child PR show the target and whether Git or the child's Codex thread resolved it.
+`sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected, abandoned or dismissed parent brings the child to Justin’s attention. For review hand-offs, sm creates the child's PR branch. Harvest keeps the child current as the parent changes. You can merge the stack on GitHub.
+
+Once the parent's merge commit reaches the project base, harvest rebases each remaining child. sm makes sure the child's PR targets the project base before sm or the child's Codex thread pushes the result. That lets GitHub start the PR checks on the final commit. Work and a comment on the child PR show the target and whether Git or the child's Codex thread resolved the rebase.
 
 If the agent already rebased and pushed the child, harvest checks the clean packet worktree against GitHub, even if the move happened before sm first saw the PR. The child must include the parent's current or final head and exclude any parent commits a rewrite replaced. With the parent open, sm records the result and clears the alert without pushing or commenting. After a squash merge, it replays only the child's work onto the project base.
 

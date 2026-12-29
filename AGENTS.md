@@ -1110,7 +1110,7 @@ Keep the v1 Mac action `urgent` for Run next. Map it to `run_next=true` over HTT
 and SSH with `--seen-through`, including offline decisions. A plain terminal
 `sm decide <handle> urgent` grants an extra lane.
 The optional snapshot field `app_actions` lists the available buttons. For Land PR
-use `landing_preview` with the recorded PRs, heads, waits and failed checks.
+use `landing_preview` with the recorded PRs, heads, waits, missing and failed checks.
 Allow immediate confirmation with every head. Look up live details in parallel.
 Require review of a changed path or head. Freeze the displayed revision on click.
 Wait for the lookup on a missing head or older mini. Use the same revision over
@@ -1535,7 +1535,13 @@ before restacking their parents. Preserve the leases of active jobs. Use `Restac
 and feedback. GitHub can keep the parent branch name on a merged PR.
 Check that its merge commit is on the fetched
 project base. Retry missing evidence. Restack open siblings even when GitHub has already
-retargeted them. Respect the stop after a recovery turn. Push with a lease pinned to the
+retargeted them. Save the local result or unsent turn first. Have sm verify
+the project base before the leased push or before sending the agent turn.
+Stop for GitHub auto-merge. A default `pull_request` workflow needs the head
+update on the final base. Ignore temporary conflicts and keep landing out
+until push verification. On retry check the live base and ref, resume the
+saved result or turn and finish outstanding edits on published heads.
+Respect the stop after a recovery turn. Push with a lease pinned to the
 observed child head. Joined packets and managed stack branches without an ownership record
 need Justin. A closed parent goes through a shaper question.
 
@@ -1577,8 +1583,16 @@ Transfer the pinned head only from a matching PR, branch and lease via sm's
 verified rebase or the original turn's verified push. Require Git push evidence
 from that turn. An outside or uncertain push needs fresh approval. Let unrelated
 work continue. Use `squash.Merge.step` for head-matched squash and fetched-base
-confirmation. Proceed with optional check failures when allowed. Name pending
-required checks. Allow ten minutes for unexplained GitHub blocks on a head.
+confirmation. When a head has no checks, look for earlier checks on that PR
+in saved observations, its commits and its force-push history. Leave PRs
+that never had checks alone. Show missing checks in previews, Work, Chief
+and `sm status`. Give them ten minutes from the first worker observation.
+Preserve `missing_since` through restarts. At expiry ask Justin to check
+the workflow or land the same commit again. Only that new approval can
+proceed without checks. Clear the exception on any head change. Apply the
+usual rules as soon as checks appear. Proceed with optional failures when
+allowed. Name pending required checks. Allow a separate ten minutes for
+unexplained GitHub blocks on a head.
 Honor branch protection. Record submission before each conditional squash
 PUT. Observe positive acknowledgements through confirmation. After two minutes
 without a receipt, require the same open PR, target and SHA and repeat the
