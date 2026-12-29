@@ -410,7 +410,8 @@ if mode == "retry" {
     precondition(log.text.contains("read snapshot serverError") && log.text.contains(" ms"))
     try checkLog()
     let trace = StreamTrace(.chief, log: log)
-    log.read(.snapshot, .ok, elapsed: .milliseconds(320))
+    log.request(.read, .snapshot, .ok, start: .now - .milliseconds(320), end: .now,
+                ticket: RequestTicket(), mini: nil, waiting: false)
     for floor in [0, 5, 15, 45, 45] {
         trace.requesting()
         trace.connected(intermediary: true)

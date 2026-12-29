@@ -1,9 +1,11 @@
 import Combine
 import Foundation
+import os
 
 // Only closed vocabularies and times cross the persistence / clipboard boundary.
 // In particular, don't persist a URL, project, request ID or error description.
 enum ConnectionReason: String, Codable {
+    case refused, missed, expired, unknown
     case ok, open, recovered, silent, timeout, offline, dns, unreachable, lost, network
     case serverError, gateway, rateLimited, badResponse, redirect, revoked, differentMini, keychain
     case reload, upgrade, restarting, hostUnavailable, streamChanged, leaseLost
@@ -11,7 +13,13 @@ enum ConnectionReason: String, Codable {
 
     init(_ error: Error) {
         switch error {
+        case is CancellationError: self = .cancelled
+        case let failure as URLError where failure.code == .cancelled: self = .cancelled
         case let failure as TransportFailure: self = failure.serviceReason ?? .network
+        case ChatFailure.missed: self = .missed
+        case ChatFailure.unknown: self = .unknown
+        case ChatFailure.expired, ChatFailure.deadline: self = .expired
+        case ClientError.invalidCode: self = .refused
         case ClientError.revoked: self = .revoked
         case ClientError.differentMini: self = .differentMini
         case ClientError.keychain: self = .keychain
@@ -28,10 +36,110 @@ enum ConnectionReason: String, Codable {
     }
 }
 
+// Only optional, bounded integers from our own vocabulary. A stripped,
+// duplicate or inconsistent header is absence of evidence.
+struct MiniTiming: Codable {
+    let total, sm, git, processing: Int64
+    let age: Int64?
+
+    init?(_ header: String?) {
+        guard let header, header.utf8.count <= 256 else { return nil }
+        var values: [String: Int64] = [:]
+        for field in header.components(separatedBy: ",") {
+            let pair = field.trimmingCharacters(in: .whitespaces).components(separatedBy: ";dur=")
+            guard pair.count == 2, ["mini", "sm", "git", "processing", "age"].contains(pair[0]),
+                  values[pair[0]] == nil, let value = Int64(pair[1]), (0...100_000_000_000_000).contains(value)
+            else { return nil }
+            values[pair[0]] = value
+        }
+        guard let total = values["mini"], let sm = values["sm"], let git = values["git"],
+              let processing = values["processing"], total == sm + git + processing else { return nil }
+        self.total = total
+        self.sm = sm
+        self.git = git
+        self.processing = processing
+        age = values["age"]
+    }
+}
+
+struct LinkTiming: Codable {
+    let reused, proxy: Bool
+    let connect, firstByte, transfer: Int64?
+
+    static func collect(_ transaction: URLSessionTaskTransactionMetrics, stream: Bool) -> Self {
+        func ms(_ start: Date?, _ end: Date?) -> Int64? {
+            guard let start, let end else { return nil }
+            let interval = end.timeIntervalSince(start)
+            guard (0...86400).contains(interval) else { return nil }
+            return Int64(interval * 1000)
+        }
+        return Self(reused: transaction.isReusedConnection, proxy: transaction.isProxyConnection,
+                    connect: ms(transaction.connectStartDate, transaction.connectEndDate),
+                    firstByte: ms(transaction.requestEndDate, transaction.responseStartDate),
+                    transfer: stream ? nil : ms(transaction.responseStartDate, transaction.responseEndDate))
+    }
+
+    var text: String {
+        func ms(_ value: Int64?) -> String { value.map { "\($0) ms" } ?? "unknown" }
+        return "\(reused ? "reused" : "new"), proxy \(proxy ? "yes" : "no"), connect \(ms(connect)), "
+            + "first byte \(ms(firstByte)), transfer \(ms(transfer))"
+    }
+}
+
+struct RequestTiming: Codable {
+    var link: LinkTiming?
+    let mini: MiniTiming?
+
+    func text(total: Int64) -> String {
+        let path = link?.text ?? "connection unknown"
+        guard let mini else { return path + " | mini unknown" }
+        let network = mini.total <= total ? "~\(total - mini.total) ms" : "unknown"
+        return path + " | mini \(mini.total) ms (sm wait \(mini.sm), GitHub/Git \(mini.git), "
+            + "processing \(mini.processing) ms) | network \(network)"
+    }
+
+    func hint(total: Int64) -> String? {
+        guard total >= 2000, let mini, mini.total <= total else { return nil }
+        let dominant = total - total / 4
+        if let link, (link.connect ?? 0) + (link.transfer ?? 0) > total - mini.total + 2 { return nil }
+        if mini.total >= dominant { return "Slow on the mini" }
+        guard mini.total <= total / 4, let link else { return nil }
+        // Don't blame the link for time waiting for a URLSession slot,
+        // local decoding, or scheduling on the main thread.
+        let observed = (link.connect ?? 0) + max(0, (link.firstByte ?? 0) - mini.total) + (link.transfer ?? 0)
+        return observed >= dominant && observed <= total + 2 ? "Slow connection" : nil
+    }
+}
+
+// A single selected read can cross a refresh task and a history check. Keep
+// its age out of saved snapshots, background reads and slow-request evidence.
+final class WorkObservation: Sendable {
+    @TaskLocal static var current: WorkObservation?
+    let manual: Bool
+    private let sample = OSAllocatedUnfairLock<(Int64, ContinuousClock.Instant)?>(initialState: nil)
+
+    init(manual: Bool) { self.manual = manual }
+
+    func received(age: Int64, transfer: Int64, at time: ContinuousClock.Instant) {
+        sample.withLock { $0 = (age + transfer, time) }
+    }
+
+    func age(at now: ContinuousClock.Instant = .now) -> Int64? {
+        guard let (base, received) = sample.withLock({ $0 }) else { return nil }
+        return base + Int64(received.duration(to: now) / .milliseconds(1))
+    }
+}
+
 @MainActor
 final class ConnectionLog: ObservableObject {
-    enum Stream: String, Codable { case updates, chief, read }
-    enum Event: String, Codable { case connected, dropped, failed, closed, projects, snapshot, chat, other }
+    enum Stream: String, Codable { case updates, chief, read, action, receipt, chat, stream, work }
+    enum Event: String, Codable {
+        case connected, dropped, failed, closed, projects, snapshot, chat, other
+        case health, pair, notices, handins, settings, catalog, merges, wiki, landing, heartbeat
+        case packet, go, land, rebase, dismiss, accept, dismissHandin, undefer, `defer`, save
+        case noGo = "no-go", cancelLanding = "cancel-landing", urgent, notUrgent = "not-urgent"
+        case attach, updates, message, history, renew, permission, interrupt, stop, change
+    }
     enum Progress: String, Codable { case noBytes, bytesOnly, events }
     private struct Entry: Codable {
         let time: Date
@@ -41,9 +149,53 @@ final class ConnectionLog: ObservableObject {
         let seconds: Int64?
         let milliseconds: Int64?
         let progress: Progress?
+        var timing: RequestTiming?
+        // Only correlate late stream metrics in memory.
+        var ticket: RequestTicket?
+        enum CodingKeys: CodingKey { case time, stream, event, reason, seconds, milliseconds, progress, timing }
     }
 
-    static let limit = 200
+    static let limit = 600
+    @Published private(set) var slowHint: String?
+    private var expiry: Task<Void, Never>?
+    private var resetAt = ContinuousClock.now
+
+    func clearHint() {
+        resetAt = .now
+        expiry?.cancel()
+        slowHint = nil
+    }
+
+    func request(_ stream: Stream, _ kind: Event, _ reason: ConnectionReason,
+                 start: ContinuousClock.Instant, end: ContinuousClock.Instant,
+                 ticket: RequestTicket, mini: MiniTiming?, waiting: Bool) {
+        let elapsed = start.duration(to: end)
+        let total = Int64(elapsed / .milliseconds(1))
+        let timing = RequestTiming(link: ticket.link, mini: mini)
+        if stream == .read { fastRead = reason == .ok && elapsed < .seconds(2) ? end : nil }
+        record(stream, kind, reason, milliseconds: total, timing: timing, ticket: stream == .stream ? ticket : nil)
+        guard waiting, start >= resetAt, reason == .ok, let hint = timing.hint(total: total) else { return }
+        slowHint = hint
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            self?.slowHint = nil
+        }
+    }
+
+    func collected(_ ticket: RequestTicket) {
+        guard let index = entries.lastIndex(where: { $0.ticket === ticket }) else { return }
+        entries[index].timing?.link = ticket.link
+        persist()
+    }
+
+    func displayed(_ observation: WorkObservation, previous: Snapshot?, next: Snapshot) {
+        guard let previous, previous.history_id == next.history_id,
+              let event = next.events.first(where: { $0.actor != "human:app" }),
+              event.seq > previous.through_seq, let age = observation.age() else { return }
+        record(.work, .change, .ok, milliseconds: age)
+    }
+
     private let url: URL
     private let queue = DispatchQueue(label: "sm.connections")
     private var entries: [Entry]
@@ -55,13 +207,14 @@ final class ConnectionLog: ObservableObject {
         entries = Array((saved ?? []).suffix(Self.limit))
     }
 
-    // Keep evidence of an intermediary out of the file and clipboard. Share
+    // Keep Via evidence separate from URLSession's proxy flag. Share
     // one dismissible hint across the streams using this pairing.
     @Published var showBufferingHint = false
     private var buffered = Set<Stream>()
     private var fastRead: ContinuousClock.Instant?
 
     func resetEvidence() {
+        clearHint()
         fastRead = nil
         buffered.removeAll()
         showBufferingHint = false
@@ -81,18 +234,17 @@ final class ConnectionLog: ObservableObject {
         if buffered.remove(stream) != nil && buffered.isEmpty { showBufferingHint = false }
     }
 
-    func read(_ kind: Event, _ reason: ConnectionReason, elapsed: Duration) {
-        fastRead = reason == .ok && elapsed < .seconds(2) ? .now : nil
-        record(.read, kind, reason, milliseconds: Int64(elapsed / .milliseconds(1)))
-    }
-
     fileprivate func record(_ stream: Stream, _ event: Event, _ reason: ConnectionReason,
                             since: ContinuousClock.Instant? = nil, milliseconds: Int64? = nil,
-                            progress: Progress? = nil) {
+                            progress: Progress? = nil, timing: RequestTiming? = nil, ticket: RequestTicket? = nil) {
         entries.append(Entry(time: Date(), stream: stream, event: event, reason: reason,
                              seconds: since?.duration(to: .now).components.seconds,
-                             milliseconds: milliseconds, progress: progress))
+                             milliseconds: milliseconds, progress: progress, timing: timing, ticket: ticket))
         if entries.count > Self.limit { entries.removeFirst() }
+        persist()
+    }
+
+    private func persist() {
         queue.async { [entries, url] in
             // Keep the in-memory copy available even on a full disk.
             try? writePrivate(JSONEncoder().encode(entries), to: url)
@@ -109,7 +261,10 @@ final class ConnectionLog: ObservableObject {
             if let seconds = row.seconds {
                 line += row.event == .connected ? " after \(seconds)s down" : " after \(seconds)s up"
             }
-            if let ms = row.milliseconds { line += " in \(ms) ms" }
+            if let ms = row.milliseconds {
+                line += row.stream == .work ? " age ~\(ms) ms" : " in \(ms) ms"
+                if let timing = row.timing { line += " | " + timing.text(total: ms) }
+            }
             switch row.progress {
             case .noBytes: line += " (no body bytes)"
             case .bytesOnly: line += " (bytes, no events)"

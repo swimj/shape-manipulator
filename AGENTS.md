@@ -844,8 +844,16 @@ initial events. A usable path, activation or user input can interrupt ordinary
 backoff. Keep healthy streams and ongoing attempts intact. Recover on wake.
 Preserve revocation, mini identity, ownership and Stop checks. A transport
 retry can only reconnect to a running Chief. Use `macos/ConnectionLog.swift`
-for the 200 local stream and read events copied in Preferences. Store only
-times and fixed values including byte and event progress. Require repeated
+for the 600 local events copied in Preferences. Give each HTTPS attempt
+its own task delegate and one timed row, including receipt lookups and stream
+opens. Keep only fixed values, times, proxy and reuse flags and stream progress.
+Never wait for metrics or disk. Accept missing metrics and older rows.
+Follow [native timing](docs/spec.md#native-request-timing) in `client_timing.py`.
+Measure lock acquisition separately from work under the lock. Keep the
+mini's times request-local across workers. Report outside change age only
+when Work applies a newer event. Add Mac transfer and monotonic elapsed
+time to the mini's age. Base brief toolbar hints on foreground request
+evidence alone. Require repeated
 empty streams with an intermediary and quick successful reads before a
 single buffering hint. Keep proxy details out of logs. Exercise slow paths,
 buffering, replay and upgrade restarts in `tests/test_mac_recovery.py` and

@@ -2,11 +2,13 @@
 
 import json
 import os
+import re
 import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from threading import Event
 
 import httpx
@@ -14,7 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from shape_manipulator import (
-    agents, client_service, client_store, config, launchd, server_restart, settings_batch,
+    agents, client_service, client_store, client_timing, config, launchd, server_restart, settings_batch,
 )
 from shape_manipulator.core import receive_handin, unseen_app_actions
 from shape_manipulator.store import Store
@@ -26,6 +28,14 @@ from test_restack import commit_file, handoffs, open_handoff
 
 DECIDE = "projects/alpha/packets/pkt_open/decision"
 SETTINGS = "projects/alpha/settings"
+
+
+def timing(reply):
+    header = reply.headers["server-timing"]
+    assert re.fullmatch(r"mini;dur=\d+, sm;dur=\d+, git;dur=\d+, processing;dur=\d+(, age;dur=\d+)?", header)
+    parts = {key: int(ms) for key, ms in (part.split(";dur=") for part in header.split(", "))}
+    assert parts["sm"] + parts["git"] + parts["processing"] == parts["mini"]
+    return parts
 
 
 def write_access(client, name="Writer"):
@@ -168,8 +178,10 @@ else:
         seq = core.store.max_seq()
         assert client.post(path, json=decision(seq-1, "rebase"), headers=auth).json() == {"error": "stale_packet"}
         data = decision(seq, "rebase", request_id="confirmed")
-        for _ in range(2):
-            assert client.post(path, json=data, headers=auth).json() == {
+        for attempt in range(2):
+            reply = client.post(path, json=data, headers=auth)
+            assert (timing(reply)["git"] > 0) == (attempt == 0)
+            assert reply.json() == {
                 "state": "requested", "applied": True, "seq": seq + 1}
         assert git("rev-parse", "HEAD^", cwd=core._packet(pid)["worktree"]).strip() == gh.head("main")
         assert (tmp_path / "comments").read_text().splitlines() == ["comment"]
@@ -376,6 +388,60 @@ def test_admission_rechecks_access_after_slow_validation_and_isolates_projects(m
     assert path.read_bytes() == original
 
 
+def test_timing_separates_project_queue_from_work_in_another_request(mini, app, monkeypatch):
+    entered, waiting, release = Event(), Event(), Event()
+    change = client_service.client_writes.change
+    queue = client_timing.queue
+
+    def slow(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return change(*args, **kwargs)
+
+    @asynccontextmanager
+    async def observe(lock):
+        if lock.locked():
+            waiting.set()
+        async with queue(lock):
+            yield
+
+    monkeypatch.setattr(client_service.client_writes, "change", slow)
+    monkeypatch.setattr(client_timing, "queue", observe)
+    with ThreadPoolExecutor(2) as pool:
+        save = pool.submit(app.post, SETTINGS, json=batch(app))
+        try:
+            assert entered.wait(3)
+            seq = app.get("projects/alpha/snapshot").json()["through_seq"]
+            go = pool.submit(app.post, DECIDE, json=decision(seq))
+            assert waiting.wait(3)
+            time.sleep(.15)
+        finally:
+            release.set()
+        first, second = save.result(), go.result()
+    assert first.status_code == second.status_code == 200
+    assert timing(first)["processing"] >= 100
+    assert timing(second)["sm"] >= 100 and timing(second)["git"] == 0
+
+
+def test_native_timing_is_optional_and_uses_mini_clock(mini, app, monkeypatch):
+    alpha, _ = mini
+    with closing(Store(alpha.db_path)) as db:
+        ts = (datetime.now(UTC) - timedelta(minutes=7)).isoformat()
+        db.append("sync_due", actor="clock", subject="", ts=ts)
+        db.append("sync_due", actor="human:app", subject="")
+    snapshot = app.get("projects/alpha/snapshot")
+    assert 420_000 <= timing(snapshot)["age"] < 425_000
+    assert "age" not in timing(app.get(SETTINGS))
+
+    def broken(self):
+        raise ValueError("diagnostics unavailable")
+
+    monkeypatch.setattr(client_timing.Timing, "header", broken)
+    result = app.post(DECIDE, json=decision(snapshot.json()["through_seq"]))
+    assert result.json()["state"] == "approved" and "server-timing" not in result.headers
+
+
 def test_project_writer_wait_rechecks_revocation(mini, app, monkeypatch):
     alpha, _ = mini
     opened = Event()
@@ -392,8 +458,12 @@ def test_project_writer_wait_rechecks_revocation(mini, app, monkeypatch):
             seq = db.max_seq()
             pending = pool.submit(app.post, DECIDE, json=decision(seq))
             assert opened.wait(2)
+            time.sleep(.15)
             assert client_store.ClientStore().revoke(app.device)
-        assert pending.result(timeout=3).status_code == 401
+        reply = pending.result(timeout=3)
+        assert reply.status_code == 401
+        parts = timing(reply)
+        assert parts["sm"] >= 100 and parts["git"] == 0
         assert db.max_seq() == seq
 
 

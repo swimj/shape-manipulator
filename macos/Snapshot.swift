@@ -1295,11 +1295,11 @@ struct Connection: Hashable, Codable {
                           ssh kind: String, arguments: [String] = [], sshConfig: URL? = nil,
                           selectedPacket: String? = nil, decode: (Data) throws -> T) async throws -> T {
         let segments = kind == "instances" ? ["projects"] : ["projects", instance] + path
-        let data = try await ReadTransport.shared.read(self, path: segments, query: parameters) {
-            try await command(kind, arguments: arguments, sshConfig: sshConfig, selectedPacket: selectedPacket) { $0 }
+        return try await ReadTransport.shared.read(self, path: segments, query: parameters, decode: decode) {
+            let data = try await command(kind, arguments: arguments, sshConfig: sshConfig, selectedPacket: selectedPacket) { $0 }
+            try Task.checkCancellation()
+            return try decode(data)
         }
-        try Task.checkCancellation()
-        return try decode(data)
     }
 
     func handin(_ id: String) async throws -> HandinDetail {

@@ -112,6 +112,14 @@ try mark("fault", "lost")
 chat.draft = "overflow /Users/mini/log sm-device.never-send"
 chat.submit()
 try await until { chat.ready && chat.pending.count == 1 && !chat.commandPending }
+let timings = route.connectionLog.text
+for row in ["stream attach ok", "read chat ok", "chat message gateway", "chat message badResponse",
+            "receipt message ok"] {
+    precondition(timings.contains(row + " in "), row)
+}
+for secret in ["never-send", "missed message", "demo", sessionID, address, device] {
+    precondition(!timings.contains(secret))
+}
 let promptID = chat.pending[0].id
 precondition(chat.draft.isEmpty && chat.pending[0].text == "cat /tmp/note")
 let users = chat.transcript.blocks.filter { $0.kind == .user }

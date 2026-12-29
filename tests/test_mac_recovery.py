@@ -396,10 +396,11 @@ def test_mac_legacy_idle_user_retry_and_log(mini, detached, tmp_path):
     # reconnect to check mismatched identity at the end of the scenario.
     assert requests.count("projects") == 3
     log = tmp_path / "Connections/history.json"
-    assert log.stat().st_size < 32 * 1024 and log.stat().st_mode & 0o777 == 0o600
+    assert log.stat().st_mode & 0o777 == 0o600
     assert log.parent.stat().st_mode & 0o777 == 0o700
     entries = json.loads(log.read_bytes())
-    assert len(entries) == 200
+    assert len(entries) == 600
+    assert log.stat().st_size < 100 * len(entries)  # Fixed DNS failures without any metrics.
     assert all(row.keys() <= {"stream", "event", "reason", "time", "seconds"} for row in entries)
     assert {row["reason"] for row in entries} == {"dns"}
 

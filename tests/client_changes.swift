@@ -244,6 +244,15 @@ if first {
     try await a.save(draft(saved, value: nil), restart: false)
     let current = try await a.settings()
     precondition(SettingsDraft(current).value("policy.handoff_lanes") == SettingsDraft(original).value("policy.handoff_lanes"))
+    let timings = route.connectionLog.text
+    for row in ["action go timeout", "action go gateway", "action land badResponse", "receipt land ok",
+                "action accept badResponse", "receipt accept ok", "action dismissHandin badResponse",
+                "receipt dismissHandin ok", "receipt save ok", "action save refused", "action save ok"] {
+        precondition(timings.components(separatedBy: row + " in ").count == 2, row)
+    }
+    for secret in ["private-words", "pkt_", "alpha", "beta", address, device, mini] {
+        precondition(!timings.contains(secret))
+    }
     try mark("fault", "quit")
     let task = Task { try await a.save(draft(current, value: "4"), restart: true) }
     try await until { files.fileExists(atPath: "committed") }

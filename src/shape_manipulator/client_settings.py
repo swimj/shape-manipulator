@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from . import config, inspection, launchd, server_restart, settings_batch
+from . import client_timing, config, inspection, launchd, server_restart, settings_batch
 from .client_store import ClientStore, WriteRefused, WriteRequest
 from .store import dumps
 
@@ -107,7 +107,8 @@ def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, da
     if restart:
         try:
             managed = home.resolve()
-            ok = launchd.job_installed(managed, "serve") and server_restart.restart_servers([managed], quiet=True) == 0
+            with client_timing.measure("sm"):
+                ok = launchd.job_installed(managed, "serve") and server_restart.restart_servers([managed], quiet=True) == 0
         except (Exception, SystemExit):
             ok = False
         body["restart"] = "succeeded" if ok else "failed"

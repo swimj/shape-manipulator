@@ -17,12 +17,14 @@ from weakref import WeakValueDictionary
 
 import uvicorn
 from sse_starlette import EventSourceResponse
-from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
-from . import chief_events, client_chat, client_phone, client_writes, config, handins, inspection, overview, settings_view
+from . import (
+    chief_events, client_chat, client_phone, client_timing, client_writes, config, handins, inspection, overview,
+    settings_view,
+)
 from .client_push import Push
 from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
 from .store import dumps, open_reader
@@ -116,6 +118,7 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
                 or (packet is not None and (mode != "live" or not re.fullmatch(r"pkt_[\w-]{1,128}", packet)))):
             raise BadQuery
         result = overview.snapshot(cfg, view=mode, revisions_after=after, selected_packet=packet)
+        client_timing.snapshot(result.get("events", []))
         if expiries := config.ImplementerSettings(cfg.implementer).expiries:
             result["override_expires_at"] = min(expiries.values()).isoformat()
         return result
@@ -148,7 +151,8 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
         from .store import Store
 
         with closing(Store(cfg.db_path.resolve(), initialize=False)) as store:
-            return landing.preview(cfg, store, home, match[1])
+            with client_timing.measure("git"):
+                return landing.preview(cfg, store, home, match[1])
     if match := re.fullmatch(r"handins/(hin_[\w-]{1,128})", view):
         return handins.app_detail(cfg, match[1])
     return None
@@ -198,11 +202,12 @@ async def _json(request: Request, limit: int) -> dict:
 
     body = bytearray()
     try:
-        async with asyncio.timeout(5):
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > limit:
-                    raise WriteRefused(413, "request_too_large")
-                body.extend(chunk)
+        with client_timing.measure("upload"):
+            async with asyncio.timeout(5):
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > limit:
+                        raise WriteRefused(413, "request_too_large")
+                    body.extend(chunk)
         data = json.loads(body.decode(), object_pairs_hook=unique, parse_constant=invalid, parse_float=invalid)
         if not isinstance(data, dict):
             raise ValueError
@@ -382,9 +387,11 @@ def application(bind: Settings) -> Router:
         bridge = client_chat.Chat(store, digest, project, mac=mac, phone=phone)
         await bridge.authorize()
         if not action:
-            body = await run_in_threadpool(bridge.status)
+            body = await client_timing.worker(bridge.status)
         elif action == "attach":
-            events = await bridge.attach(await _json(request, 1024))
+            data = await _json(request, 1024)
+            with client_timing.measure("sm"):
+                events = await bridge.attach(data)
             return _stream(events, phone=phone)
         elif action == "message" and request.headers.getlist("content-type") == ["application/octet-stream"]:
             # Bound buffered uploads per project. Never queue a permission or a
@@ -393,15 +400,16 @@ def application(bind: Settings) -> Router:
             if slot.locked():
                 return _error(429, "upload_busy")
             async with slot:
-                data, payload = await client_chat.upload(request)
-                async with sends.setdefault(project, asyncio.Lock()):
+                with client_timing.measure("upload"):
+                    data, payload = await client_chat.upload(request)
+                async with client_timing.queue(sends.setdefault(project, asyncio.Lock())):
                     body = await bridge.command(action, data, payload, replay_only=replay, deliver_by=deadline)
         else:
             data = await _json(request, 1024 * 1024 if action == "message" else 1024)
             if action in ("history", "renew"):
                 body = await bridge.command(action, data, None)
             else:
-                async with sends.setdefault(project, asyncio.Lock()):
+                async with client_timing.queue(sends.setdefault(project, asyncio.Lock())):
                     body = await bridge.command(action, data, None, replay_only=replay, deliver_by=deadline)
         await bridge.check()
         return JSONResponse(body, headers=NO_STORE)
@@ -476,10 +484,10 @@ def application(bind: Settings) -> Router:
             replay = "x-sm-replay" in request.headers
             if replay and not phone and request.headers.getlist("x-sm-replay") != ["1"]:
                 return _error(400, "invalid_request")
-            async with writes.setdefault(match[1], asyncio.Lock()):
+            async with client_timing.queue(writes.setdefault(match[1], asyncio.Lock())):
                 try:
-                    status, body = await run_in_threadpool(client_writes.change, store, digest, device,
-                                                          *match.groups(), data, replay_only=replay)
+                    status, body = await client_timing.worker(
+                        client_writes.change, store, digest, device, *match.groups(), data, replay_only=replay)
                 except WriteRefused:
                     raise
                 except (Exception, SystemExit):
@@ -505,15 +513,15 @@ def application(bind: Settings) -> Router:
             return _stream(events, phone=phone)
         if match := re.fullmatch(r"/v1/projects/([^/]+)/(.+)", path):
             name, view = match.groups()
-            async with (catalogs if view.startswith("settings/") else reads):
-                result = await run_in_threadpool(_project, name, view, dict(query), phone=phone,
-                                                 histories=store if request.headers.get("x-sm-history") == "1" else None)
+            async with client_timing.queue(catalogs if view.startswith("settings/") else reads):
+                histories = store if request.headers.get("x-sm-history") == "1" else None
+                result = await client_timing.worker(_project, name, view, dict(query), phone=phone, histories=histories)
             if not await asyncio.to_thread(store.authorize, digest, touch=False):
                 return _error(401, "unauthorized")
             return result
         return _error(404, "not_found")
 
-    async def endpoint(request: Request) -> Response:
+    async def respond(request: Request) -> Response:
         try:
             return await handle(request)
         except WriteRefused as exc:
@@ -521,6 +529,17 @@ def application(bind: Settings) -> Router:
         except (Exception, SystemExit):
             # Neither tracebacks nor framework diagnostics may echo a request.
             return _error(503, "unavailable")
+
+    async def endpoint(request: Request) -> Response:
+        if not request.scope["path"].startswith("/v1/"):
+            return await respond(request)
+        with client_timing.request() as timing:
+            response = await respond(request)
+            with suppress(Exception):
+                if response.status_code != 200:
+                    timing.changed = None  # A late refusal must not reveal the age of a project event.
+                response.headers["Server-Timing"] = timing.header()
+            return response
 
     return Router([Route("/{path:path}", endpoint, methods=["GET", "POST"])],
                   lifespan=lifespan, redirect_slashes=False)
