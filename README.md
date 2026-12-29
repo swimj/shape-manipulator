@@ -829,27 +829,35 @@ to the existing flow. A PR comment records the base and who resolved the rebase.
 
 ### Approve a landing
 
-For an open, unjoined `review` hand-off, ask the Chief to land it, choose **Land PR**
-on its Mac Work page, or run `sm -i <project> land <handle>`. Check the list of PRs,
-heads and failed checks before confirming. For `k7 → m2 → q9`, approving `m2` lands
-`k7` then `m2`. Harvest rebases `q9` and leaves it open. You can close the terminal.
+After looking at a few PRs, tell the Chief “land them all” or “land k7, #42
+and #51”. That’s the approval. The Chief queues the PRs you named, includes
+open parents once each and tells you about failed checks, waits and any PR
+it couldn't queue. For `k7 → m2 → q9`, approving `m2` lands `k7` then `m2`.
+Harvest rebases `q9` and leaves it open.
 
-sm works in approval order. It squash-merges as soon as GitHub allows, even with
-failed or unfinished optional checks. This can break the base. sm confirms each
-merge on the project base before moving to the next PR. It leaves branch
-protection in place and [follows checks after merge](#checks-after-merge). An
-unsent automatic fix yields to approval. If one is already running, review the result before approving.
+In Mac Work, click **Land PR** and confirm once. In Terminal, run
+`sm -i <project> land k7 42 51` and confirm the list once. You can mix packet
+handles, PR numbers and PR links. Quote a number like `'#42'` to distinguish it
+from a numeric handle. You can close the terminal. Landing is available for
+open, unjoined `review` hand-offs from Mac or Terminal.
 
 Follow **Waiting to land**, **Landing**, **Resolving a conflict** and **Needs you**
-in Work or ask the Chief. Required checks show by name. A failed required check
-or an unexpected push stops the landing for review. A verified rebase continues
-automatically. The original agent handles conflicts while other approvals can
-land. The merge summary mentions the resolution.
+in Work or ask the Chief. sm waits for a busy checkout, rebase, check fix or
+feedback turn. An unsent automatic fix yields to approval. sm follows verified
+rebases and pushes by the packet’s agent. Other PRs can land while the agent
+works. An outside or unverifiable push stops that landing for fresh approval.
+If the agent needs a decision, Work shows the question.
 
-To withdraw the remaining approval, ask the Chief, choose **Cancel landing** in Work
-or run `sm -i <project> land <handle> --cancel`. New PR feedback and joining the thread
-also cancel unsubmitted work. A request already sent to GitHub can still merge.
-Use the Mac or Terminal for these decisions. Landing is unavailable on the phone.
+sm squash-merges as soon as GitHub allows, even with failed or unfinished
+optional checks. This can break the base. sm respects branch protection,
+names required checks, stops on required failures and confirms each merge on
+the project base. It [follows checks after merge](#checks-after-merge).
+
+To withdraw approval, ask the Chief, choose **Cancel landing** in Work or run
+`sm -i <project> land <handle> --cancel`. This works while sm waits. New PR
+feedback and joining the thread also cancel unsubmitted work in that approval.
+Shared parents have their own approval. A merge already submitted to GitHub
+can still finish.
 
 ### Packet dependencies
 
