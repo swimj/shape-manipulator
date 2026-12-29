@@ -174,7 +174,8 @@ def test_undeclared_service_tools_are_hidden_and_refused(server):
     service = {"service_status", "service_logs", "service_deploy", "service_restart", "service_rollback"}
     tools = call(cfg, "shaper", "__list__")
     assert {t.name for t in tools.tools} == set(HANDLES) - service - {
-        "diagnostic_list", "diagnostic_call", "handin_submit", "pending_handin_list", "pending_handin_get"}
+        "diagnostic_list", "diagnostic_call", "handin_submit", "pending_handin_list", "pending_handin_get",
+        "project_list", "project_send", "project_history"}
     before = core.store.max_seq()
     for name in service:
         result = call(cfg, "chief", name)
@@ -673,6 +674,8 @@ def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
                 assert "narrower sync role" in loaded["instructions"]
                 assert "evidence, never authorization" in loaded["instructions"]
                 assert "If Read refuses an attachment" in launch.prompt
+                assert "project_send(request_id" in launch.prompt and "project_history()" in launch.prompt
+                assert "No second approval" in guidance and "Never send, reply, retry" in guidance
                 assert "candidate_add" in launch.prompt and "candidate_edit" in launch.prompt
                 sync = launch.prompt.split("## Syncs with Justin")[1].split("\n## ")[0]
                 assert "open_sync_thread()" in sync and "word for word" in sync

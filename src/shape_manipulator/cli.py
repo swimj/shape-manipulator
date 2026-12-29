@@ -299,6 +299,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         for action in actions:
             note = f" · {action['note']}" if action["note"] else ""
             out.append(f"  {action['ts']}  {action.get('handle') or action['handin_id']}  {action['title']}  · {action['action']}{note}")
+            if action.get("sender"):
+                out.append(f"      {handins.PROJECT_LABEL}{action['sender']}")
         out.append("")
     inbox = pending_handins(store, store.get_cursor("chief:status"), datetime.now(UTC))
     if inbox:
@@ -317,6 +319,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             pin = " · pinned" if source["pinned"] else ""
             cited = f" · {n(source['citations'], 'citation')}" if source["citations"] else ""
             out.append(f"  {source['id']}  {source['summary']}{pin}{cited}")
+            if message := source.get("project_message"):
+                out.append(f"      {handins.PROJECT_LABEL}{message['sender']}")
             if packet := source.get("source_packet"):
                 out.append(f"      {handins.caption(packet)}")
         out.append("")
@@ -636,7 +640,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
             {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard, "onFailure": "block"}]},
-            {"matcher": "^(Read|Grep|Glob|mcp__sm__status|mcp__sm__pr_read|mcp__sm__pr_land.*|mcp__sm__service_.*)$",
+            {"matcher": "^(Read|Grep|Glob|mcp__sm__status|mcp__sm__pr_read|mcp__sm__pr_land.*|mcp__sm__service_.*|mcp__sm__project_.*)$",
              "hooks": [{"type": "command", "command": read_guard, "onFailure": "block"}]},
         ]},
     }
@@ -800,6 +804,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack, *, runtime=None) 
     from . import agents, chief_copy, chief_launch
     from .chief_timing import Timings
     from .dispatch import CommandError
+    from .project_messages import file_grant
 
     hosted_timings = getattr(args, "_timings", None) if getattr(args, "serve", False) else None
     timings = hosted_timings or Timings()
@@ -905,6 +910,9 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack, *, runtime=None) 
                 f.truncate(0)
                 client = mcp_client_config(cfg, "chief", chief_channel=cfg.policy["chief_live_notices"],
                                            hosted=hosted, conversation=uid)
+                directories = launch.settings["permissions"].get("additionalDirectories", [])
+                client["mcpServers"]["sm"]["headers"]["X-SM-Files"] = stack.enter_context(
+                    file_grant(instance_dir.resolve(), directories, session.id, scratch))
                 f.write(json.dumps(client, indent=2))
     except OSError as exc:
         return _failure(args, 1, exc, "Could not prepare chief MCP config: ")
@@ -2247,8 +2255,10 @@ def build_parser() -> argparse.ArgumentParser:
         func=cmd_verify
     )
 
-    p = command("call", "one instance", "call any handle as a role, e.g. sm call packet_list state=proposed")
-    p.add_argument("handle", choices=sorted(HANDLES))
+    p = command("call", "one instance", "call a local handle as a role, e.g. sm call packet_list state=proposed")
+    # This debugging command lets its caller select a role. Cross-project
+    # messaging requires the Chief's authenticated server session.
+    p.add_argument("handle", choices=sorted(name for name in HANDLES if not name.startswith("project_")))
     p.add_argument("args", nargs="*", help="key=value arguments. Use builds_on=<parent handle or id> with "
                                           "packet_propose or packet_revise. With packet_decide, use id=<handle> "
                                           "and decision=go, no_go, discuss, or defer. Use decision=undefer to "

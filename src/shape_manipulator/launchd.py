@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import agents
-from .config import Config, ensure_reviewer_token
+from .config import Config, ensure_reviewer_token, root as instance_root
 
 
 _LAUNCHER = "launchd-sm"
@@ -115,6 +115,9 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
             "WorkingDirectory": str(home), "EnvironmentVariables": {"SM_HOME": str(home)},
             "StandardOutPath": log, "StandardErrorPath": log,
         }
+        if role == "serve" and os.environ.get("SM_ROOT") and home.parent == instance_root().resolve():
+            # The server must discover peers under the same custom root after login.
+            job["EnvironmentVariables"]["SM_ROOT"] = str(home.parent)
         if role in ("chief-usage", "chief-host") and (claude_dir := os.environ.get("CLAUDE_CONFIG_DIR")):
             job["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] = str(Path(claude_dir).expanduser().resolve())
         result[label] = plistlib.dumps(job)

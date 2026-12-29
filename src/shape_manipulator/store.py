@@ -1,6 +1,6 @@
 """The event log: one append-only `events` table in SQLite (WAL), plus role cursors.
 
-One store serves exactly one project (codeline), so events carry no project field.
+One store serves exactly one project (codeline). Project messages name both endpoints.
 
 Every append runs the projector in the same transaction, so the derived index is
 always consistent with the log. Rows in `events` are never updated or deleted.
@@ -27,7 +27,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
                            "research_thread_mcp_changed",
                            "research_asked", "research_started", "research_reported", "research_finished"}),
     "inbox": frozenset({"handin_received", "handin_dismissed", "handin_referenced", "handin_pin_changed",
-                        "collection_checked", "collection_file_failed"}),
+                        "collection_checked", "collection_file_failed", "project_message_created", "project_message_result"}),
     "intake": frozenset({"item_added", "item_moved", "item_appended", "item_labels_changed", "item_dropped"}),
     "shaping": frozenset(
         {
@@ -100,6 +100,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS research_submissions ON events(json_extract(pa
 CREATE UNIQUE INDEX IF NOT EXISTS collected_entries ON events(
     json_extract(payload, '$.collection'), json_extract(payload, '$.entry_id'))
     WHERE kind='handin_received';
+CREATE UNIQUE INDEX IF NOT EXISTS project_receipts ON events(subject)
+    WHERE kind='handin_received' AND actor='system:project';
 CREATE INDEX IF NOT EXISTS collection_retries ON events(subject, json_extract(payload, '$.entry_id'))
     WHERE kind='collection_file_failed';
 
@@ -254,6 +256,12 @@ class Store:
         self.conn.close()
 
     # -- transactions -------------------------------------------------------
+
+    @property
+    def in_transaction(self) -> bool:
+        """Wait for unrelated calls, then check for an enclosing writer on this thread."""
+        with self._lock:
+            return self.conn.in_transaction
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

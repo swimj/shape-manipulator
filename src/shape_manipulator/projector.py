@@ -114,6 +114,17 @@ CREATE TABLE IF NOT EXISTS handins (
 );
 CREATE INDEX IF NOT EXISTS handins_cleanup ON handins(cleanup_seq) WHERE cleanup_seq IS NOT NULL;
 CREATE INDEX IF NOT EXISTS handins_by_state ON handins(state, created_seq);
+
+-- Both ends use the receipt ID. Only outgoing messages have a local retry key.
+CREATE TABLE IF NOT EXISTS project_messages (
+    id          TEXT PRIMARY KEY,
+    thread_id   TEXT NOT NULL,
+    request_id  TEXT UNIQUE,
+    created_seq INTEGER NOT NULL,
+    delivered   INTEGER NOT NULL DEFAULT 0,
+    error       TEXT
+);
+CREATE INDEX IF NOT EXISTS project_thread ON project_messages(thread_id, created_seq);
 CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
     text        TEXT NOT NULL,
@@ -403,7 +414,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 57
+INDEX_VERSION = 58
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -413,6 +424,7 @@ INDEX_TABLES: dict[str, str] = {
     "context_candidates": "id",
     "research_questions": "id",
     "handins": "id",
+    "project_messages": "id",
     "items": "id",
     "hold_prerequisites": "item_id, position",
     "packets": "id",
@@ -702,6 +714,23 @@ def _collection_checked(conn: sqlite3.Connection, e: Event) -> None:
     """, (e.subject, success, int(bool(problem)), problem, notice))
 
 
+@_on("project_message_created")
+def _project_message(conn: sqlite3.Connection, e: Event) -> None:
+    origin = e.payload.get("project_message")
+    if isinstance(origin, dict):
+        conn.execute("""INSERT OR IGNORE INTO project_messages (id, thread_id, request_id, created_seq, delivered)
+                        VALUES (?, ?, ?, ?, ?)""",
+                     (e.subject, _str(origin.get("thread_id")), _str(e.payload.get("request_id")) or None,
+                      e.seq, int(e.kind == "handin_received")))
+
+
+@_on("project_message_result")
+def _project_message_result(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("""UPDATE project_messages SET delivered=?, error=?
+                    WHERE id=? AND request_id IS NOT NULL AND delivered=0""",
+                 (int(e.payload.get("delivered") is True), _str(e.payload.get("error")) or None, e.subject))
+
+
 @_on("handin_received")
 def _handin_received(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
@@ -709,6 +738,8 @@ def _handin_received(conn: sqlite3.Connection, e: Event) -> None:
                  " VALUES (?, ?, ?, ?, ?, ?, ?)",
                  (e.subject, _str(p.get("summary")), _str(p.get("source")), _str(p.get("body")),
                   _json(_list(p.get("refs"))), _json(sorted(_string_set(p.get("labels")))), e.seq))
+    if e.actor == "system:project":
+        _project_message(conn, e)
     if collection := _str(p.get("collection")):
         conn.execute("""INSERT INTO collection_state(name, last_receipt) VALUES (?, ?)
                         ON CONFLICT(name) DO UPDATE SET last_receipt=excluded.last_receipt""",

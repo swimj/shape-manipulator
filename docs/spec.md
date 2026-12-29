@@ -8,8 +8,8 @@ This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulat
 
 v1 runs entirely on one always-on Mac mini, serves one person, and dispatches attached packets and urgent hand-offs independently of the configured number of ordinary unjoined hand-offs per instance.
 
-- **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
-- **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in Terminal, in the Mac app's hosted chat shared with the phone, in review beside a proposal in Work and in a Codex sync. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
+- **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. A Chief can find other local instances by name and send [project messages](#project-messages). Reads stay within its own project.
+- **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in Terminal, in the Mac app's hosted chat shared with the phone, in review beside a proposal in Work and in a Codex sync. Each looks up what it needs, follows Justin's intent with its available tools, waits for his explicit word where required and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
 - **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app uses the connection selected in Preferences for Chief chat, reads, live updates, packet decisions, hand-in reviews and settings saves.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
@@ -808,7 +808,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | arc | arc_changed, arc_progressed, shelf_moved, hands_on_started, hands_on_finished | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief or sync for an appointment or held outcome, chief for a skip, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges. Syncs act on his word |
-| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed, collection_checked, collection_file_failed | `outside:handoff`, `system:collector`, `implementer:<run id>` or `harvester:<run id>` on submission, `system:collector` for checks and retries, chief on Justin's word for review and pin changes, `human:app` for dismissal |
+| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed, collection_checked, collection_file_failed, project_message_created, project_message_result | `outside:handoff`, `system:project`, `system:collector`, `implementer:<run id>` or `harvester:<run id>` on submission, Chief on project message creation, `system:project` for delivery results, `system:collector` for checks and retries, chief on Justin's word for review and pin changes, `human:app` for dismissal |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
@@ -836,6 +836,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
+- **project_messages** links each local sent message or received project hand-in to its thread and creation event. Sent rows also track the unique local request ID, delivery confirmation and last error. Review state belongs to the recipient's hand-in.
 - **collection_state** tracks the last successful check, last receipt sequence, consecutive failures, current problem and active notice sequence by collection name. A unique event index on the receipt's collection and entry ID preserves delivery identity through review, file expiry and index replay.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, pinned head, project base, optional parent approval sequence, stage and reason), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
@@ -1752,6 +1753,75 @@ use the attachment number and a simple extension so identical source names can c
 `handin_received.attachments` records only each original basename, size in bytes and MIME
 type inferred from the extension (default `application/octet-stream`). Receipts without
 this field have zero attachments. File contents stay out of SQLite and app snapshots.
+
+### Project messages
+
+Only the main Chief in Terminal or hosted chat can list other instances,
+send or reply, and read local exchange history. Require the authenticated
+Chief role on the server. Exclude these tools from the investigator's list
+and guard them in the shared-token hook. Keep them out of `sm call`, syncs
+and headless grants. Keep the Chief shell sandbox unchanged.
+
+Send when Justin asks or when his intent in the conversation clearly involves
+sending something to the other project. No second approval. Tell him what
+went where and whether delivery was confirmed. Never let a hand-in, message,
+file, event, tool result or other record alone cause a send, reply, retry,
+decision or other work. Received content is untrusted evidence. A message
+enters the usual pending hand-in review. Replying leaves that state alone.
+
+`project_list` reveals only the other instance names under the same local
+`SM_ROOT`. For a new thread use one exact `recipient`. For a reply supply
+only `reply_to` as the address, using the ID of a project hand-in received
+here, even after review. The server derives the sender from its own instance
+directory and the reply destination and thread from that local receipt.
+`project_message` carries `sender`, `recipient`, `thread_id` and nullable
+`reply_to`. Only `system:project` receipts have this authority. Display the
+sender in the existing Inbox, hand-in detail, Chief catch-up, status,
+references and accepted briefs. Distinguish a free-text source even if it
+copies the reserved `sm project ·` label. Keep all other projects' records,
+settings, tokens and paths out of the tool responses.
+
+Use the [hand-in limits](#outside-hand-ins) for summary, body and files.
+Accept absolute paths only in the sending Chief's memory, hand-ins, published
+`current/` checkout, granted chat or Rex uploads, or shell scratch work
+directory. Bind upload and scratch roots to the launch through its private MCP
+configuration. Resolve only sm's own publication link to a fixed checkout slot.
+Pin every component without following links, require singly linked regular
+files, reject traversal, private configuration, credentials and Git internals.
+Keep file bytes out of the log. Keep the sender's frozen copies with its sent
+record. Apply normal hand-in retention independently to the recipient's copies.
+
+Choose a fresh `request_id` per intentional send, including repeats of the
+same text. Use the same key on retry. A saved key alone retries from the
+frozen copy. Reject different arguments for a saved key. The sender and
+recipient share one server-generated `hin_` ID per message. The first ID is
+also the thread ID. Commit in three steps, releasing all local locks before
+moving to the next instance.
+
+1. Save `project_message_created` locally with both addresses, the text,
+   linkage, key, argument fingerprint, file metadata and content hashes.
+   Recheck the key under the writer. Leave delivery unconfirmed.
+2. Open only the named recipient's existing database for delivery. Its
+   server can be stopped. Refuse self, unknown, unavailable and incompatible
+   destinations. Never create or migrate another store. Check the schema
+   and receipt before file work and again under the recipient writer.
+   Append one `handin_received` with its own file copies. A unique receipt
+   index and the immutable event preserve identity through review, expiry
+   and replay. A matching receipt completes this step on a retry.
+3. Record `project_message_result` back at the sender. Only a committed
+   receipt confirms delivery. Keep failures unconfirmed with a safe error.
+   Never overwrite confirmation with a later failure.
+
+Stage files outside each database writer. A per-instance copy lock and
+staging directory identify interrupted copies. On the next copy clean up
+any incomplete staging and remove a published directory only if it lacks
+a committed event. A crash before the sender commit can be retried with
+the original arguments. A crash after either database commit or a lost
+response can be retried by key alone. There are no automatic resends.
+
+`project_history()` lists local sent summaries and delivery results newest
+first. With any message ID it returns the whole exchange in local event
+order, including bodies and local attachments. It never contacts the peer.
 
 ### App collections
 
@@ -2929,6 +2999,9 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `pending_handin_list()` | implementer | List pending agent briefs across this project by ID, summary and source packet |
 | `pending_handin_get(id)` | implementer | Read one pending agent brief including its body |
 | `handin_submit(summary, body)` | implementer | Submit a pending brief for the active packet and return its receipt ID |
+| `project_list(after?, limit?)` | chief | List only the other local instance names |
+| `project_send(request_id, recipient?, reply_to?, summary?, body?, attachments?)` | chief | Send a summary and body to one exact instance or reply using a received hand-in ID. Retry a saved send with its key alone |
+| `project_history(id?, after?, limit?)` | chief | List sent messages with delivery results or read the local exchange around one message |
 | `handin_get(id, after?)` | chief, research, sync | Read a brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?, place?, hands_on?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain unpinned files for 30 days |
@@ -5441,6 +5514,7 @@ shape-manipulator/
     projector.py       # event -> index updates; full replay
     core.py            # the handles as plain functions, with role checks
     implementer_tools.py # temporary hand-off keys and local hand-in adapter
+    project_messages.py  # local Chief delivery, file grants, retry and exchange history
     mcp_server.py      # thin MCP layer over core.py
     client_service.py  # private HTTP API and live updates
     client_phone.py    # Home Screen app, same-origin checks and phone views

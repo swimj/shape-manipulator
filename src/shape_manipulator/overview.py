@@ -394,6 +394,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         events = rows("""
             SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,
                    CASE WHEN e.kind='pr_feedback_requested' THEN 'Justin via chief · PR feedback requested'
+                        WHEN e.kind='handin_received' AND e.actor='system:project' THEN json_extract(e.payload,'$.source')
                         WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail,
                    CASE WHEN e.kind='run_recorded' THEN e.payload END AS run_payload
             FROM events e LEFT JOIN packets p ON p.id=e.subject

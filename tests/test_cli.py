@@ -706,6 +706,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get", "research_thread_servers", "candidate_list", "arc_get", "pr_land_preview"}
     reads -= {"service_logs", "service_status"}  # No managed service.
     reads -= {"diagnostic_list", "diagnostic_call"}
+    reads -= {"project_list", "project_history"}
     assert set(investigator["tools"]) == {
         "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
     }

@@ -349,20 +349,23 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
                  if issue["kind"] in ("reply", "stop") and issue["key"])
     for row in db.execute(f"""
             SELECT e.seq, e.ts, e.kind, t.id, t.title, CASE WHEN ? THEN t.body ELSE substr(t.body, 1, 1200) END AS detail,
-                   t.packet_id, t.blocked_seq, NULL AS source_packet
+                   t.packet_id, t.blocked_seq, NULL AS source_packet, NULL AS project_message
             FROM tensions t JOIN events e ON e.seq=t.created_seq WHERE t.state='open'
             UNION ALL
-            SELECT created_seq, received_at, 'handin_received', id, summary, source, NULL, NULL, source_packet
+            SELECT created_seq, received_at, 'handin_received', id, summary, source, NULL, NULL, source_packet, project_message
             FROM {handins.WITH_SOURCE} WHERE state='pending'
             ORDER BY seq""", (full_questions,)):
         if (row["packet_id"], row["blocked_seq"]) in stops:
             continue
         question = row["kind"] == "tension_opened"
+        origin = {} if question else handins.origin({"source": row["detail"], "project_message": row["project_message"]})
+        message = origin.get("project_message")
         items.append({
             "seq": row["seq"], "ts": row["ts"], "kind": row["kind"], "project": project,
             "packet_id": None, "handle": None, "title": row["title"], "class": "needs_reply",
-            "line": "Shaper question" if question else "Hand-in",
-            "detail": row["detail"], "reference": row["id"],
+            "line": "Shaper question" if question else f"Message from {message['sender']}" if message else "Hand-in",
+            "detail": origin.get("source", row["detail"]), "reference": row["id"],
+            **({"project_message": message} if message else {}),
             **({} if question else {"can_review": True}),
             **({"source_packet": json.loads(row["source_packet"])} if row["source_packet"] else {}),
         })
