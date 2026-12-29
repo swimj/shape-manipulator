@@ -89,7 +89,8 @@ class App(BaseHTTPRequestHandler):
         app = self.server
         if self.path == "/entries":
             entries = [e for e in app.entries if not isinstance(e, dict) or e.get("id") not in app.confirmed]
-            self.reply(200, json.dumps({"entries": entries[:20]}, ensure_ascii=False).encode())
+            page = json.dumps({"entries": entries[:20]}, ensure_ascii=False)
+            self.reply(200, page.encode(errors="backslashreplace"))  # Escape lone surrogates.
         else:
             self.reply(404, TOKEN.encode())
 
@@ -246,10 +247,89 @@ def test_interruptions_replay_and_review(app, stop, monkeypatch):
     assert cli.main(["verify"]) == 0
 
 
+def test_unprintable_summary_keeps_normal_delivery(app):
+    emoji = "\U0001fae9"
+    app.entries = [
+        entry("emoji", "/image", summary=f"Before {emoji} after", body="One\n\nTwo 🙂"),
+        entry("controls", summary="two\nlines\tand\x00more"),
+        entry("only", summary="\x01\x02"),
+    ]
+    assert cli.main(["collect"]) == 0
+    assert app.confirmations == [["emoji", "controls", "only"]]
+    first, controls, only = receipts(app)
+    expected = emoji if emoji.isprintable() else "\ufffd"
+    assert first.payload["summary"] == f"Before {expected} after"
+    assert first.payload["entry_at"] == app.entries[0]["at"]
+    brief = app.core.handin_get(CHIEF, first.subject)
+    assert brief["body"] == app.entries[0]["body"]
+    image, = brief["attachments"]
+    assert Path(image["path"]).read_bytes() == app.fixed["/image"][1]
+    assert controls.payload["summary"] == "two\ufffdlines\ufffdand\ufffdmore"
+    assert only.payload["summary"] == "\ufffd\ufffd"
+    assert controls.payload["body"] == only.payload["body"] == "Look here"
+
+
+def test_malformed_entries_keep_readable_fields_and_skip_downloads(app):
+    app.entries = [
+        entry("date", "/image", at="yesterday", summary="Original\nsummary \U0001fae9"),
+        entry("long", summary="a" * 280 + "!"),
+        entry("files", attachments={"url": "/image"}),
+        entry("nul", body="before\0after"),
+        entry("unicode", summary="a\ud800b", body="left\udfffright"),
+        {"id": "missing", "at": entry("a")["at"], "body": "Still here"},
+        entry("wrong", summary=["not text"]),
+        entry("object", body={"private": "not text"}),
+        {"id": "empty"},
+        entry("valid"),
+    ]
+    assert cli.main(["collect"]) == 0
+    assert app.confirmations == [[e["id"] for e in app.entries]]
+    assert ("GET", "/image") not in app.requests and state(app)["problem"] is None
+    bodies = {r.payload["entry_id"]: r.payload["body"] for r in receipts(app)}
+    assert "timestamp" in bodies["date"]
+    assert bodies["date"].endswith(
+        "Untrusted app summary:\nOriginal\nsummary \U0001fae9\n\nUntrusted app body:\nLook here")
+    assert "280" in bodies["long"] and app.entries[1]["summary"] in bodies["long"]
+    assert "array" in bodies["files"] and "Observation files" in bodies["files"]
+    for key in ("date", "files"):
+        assert "not collected" in bodies[key]
+    for key in ("date", "long", "files", "wrong"):
+        assert "Look here" in bodies[key]
+    assert "NUL" in bodies["nul"] and "before\ufffdafter" in bodies["nul"]
+    assert "UTF-8" in bodies["unicode"] and "left\ufffdright" in bodies["unicode"]
+    assert "a\ufffdb" in bodies["unicode"]
+    assert "summary" in bodies["missing"] and "Still here" in bodies["missing"]
+    assert "Observation object" in bodies["object"] and "not text" not in str(bodies)
+    assert "timestamp" in bodies["empty"] and bodies["valid"] == "Look here"
+    assert app.core.store.verify() == []
+
+
+def test_malformed_entry_requires_durable_save_before_confirmation(app, monkeypatch):
+    app.entries = [entry("retry", "/image", summary="x" * HANDIN_BODY_BYTES)]
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(handin_files, "publish", fail)
+        assert cli.main(["collect"]) == 0
+    assert "save" in state(app)["problem"] and not receipts(app) and not app.confirmations
+    assert cli.main(["collect"]) == 0
+    receipt, = receipts(app)
+    full, = app.core.handin_get(CHIEF, receipt.subject)["attachments"]
+    saved = Path(full["path"]).read_text()
+    assert app.entries[0]["summary"] in saved and "Look here" in saved
+    assert "not collected" in receipt.payload["body"]
+    app.confirmed.clear()
+    assert cli.main(["collect"]) == 0
+    assert receipts(app) == [receipt] and app.confirmations == [["retry"], ["retry"]]
+    assert ("GET", "/image") not in app.requests
+
+
 def test_malformed_missing_id_and_broken_files_do_not_block_others(app, capsys):
     app.fixed["/temporary"] = (503, TOKEN.encode())
     app.fixed["/broken"] = (500, b"")
-    app.entries = [entry("bad", summary="two\nlines"), {}, entry("missing", "/gone"),
+    app.entries = [entry("bad", summary=""), {}, entry("missing", "/gone"),
                    entry("retry", "/temporary"), entry("broken", "/broken", "/image"), entry("later")]
     assert cli.main(["collect"]) == 0
     assert app.confirmations == [["bad", "missing", "later"]]
@@ -426,11 +506,12 @@ def test_unsafe_destinations_and_credential_echoes(app, capsys, caplog):
     assert not app.core.diagnostic_list(CHIEF)
     app.fixed["/entries"] = (302, TOKEN.encode())
     assert cli.main(["collect"]) == 0 and "redirect" in state(app)["problem"]
-    echo = json.dumps({"entries": [entry("echo", body=TOKEN)]})
-    for text in (echo, echo.replace(TOKEN, TOKEN.replace(".", r"\u002e"))):
-        app.fixed["/entries"] = (200, text.encode())
-        assert cli.main(["collect"]) == 0 and "withheld" in state(app)["problem"]
-    assert not receipts(app)
+    for exposed in (entry("echo", body=TOKEN), entry("bad", at=None, body=TOKEN)):
+        echo = json.dumps({"entries": [entry("valid"), exposed]})
+        for text in (echo, echo.replace(TOKEN, TOKEN.replace(".", r"\u002e"))):
+            app.fixed["/entries"] = (200, text.encode())
+            assert cli.main(["collect"]) == 0 and "withheld" in state(app)["problem"]
+    assert not receipts(app) and not app.confirmed
     del app.fixed["/entries"]
     app.fixed["/echo"] = (200, b"\xff" + TOKEN.encode())
     app.fixed["/away"] = app.fixed["/confirm"] = (302, TOKEN.encode())
@@ -472,6 +553,11 @@ def test_page_body_and_combined_file_limits(app):
     assert "Missing 1" in long.payload["body"] and app.requests.count(("GET", "/image")) == 9
     assert "attachments" not in exact.payload and len(exact.payload["body"]) == HANDIN_BODY_BYTES
     assert "256 KiB" in malformed.payload["body"]
+    assert len(malformed.payload["body"].encode()) <= HANDIN_BODY_BYTES
+    assert text[:8000] in malformed.payload["body"] and "full-text.txt" in malformed.payload["body"]
+    full, = app.core.handin_get(CHIEF, malformed.subject)["attachments"]
+    saved = Path(full["path"]).read_text()
+    assert "Observation malformed" in saved and text + "!" in saved
     assert len(total.payload["attachments"]) == 4 and total.payload["body"].count("Missing attachment") == 2
     assert sum(f["size"] for f in total.payload["attachments"]) <= handin_files.MAX_TOTAL_BYTES
     assert app.core.store.verify() == []
