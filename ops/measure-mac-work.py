@@ -377,7 +377,9 @@ def report(link, scans, events, commit, pause, restore, probe):
     normal = next(t for t, values in events["work"] if t > probe and values[2] == 10)
     scan = next(t for t, through in scans if through >= seq)
     start, parts = snapshot(seq)
-    timer = next((t for t in times("timer") if commit <= t <= start), None)
+    # A fallback already in flight can see a commit during propagation.
+    # Match the last timer before this GET, even if it preceded the commit.
+    timer = next((t for t in reversed(times("timer")) if t <= start), None)
     if timer is not None:
         assert not any(f.end and f.seq and f.end < start for f in link.frames)
         trigger = f"fallback {ms(timer-commit)} (scan by {ms(scan-commit)}) dispatch {ms(start-timer)}"
