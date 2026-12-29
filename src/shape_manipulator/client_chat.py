@@ -15,7 +15,7 @@ from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
-from . import chief_attach as wire, chief_devices, chief_timing, chief_uploads, config, inspection
+from . import chief_attach as wire, chief_devices, chief_timing, chief_uploads, client_timing, config, inspection
 from .client_store import ClientStore, WriteRefused, WriteRequest
 
 PATH = re.compile(r"/v1/projects/([^/]+)/chat(?:/(attach|message|permission|interrupt|stop|history|renew))?")
@@ -262,7 +262,8 @@ class Chat:
             frame["phone"] = True  # Server-derived origin, never a field from the message.
         if kind in ("renew", "history"):
             await self.check()
-            reply = await self.exchange(frame)
+            with client_timing.measure("sm"):
+                reply = await self.exchange(frame)
             if kind == "history" and reply.get("type") == "history":
                 return {"before": reply["before"], "next_before": reply["next_before"],
                         "frames": [self.public(f) for f in reply["frames"] if f["type"] in ("text", "user", "tool")]}
@@ -294,7 +295,8 @@ class Chat:
                 frame = {"type": "client_receipt", "stream": data["stream"], "key": frame["key"]}
                 payload = None
             try:
-                reply = await self.exchange(frame, payload)
+                with client_timing.measure("sm"):
+                    reply = await self.exchange(frame, payload)
                 outcome = reply.get("outcome")
                 if outcome in REPLIES:
                     await asyncio.to_thread(self.store.record_chat, req, outcome)

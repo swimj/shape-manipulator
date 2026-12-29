@@ -7,7 +7,7 @@ import re
 import time
 from contextlib import closing, nullcontext, suppress
 
-from . import agents, app_actions, config, dispatch, inspection, landing, launchd, projector, restack
+from . import agents, app_actions, client_timing, config, dispatch, inspection, landing, launchd, projector, restack
 from .client_store import ClientStore, WriteRefused, WriteRequest
 from .core import Core, HandleError, HandinReviewed, PacketChanged
 from .store import Store
@@ -81,7 +81,7 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
         return save(registry, digest, req, home, data, replay_only=replay_only)
 
     # Never hold a project writer across a harvester wait, Git or a worker wake.
-    with agents.locked(home, "harvester", wait=True) if name == "pr_rebase" else nullcontext():
+    with client_timing.acquire(agents.locked(home, "harvester", wait=True)) if name == "pr_rebase" else nullcontext():
         cfg = config.load(home / "config.toml")
         if not cfg.db_path.is_file():
             raise WriteRefused(503, "project_unavailable")
@@ -97,10 +97,11 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
             if (name == "pr_land" and not kwargs["revision"].startswith("v2.")
                     and not replay_only and not registry.request(digest, req)):
                 try:
-                    plan = core.pr_land_preview(app_actions.CALLER, kwargs["id"])
+                    with client_timing.measure("git"):
+                        plan = core.pr_land_preview(app_actions.CALLER, kwargs["id"])
                 except (HandleError, ValueError):
                     pass  # Record a stale confirmation unless another request won the race.
-            with store.transaction() as db:
+            with client_timing.acquire(store.transaction()) as db:
                 if db.execute("PRAGMA user_version").fetchone()[0] != projector.INDEX_VERSION:
                     raise WriteRefused(503, "project_unavailable")
                 prior = registry.request(digest, req, admit=True)
@@ -150,7 +151,8 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
 
 def _command(*args, **kwargs) -> str:
     try:
-        return dispatch.run_cmd(*args, **kwargs)
+        with client_timing.measure("git"):
+            return dispatch.run_cmd(*args, **kwargs)
     except (dispatch.CommandError, OSError) as exc:
         # Restack can persist command diagnostics in a project event.
         raise dispatch.CommandError("Git or GitHub command failed", returncode=getattr(exc, "returncode", None)) from None
