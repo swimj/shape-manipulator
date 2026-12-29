@@ -839,6 +839,7 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
         assert cwd == instance / "worktrees" / pid / repo.name
         assert "read-only" in task and "Wait for Justin" in task and "use the last paragraph" in task
         assert agents.HANDOFF_INSTRUCTION not in task and "Open your PR against" not in task
+        assert agents.UNATTENDED_GITHUB_INSTRUCTION not in task
         assert "features.default_mode_request_user_input" not in kwargs["config"]
         assert "plan and questions" in defer_answer
         assert kwargs["steering"] is None and kwargs["inbox"] is None

@@ -1464,6 +1464,8 @@ show `route_wait` in Chief status and Work. Retry automatically. Skip custom com
 Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase.
+Tell the agent to use `gh` for GitHub work in Codex app-server hand-off kickoffs,
+automatic check fixes, open PR feedback and rebases where it pushes.
 Set `policy.handoff_lanes` to a positive integer (default 1) for ordinary work.
 Multiple ordinary lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
 to `auto` or in the same batch. An ordinary unjoined hand-off occupies a lane during eligible startup and while running.

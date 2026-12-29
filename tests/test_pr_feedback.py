@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import chief_events, cli, codex_app, completion, feedback_reply, implementer_tools, pr_feedback, routes
+from shape_manipulator import agents, chief_events, cli, codex_app, completion, feedback_reply, implementer_tools, pr_feedback, routes
 from shape_manipulator.codex_app import AppServer
 from shape_manipulator.core import HandleError, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet
@@ -157,6 +157,7 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
         source = core.handin_get(CHIEF, receipt["id"])["source_packet"]
         assert source["id"] == pid and source["run_id"] == server.receipt and source["pr_url"] == packet["pr_url"]
         assert prompt.startswith(message + "\n\n")
+        assert prompt.count(agents.UNATTENDED_GITHUB_INSTRUCTION) == 1
         assert packet["pr_url"] in prompt and packet["branch"] in prompt
         assert "--force-with-lease=refs/heads/" + packet["branch"] + ":" + packet["pr_head"] in prompt
         assert ("Only after you push a fix in this turn, merge" in prompt) == (policy == "auto")

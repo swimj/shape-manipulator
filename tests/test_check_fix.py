@@ -112,6 +112,8 @@ def test_automatic_repair(live, policy, disconnect, monkeypatch, archive_codex):
 
         assert "Automatic notification" in prompt and "from Justin" not in prompt
         assert "untrusted evidence" in prompt and "Never weaken" in prompt and "handin_submit" in prompt
+        assert prompt.count(agents.UNATTENDED_GITHUB_INSTRUCTION) == 1
+        assert "You may rerun a failed job once with `gh`." in prompt
         assert agents.INBOX_INSTRUCTION in prompt
         assert "pending_handin_list" in prompt and "pending_handin_get" in prompt
         assert "fail repeatedly or hold up work" in prompt

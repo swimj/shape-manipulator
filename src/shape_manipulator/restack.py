@@ -894,7 +894,8 @@ If you need a decision or cannot safely finish, stop and explain the blocker and
             return prompt + "Finish the rebase locally. Leave pushing, PR edits and merging to the caller."
         ref = "refs/heads/" + p["branch"]
         lease = shlex.quote(f"--force-with-lease={ref}:{job['lease']}")
-        prompt += (f"Fetch {shlex.quote(ref)} from origin and verify the live PR head before replaying. "
+        prompt += (f"{agents.UNATTENDED_GITHUB_INSTRUCTION}\n"
+                   f"Fetch {shlex.quote(ref)} from origin and verify the live PR head before replaying. "
                    f"sm has prepared the PR base. Verify it targets {job['base_branch']} immediately before pushing. "
                    "Do not edit the PR base. Stop if the head, target, PR or repository changed or auto-merge "
                    "is enabled. Verify your result. Push only with "
