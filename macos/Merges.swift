@@ -108,6 +108,7 @@ final class MergesModel: ObservableObject {
                 var batch = try await page(connection, after: after, minimum: after)
                 let through = batch.through_seq
                 let reviews = batch.handin_reviews
+                let completions = batch.completion_updates
                 var entries = batch.entries
                 // Fill the entire gap before moving a saved cursor, even after a long absence.
                 while prior != nil, batch.has_more, let before = entries.last?.seq {
@@ -115,6 +116,16 @@ final class MergesModel: ObservableObject {
                     entries += batch.entries
                 }
                 var cached = prior?.value.entries ?? []
+                if let completions, !completions.isEmpty {
+                    let replacements = Dictionary(completions.map { ($0.seq, $0) }, uniquingKeysWith: { first, _ in first })
+                    for index in cached.indices {
+                        let prior = cached[index]
+                        if let update = replacements[prior.seq], update.packet_id == prior.packet_id,
+                           update.kind == prior.kind, update.ts == prior.ts {
+                            cached[index] = update
+                        }
+                    }
+                }
                 if let reviews, !reviews.isEmpty {
                     for index in cached.indices {
                         cached[index].concerns = cached[index].concerns?.map { concern in

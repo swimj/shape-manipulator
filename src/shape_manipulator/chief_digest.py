@@ -159,17 +159,19 @@ def _syncs(db: sqlite3.Connection, after: int):
         yield Notice(seq, f"Sync held · read gist with status(notice_seq={seq})", sync=True)
 
 
-def _outcomes(db: sqlite3.Connection, after: int):
-    kinds = ("packet_merged", "pr_feedback_finished", "research_finished", "research_thread_finished",
+def _outcomes(db: sqlite3.Connection, after: int, through: int):
+    kinds = ("packet_merged", "completion_recorded", "pr_feedback_finished", "research_finished", "research_thread_finished",
              "item_revisit_due", "lesson_issue_failed", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
     rows = db.execute(f"""
         SELECT e.seq, e.kind, e.subject, e.actor, coalesce(h.id, p.handle) AS handle,
                coalesce(h.summary, p.title) AS title, p.execution, {handins.REVIEW_SENDER},
-               CASE WHEN e.kind='packet_merged' THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
+               CASE WHEN e.kind='completion_recorded' THEN json_extract(e.payload,'$.merge_seq') END AS merge_seq,
+               CASE WHEN e.kind IN ('packet_merged','completion_recorded') THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
                     THEN e.payload WHEN e.kind='handin_received' THEN json_extract(e.payload,'$.project_message.answer') END AS detail,
-               CASE WHEN e.kind='pr_feedback_finished' AND p.feedback_question IS NOT NULL AND p.joined=0
+               CASE WHEN e.kind='packet_merged' THEN json_type(e.payload,'$.completion_input')='object'
+                    WHEN e.kind='pr_feedback_finished' AND p.feedback_question IS NOT NULL AND p.joined=0
                          AND p.state IN ('pr_open','merge_blocked')
                     THEN e.seq=(SELECT max(seq) FROM events WHERE subject=e.subject AND kind=e.kind)
                     WHEN e.kind='item_revisit_due' THEN EXISTS (
@@ -177,16 +179,22 @@ def _outcomes(db: sqlite3.Connection, after: int):
                     END AS pending
         FROM events e LEFT JOIN packets p ON p.id=e.subject
         {handins.APP_REVIEW_JOIN}
-        WHERE e.seq>? AND (e.kind!='item_added' OR (e.actor='human:app' AND h.id IS NOT NULL))
+        WHERE e.seq>? AND e.seq<=? AND (e.kind!='item_added' OR (e.actor='human:app' AND h.id IS NOT NULL))
               AND (e.kind IN ({','.join('?' for _ in kinds)}) OR {chief_events.PROJECT_OUTCOMES})
-              ORDER BY e.seq DESC""", (after, *kinds))
+              ORDER BY e.seq DESC""", (after, through, *kinds))
     recovery = None
     latest_service = True
+    completed = set()
     for row in rows:
         seq, kind, subject = row["seq"], row["kind"], row["subject"]
         handle, title = row["handle"], row["title"]
-        if kind == "packet_merged":
-            yield Notice(seq, "Merged", handle, row["summary"] or title)
+        if kind == "completion_recorded":
+            completed.add(row["merge_seq"])
+            label = "Merge summary" if row["merge_seq"] <= after else "Merged"
+            yield Notice(seq, label, handle, row["summary"] or title)
+        elif kind == "packet_merged":
+            if seq not in completed:
+                yield Notice(seq, "Merged · summary pending" if row["pending"] else "Merged", handle, row["summary"] or title)
         elif kind == "item_revisit_due":
             yield Notice(seq, "Hold came due", subject, needs_justin=bool(row["pending"]))
         elif kind == "lesson_issue_failed":
@@ -341,7 +349,7 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
         "SELECT seq FROM chief_notice_receipts WHERE session_id=? AND seq>?", (session, start))}
     streams = [_syncs(db, actions_after), _chief_actions(db, actions_after)]
     if not actions_only:
-        streams.extend((_requests(db, after), _outcomes(db, after)))
+        streams.extend((_requests(db, after), _outcomes(db, after, through)))
     previous = None
     for notice in heapq.merge(*streams, key=lambda n: n.seq, reverse=True):
         # An undefer from the app can itself be the current request for a decision.

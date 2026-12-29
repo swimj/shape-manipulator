@@ -21,7 +21,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, chief_digest, cli, completion, config, dispatch, launchd, upgrade, upgrade_pending
+from shape_manipulator import (
+    agents, chief_digest, cli, completion, config, dispatch, launchd, merge_completion, upgrade, upgrade_pending,
+)
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, Project, dispatch_once, next_packet, prepare_worktree, run_cmd
@@ -171,6 +173,15 @@ class Writer:
         return dict(self.result)
 
 
+def harvest_and_complete(cfg, store, home, *, cmd, write_completion=None):
+    """Run both independent jobs for tests that inspect the finished record."""
+    notes = harvest_once(cfg, store, home, cmd=cmd)
+    if write_completion is None:
+        write_completion = completion.writer(cfg, store, home, lambda pr: cmd(["gh", "pr", "diff", pr["url"]], cwd=home))
+    merge_completion.run_once(cfg, store, home, write_completion=write_completion)
+    return notes
+
+
 def test_idle_harvest_is_quiet(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SM_HOME", str(tmp_path))
     cfg, _ = config.init(tmp_path / "config.toml")
@@ -210,10 +221,10 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     assert p["worktree"] == str(plan_worktrees[-1])
     assert core.status(CHIEF)["runs"]["recent"][0]["cost_usd"] == 0.5
 
-    notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert notes == publication_notes(instance)
     gh.prs[0]["state"] = "MERGED"
-    notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert notes[0] == f"{pid}: merged 1 PR(s)"
     assert writer.calls == [(pid, ["https://gh/pr/1"])]
     assert core._packet(pid)["state"] == "merged"
@@ -246,7 +257,7 @@ def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_mer
     gh, writer = FakeGh(), Writer()
 
     def harvest():
-        return harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+        return harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
 
     copy = instance / "chief-code/current"
     memory = copy.parent / "memory/MEMORY.md"
@@ -619,10 +630,10 @@ def test_stacked_prs_merge_as_one_completion(world):
     assert "PR opened" in msg and len(gh.prs) == 2
 
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert core._packet(pid)["state"] == "pr_open" and writer.calls == []  # one still open
     gh.prs[1]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert core._packet(pid)["state"] == "merged"
     assert writer.calls == [(pid, ["https://gh/pr/1", "https://gh/pr/2"])]
 
@@ -641,7 +652,7 @@ def test_run_without_pr_needs_justin(world, monkeypatch):
 
     # Justin continues in the worktree; the agent opens the PR; the harvester finds it by branch.
     gh.open("feature/done")
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
     assert core.store.verify() == []
 
@@ -662,7 +673,7 @@ def test_external_handoff_crash_records_failure_without_a_kill_timer(world, monk
     assert p["worktree"] == str(repo.parent / "worker")
 
     gh.open("feature/done")  # rescued by hand: the harvester still follows it
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
 
 
@@ -685,12 +696,12 @@ def test_link_recovers_a_packet_without_a_discoverable_branch(world, archive_cod
     assert linked.payload["pr_url"] == pr["url"] and linked.payload["branch"] == pr["headRefName"]
     assert linked.payload.get("pr_state", "OPEN") == pr["state"]
     if pr["state"] == "OPEN":
-        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
         assert core._packet(pid)["state"] == "pr_open" and not writer.calls
         pr["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert core._packet(pid)["state"] == "merged"
-    merged, = core.store.events(kinds=["packet_merged"])
+    merged, = core.store.events(kinds=["completion_recorded"])
     assert merged.payload["completion"]["prs"] == [pr["url"]]
     assert writer.calls == [(pid, [pr["url"]])]
     assert (archive_codex / "calls").read_text().splitlines() == (["thread/archive rescued"] if execution == "handoff" else [])
@@ -733,9 +744,9 @@ def test_link_idle_running_packet(world, archive_codex, execution, pr_state):
         packet = core._packet(pid)
         assert (packet["state"], packet["pr_url"], packet["branch"], packet["pr_state"]) == (
             "pr_open", pr["url"], pr["headRefName"], pr_state)
-        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     if pr_state == "MERGED":
-        merged, = core.store.events(kinds=["packet_merged"])
+        merged, = core.store.events(kinds=["completion_recorded"])
         assert core._packet(pid)["state"] == "merged" and writer.calls == [(pid, [pr["url"]])]
         assert merged.payload["completion"]["prs"] == [pr["url"]]
         assert merged.payload["wiki_delta"] == COMPLETION["wiki_delta"]
@@ -797,10 +808,10 @@ def test_linked_pr_kicks_waiting_handoff_at_policy_release(world, monkeypatch, p
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     link_pr(cfg, core.store, instance, pid, str(pr["number"]), cmd=gh)
     assert not kicks  # blocking already released the lane
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == ("pr_open" if policy == "review" else "merge_blocked")
     pr["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert kicks == ([instance] if policy == "auto" else [])
 
 
@@ -879,7 +890,7 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     gh.open("feature/planned")
     monkeypatch.setattr(launchd, "kick_dispatcher", lambda _: None)
     with agents.locked(instance, "dispatcher"):
-        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open" and next_packet(core.store)["id"] == second
     assert core.store.verify() == []
 
@@ -895,7 +906,7 @@ def test_legacy_attached_pr_found_by_body(world, monkeypatch):
     gh.open("codex/capture", body=f"Trials.\n\n~~~sm-meta\npacket: {pid}\n~~~\n")
     kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
     assert not kicks
 
@@ -917,7 +928,7 @@ def test_harvest_kicks_only_for_work_waiting_in_a_newly_free_lane(
     gh.open("feature/rescued", body=pid)["state"] = pr_state
     kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
-    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert kicks == ([instance] if should_kick else [])
 
 
@@ -1005,7 +1016,7 @@ def test_auto_merge_continues_chain_unless_interrupted(world, override):
         assert next_packet(store) is None and not core._packet(other)["urgent"]
     assert [p["id"] for p in snapshot(cfg)["packets"]] == [parent, *expected]
     pr["state"] = "MERGED"
-    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert [p["id"] for p in core.status(CHIEF)["in_flight"]] == expected
     assert [p["id"] for p in snapshot(cfg)["packets"] if p["state"] == "approved"] == expected
     dispatch_once(cfg, store, instance, cmd=gh, run_agent=fake_implementer(gh))
@@ -1092,7 +1103,7 @@ def test_urgent_child_wakes_when_ready_even_with_a_busy_lane_and_respects_upgrad
     gh.open("feature/parent", body=parent)["state"] = "MERGED"
     kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
-    harvest_once(cfg, store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, store, home, cmd=gh, write_completion=Writer())
     assert kicks == [home]
     mark = upgrade_pending.mark(home)
     assert core.packet_prioritize(CHIEF, child, urgent=True)["upgrade_pending"]
@@ -1340,11 +1351,11 @@ def test_completion_writer_runs_claude_with_schema(world, monkeypatch, state):
         return agents.RunResult(run.run_id, 0, text, 1.0, usage)
 
     monkeypatch.setattr(agents, "execute", fake_execute)
-    notes = harvest_once(cfg, core.store, instance, cmd=gh)
-    assert notes[0] == f"{pid}: merged 1 PR(s) (1 missed requirement)"
+    notes = harvest_and_complete(cfg, core.store, instance, cmd=gh)
+    assert notes[0] == f"{pid}: merged 1 PR(s)"
     status = core.status(CHIEF)
     entry, = status["completions_since_last_look"]
-    merge, = core.store.events(kinds=["packet_merged"])
+    merge, = core.store.events(kinds=["completion_recorded"])
     assert merge.payload["completion"]["blurb"] == blurb
     assert entry["summary"] == record["summary"] and "blurb" not in entry
     assert blurb not in chief_digest.digest(core.store.conn, 0, status["through_seq"], "test")
@@ -1382,8 +1393,8 @@ def test_failed_assessment_records_an_unassessed_merge(world, monkeypatch, failu
         return agents.RunResult(run.run_id, 0, json.dumps(malformed), 1.0)
 
     monkeypatch.setattr(agents, "execute", fail)
-    harvest_once(cfg, core.store, home, cmd=gh)
-    merge, = core.store.events(kinds=["packet_merged"])
+    harvest_and_complete(cfg, core.store, home, cmd=gh)
+    merge, = core.store.events(kinds=["completion_recorded"])
     record = merge.payload["completion"]
     assert record["summary"].startswith(pr["title"])
     assert "attention_reason" not in record and "concerns" not in record
@@ -1409,27 +1420,35 @@ def test_merge_concerns_are_atomic_and_reviewable(world, monkeypatch, capsys, re
     gaps = [dict(summary="Missing PDF.", body="Only CSV was implemented.", handin_id="hin_other", missed_requirement=True),
             dict(summary="Missing search.", body="Only sorting works.", handin_id="hin_fake", missed_requirement=True)]
     writer = Writer(completion.clean({**COMPLETION, "concerns": [*gaps, gaps[0]]}))
-    harvest = partial(harvest_once, cfg, store, home, cmd=gh, write_completion=writer)
+    harvest = partial(harvest_and_complete, cfg, store, home, cmd=gh, write_completion=writer)
     append = store.append
 
     def interrupt(kind, **kwargs):
         event = append(kind, **kwargs)
-        if kind == "packet_merged":
+        if kind == interrupted_event:
             raise RuntimeError("interrupted")
         return event
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "append", interrupt)
+        interrupted_event = "packet_merged"
         with pytest.raises(RuntimeError, match="interrupted"):
             harvest()
-    assert not store.events(after=before, kinds=["handin_received", "packet_merged"])
+        assert not store.events(after=before, kinds=["handin_received", "packet_merged", "completion_recorded"])
+        assert not writer.calls
+        interrupted_event = "completion_recorded"
+        with pytest.raises(RuntimeError, match="interrupted"):
+            harvest()
+    assert not store.events(after=before, kinds=["handin_received", "completion_recorded"])
+    assert len(store.events(after=before, kinds=["packet_merged"])) == 1
+    store.rebuild_index()
     harvest()
     store.rebuild_index()
     with closing(Store(cfg.db_path)) as restarted:
-        harvest_once(cfg, restarted, home, cmd=gh, write_completion=writer)
+        harvest_and_complete(cfg, restarted, home, cmd=gh, write_completion=writer)
     first, second = store.events(after=before, kinds=["handin_received"])
     assert not store.events(after=before, kinds=["item_added"])
-    merge, = store.events(kinds=["packet_merged"])
+    merge, = store.events(kinds=["completion_recorded"])
     receipts = [first.subject, second.subject]
     assert merge.payload["completion"]["follow_ups"] == [g["summary"] for g in gaps]
     status = core.status(CHIEF, since_seq=before)
@@ -1471,7 +1490,7 @@ def test_merge_concerns_are_atomic_and_reviewable(world, monkeypatch, capsys, re
     assert store.verify() == []
 
 
-def test_late_implementer_handin_is_matched_before_merge(world):
+def test_late_implementer_handin_is_matched_before_completion(world):
     cfg, core, home, _ = world
     store, gh = core.store, FakeGh()
     pid = approve(core)
@@ -1479,7 +1498,10 @@ def test_late_implementer_handin_is_matched_before_merge(world):
     pr["state"] = "MERGED"
     store.append("pr_opened", actor="dispatcher", subject=pid, payload={"branch": "feature", "pr_url": pr["url"]})
 
+    assessments = []
+
     def write(packet, prs):
+        assessments.append([receipt["id"] for receipt in packet["handins"]])
         match = ""
         if not packet["handins"]:
             store.append("handin_received", actor="implementer:run", subject="hin_late",
@@ -1489,11 +1511,12 @@ def test_late_implementer_handin_is_matched_before_merge(world):
         return {**COMPLETION, "concerns": [dict(summary="Format choice", body="Requires migration.",
                                                 handin_id=match, missed_requirement=False)]}
 
-    harvest_once(cfg, store, home, cmd=gh, write_completion=write)
-    assert not store.events(kinds=["packet_merged"])
-    harvest_once(cfg, store, home, cmd=gh, write_completion=write)
+    harvest_and_complete(cfg, store, home, cmd=gh, write_completion=write)
+    assert assessments == [[], ["hin_late"]]
+    assert len(store.events(kinds=["packet_merged"])) == 1
+    harvest_and_complete(cfg, store, home, cmd=gh, write_completion=write)
     assert len(store.events(kinds=["handin_received"])) == 1
-    merge, = store.events(kinds=["packet_merged"])
+    merge, = store.events(kinds=["completion_recorded"])
     assert merge.payload["completion"]["concerns"] == [dict(summary="Format choice", handin_id="hin_late")]
     assert not core.followup_list(CHIEF)
 
@@ -1676,7 +1699,7 @@ def test_auto_merge_block_holds_answer_until_harvest_wakes_it(world, monkeypatch
     assert dispatch_once(cfg, store, instance, cmd=gh, run_agent=pytest.fail) == "nothing to dispatch"
     assert not kicks
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert kicks == [instance]  # the only waiting work is a queued reply
     assert dispatch.pending_reply(store)["packet_id"] == first
 
@@ -1796,7 +1819,7 @@ def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, mo
 
 
 @pytest.mark.parametrize("harness_worktree", [False, True])
-def test_auto_handoff_waits_for_harvest_then_starts_at_merged_staging_tip(world, monkeypatch, harness_worktree):
+def test_auto_handoff_starts_at_merged_staging_tip_without_harvest(world, monkeypatch, harness_worktree):
     cfg, core, instance, repo = world if harness_worktree else app_world(world)
     cfg.project.update(merge_policy="auto", base_branch="staging")
     first, second = approve(core), approve(core)
@@ -1823,15 +1846,15 @@ def test_auto_handoff_waits_for_harvest_then_starts_at_merged_staging_tip(world,
         gh.open(branch)["state"] = "MERGED"
         return agents.RunResult(plan.run_id, 0, "Merged.", 1)
 
-    assert "PR opened" in dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
-    assert core._packet(first)["state"] == "pr_open"
+    assert "merged" in dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
+    assert core._packet(first)["state"] == "merged"
     assert core.handoff_run(CHIEF, first)["instructions"].endswith(
         "Open your PR against `staging` and merge it using the repository's merge method once checks pass.\n")
-    assert dispatch_once(cfg, store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
-    assert starts == [original] and not kicks
+    assert next_packet(store)["id"] == second
+    assert starts == [original] and kicks == [instance]
     merged = git("rev-parse", "staging", cwd=origin).strip()
     assert original != merged and git("rev-parse", "origin/staging", cwd=repo).strip() == original
-    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert not store.events(kinds=["completion_recorded"])
     assert core._packet(first)["state"] == "merged" and kicks == [instance]
     dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
     assert starts == [original, merged] and git("rev-parse", "HEAD", cwd=repo).strip() == original
@@ -1873,13 +1896,13 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     view = next(p for p in snapshot(cfg)["packets"] if p["id"] == first)
     assert view["state"] == "merge_blocked" and reason in view["failure"]
     assert heartbeat(cfg)["needs_you"] != empty
-    notes = harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    notes = harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert notes == publication_notes(instance)
     assert len(notifications) == 1 and not kicks
     assert dispatch_once(cfg, store, instance, cmd=gh) == "nothing to dispatch"
 
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert kicks == [instance] and next_packet(store)["id"] == second
     assert heartbeat(cfg)["needs_you"] == empty and store.verify() == []
 
@@ -1894,7 +1917,7 @@ def test_harvest_tracks_conflicts_without_starting_a_rebase(world):
 
     def harvest():
         cmd = Mock(wraps=gh)
-        harvest_once(cfg, core.store, instance, cmd=cmd, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, instance, cmd=cmd, write_completion=Writer())
         cmd.assert_called_once()
         argv, = cmd.call_args.args
         assert argv[:3] == ["gh", "pr", "list"]
@@ -1927,17 +1950,17 @@ def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeyp
     notifications = []
     monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
     with agents.locked(instance, "dispatcher"):
-        notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
         assert notes == publication_notes(instance)
     with agents.locked(instance, f"implementer-{pid}"):
-        assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+        assert harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
         assert core._packet(pid)["state"] == "running" and not (archive_codex / "calls").read_text()
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "merge_blocked" and "requirements are unmet" in notifications[0]
-    assert not harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert not harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert len(notifications) == 1
     gh.prs[0]["state"] = "CLOSED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "failed"
     assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive orphan"]
 
@@ -2118,7 +2141,7 @@ def test_app_thread_runs_in_sm_worktree(world, codex_config, archive_codex):
     p = core._packet(pid)
     assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"]) and p["branch"] == "codex/library"
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive thr_1"]
 
 
@@ -2152,7 +2175,7 @@ def test_archive_error_preserves_pr_and_harvest(world, archive_codex, caplog):
     assert core._packet(pid)["state"] == "pr_open" and not core.store.events(kinds=["run_failed"])
     assert pid in caplog.text and "archive unavailable" in caplog.text
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "merged" and core.store.verify() == []
     assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive finished"]
 
@@ -2471,7 +2494,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch, archive_codex
     # Justin continues in the thread; the agent branches and opens the PR in sm's worktree.
     work_on(Path(p["worktree"]), "codex/answered")
     gh.open("codex/answered")
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
     assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive thr_2"]
     assert core.store.verify() == []
@@ -2515,7 +2538,7 @@ def test_join_while_dispatch_owns_the_turn(world, monkeypatch, archive_codex, op
         if opens_pr:
             work_on(cwd, "feature/joined")
             gh.open("feature/joined")
-            harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+            harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
         return codex_app.ThreadResult(0, "Continuing with Justin", 1, thread_id="thread")
 
     monkeypatch.setattr(codex_app, "run_thread", run_thread)
@@ -2558,7 +2581,7 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
             assert core._packet(first)["state"] == "running" and core._packet(first)["joined"]
             work_on(Path(core._packet(first)["worktree"]), "feature/joined")
             pr = gh.open("feature/joined")
-            harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+            harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
             if policy == "review":
                 assert core._packet(first)["state"] == "pr_open"
             else:
@@ -2580,7 +2603,7 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
         assert next_packet(core.store)["id"] == following
         join()
         assert cli.main(["dispatch"]) == 0
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert kicks == ([] if blocked else [home]) and core._packet(first)["state"] == "merged"
     assert [e.subject for e in core.store.events(kinds=["run_started"])] == [first, following]
     assert core.store.verify() == []
@@ -2647,7 +2670,7 @@ def test_pr_lookup_cannot_revive_concurrently_closed_packet(world, operation, ou
         with pytest.raises(ValueError, match="changed state"):
             link_pr(cfg, core.store, instance, pid, "1", cmd=close_during_lookup)
     else:
-        notes = harvest_once(cfg, core.store, instance, cmd=close_during_lookup, write_completion=Writer())
+        notes = harvest_and_complete(cfg, core.store, instance, cmd=close_during_lookup, write_completion=Writer())
         assert notes == publication_notes(instance)
     assert core._packet(pid)["state"] == outcome
     assert not core.store.events(kinds=["pr_opened"])
@@ -2722,7 +2745,7 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
         assert task.index("Use white.") < task.index("Merged pull requests")
         return COMPLETION
 
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert core._packet(pid)["state"] == "merged"
     assert core.store.verify() == []
 
@@ -2760,7 +2783,7 @@ def test_auto_lookup_outage_frees_lane_until_harvest_finds_unmerged_pr(world):
 
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=offline, run_agent=run)
     assert next_packet(core.store)["id"] == following and "could not reach GitHub" in core._packet(pid)["question"]
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "merge_blocked" and next_packet(core.store) is None
 
 
@@ -2773,14 +2796,14 @@ def test_harvest_during_dispatch_cannot_reopen_or_duplicate_merge(world):
     def early_merge(c, plan):
         result = inner(c, plan)
         gh.prs[0]["state"] = "MERGED"
-        notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+        notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
         assert notes == publication_notes(instance)
         return result
 
     with agents.locked(instance, "dispatcher"):
         dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=early_merge)
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
-    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer) == []
     assert len(core.store.events(kinds=["packet_merged"])) == 1
     assert core._packet(pid)["state"] == "merged"
 
@@ -3073,7 +3096,7 @@ def test_review_stack_targets_parent_and_harvests_only_own_pr(world, harness_wor
     # Remove the inherited tracking ref. The leaf's completion still belongs to the leaf alone.
     git("update-ref", "-d", "refs/remotes/origin/feature/child", cwd=repo)
     gh.prs[-1]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert writer.calls == [(leaf, [gh.prs[-1]["url"]])]
     assert core.store.verify() == []
 
@@ -3093,7 +3116,7 @@ def test_auto_dependency_waits_after_join_and_config_edit_then_fetches_merge(wor
                       payload={"branch": pr["headRefName"], "pr_url": pr["url"]})
     cfg.project["merge_policy"] = "review"
     assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=pytest.fail) == "nothing to dispatch"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(parent)["state"] == "merge_blocked" and next_packet(core.store) is None
     wt = repo.parent / "merged"
     git("worktree", "add", "--detach", str(wt), cwd=repo)
@@ -3101,7 +3124,7 @@ def test_auto_dependency_waits_after_join_and_config_edit_then_fetches_merge(wor
     merged = git("rev-parse", "HEAD", cwd=wt)
     git("push", "origin", "HEAD:main", cwd=wt)
     pr["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert kicks == [instance]
     seen = {}
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
@@ -3148,7 +3171,7 @@ def test_parent_squash_merge_during_child_start_reselects_base(world):
             git("commit", "-m", "Squashed parent", cwd=repo)
             git("push", "origin", "main", cwd=repo)
             pr["state"] = "MERGED"
-            harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+            harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
             merged = git("rev-parse", "HEAD", cwd=repo)
         return result
 
@@ -3177,7 +3200,7 @@ def test_deleted_parent_branch_waits_for_harvest_and_leaves_lane_free(world, mon
     assert not store.events(kinds=["run_failed"])
     kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
-    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert kicks == [instance] and next_packet(store)["id"] == child
 
 
@@ -3230,7 +3253,7 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     monkeypatch.setattr(agents, "execute_app_thread", fail)
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh)
     assert core._packet(child)["state"] == "failed"
-    notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert notes == publication_notes(instance)
     assert core._packet(child)["state"] == "failed"
 
@@ -3254,7 +3277,7 @@ def test_split_lesson_waits_for_completion_and_records_last_merge(world, other_r
         core.packet_decide(CHIEF, pid, "go")
         dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"part/{index}",)))
         gh.prs[-1]["state"] = "MERGED"
-        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
         assert core._packet(pid)["state"] == "merged"
     assert core.shaper_context(SHAPER)["active_lessons"][0]["id"] == lesson
     if other_result == "packet_merged":
@@ -3283,7 +3306,7 @@ def test_one_merge_can_finish_a_whole_lesson_and_contribute_to_two_splits(world)
     gh = FakeGh()
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert [l["id"] for l in core.lesson_list(CHIEF)] == lessons[1:]
     retry = core.packet_propose(SHAPER, "Check", "S", "More checks", [items[1]], "Verify",
                                 partial_item_ids=[items[1]])["id"]
@@ -3327,10 +3350,10 @@ def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, mo
         core.packet_decide(CHIEF, pid, "go")
         gh = FakeGh()
         dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"fix/{index}",)))
-        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
         assert core.lesson_list(CHIEF)[0]["id"] == lesson
         gh.prs[0]["state"] = "MERGED"
-        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core.lesson_list(CHIEF) == []
     closed, = core.lesson_list(CHIEF, "integrated")
     assert closed["id"] == lesson and closed["note"] == gh.prs[0]["url"]

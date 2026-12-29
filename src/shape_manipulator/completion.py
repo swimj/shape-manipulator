@@ -1,10 +1,10 @@
-"""Completion records, written by sm when a packet's PRs merge.
+"""Completion records, written by sm after a packet merges.
 
 The implementer is never asked for a completion packet. Once a packet's PRs have merged,
-the harvester runs a short headless pass over the brief and the merged PRs (titles,
+the completion worker runs a short headless pass over the brief and the merged PRs (titles,
 descriptions, diffs) that returns the summary, blurb, concerns, changes, decisions,
 hand checks and wiki delta as structured output. If the pass fails,
-the merge is still recorded with the PR titles and no checks, follow-ups or delta.
+sm uses the PR titles and no checks, follow-ups or delta.
 """
 
 from __future__ import annotations
@@ -140,7 +140,7 @@ def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str
     kickoff = tuple(g["message"] for g in packet.get("guidance", []) if g["status"] == "kickoff")
     parts = ["## The brief the coding agent was given", "", agents.packet_task(packet, kickoff)]
     delivered = [s for s in packet.get("steers", []) if s["actor"] == "human:chief" and s["status"] == "delivered"]
-    # Harvest supplies delivered messages. A full packet also includes the
+    # The merge supplies delivered messages. A full packet also includes the
     # implementer's replies, undelivered requests and no-change answers.
     feedback = [
         {"seq": entry.get("request_seq", entry.get("seq", 0)), "message": entry["message"], "pr_feedback": True}
@@ -203,7 +203,9 @@ def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dic
                 diffs[pr["url"]] = diff_of(pr)
             except Exception:
                 diffs[pr["url"]] = ""
-        pages = [r[0] for r in store.query("SELECT path FROM wiki_pages ORDER BY path")]
+        pages = packet.get("wiki_pages")
+        if pages is None:
+            pages = [r[0] for r in store.query("SELECT path FROM wiki_pages ORDER BY path")]
         evidence = task_text(packet, prs, diffs, pages)
         settings = cfg.role_settings("completion")
         budget = timeout
@@ -215,7 +217,7 @@ def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dic
                     memory = completion_memory.prepare(store, packet["id"], settings.model, fresh=fresh)
                     run = plan(cfg, instance_dir, packet, evidence, memory)
                 except Exception as exc:
-                    # Keep private context and raw errors out of harvest logs.
+                    # Keep private context and raw errors out of worker logs.
                     logging.getLogger(__name__).warning("Skipping completion memory (%s)", type(exc).__name__)
                     break
                 remaining = deadline - time.monotonic()

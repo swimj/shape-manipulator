@@ -18,7 +18,7 @@ from shape_manipulator.store import Store
 
 from test_arcs import HOSTED, PLAN, change
 from test_chief_catchup import prompt, receipt, status, submit
-from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, approve, git, propose, world
+from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, approve, git, propose, world
 from test_mcp_server import TOKENS, call, free_port, payload, serving
 from test_research_threads import instance
 from test_research_turn import CODEX, SM, provider, terminal, tool_calls, wait_for
@@ -204,14 +204,14 @@ def test_harvest_waits_for_return_even_if_github_finished(world, github, recorde
     shelf = core._packet(pid)
     assert shelf["pr_url"] == pr["url"] and shelf["pr_state"] == "OPEN"
     pr["state"] = outcome
-    harvest.harvest_once(cfg, core.store, home, cmd=pytest.fail, write_completion=pytest.fail)
+    harvest.harvest_once(cfg, core.store, home, cmd=pytest.fail)
     assert core._packet(pid) == shelf
     assert dispatch.dispatch_once(cfg, core.store, home, cmd=pytest.fail, run_agent=pytest.fail) == "nothing to dispatch"
     with pytest.raises(ValueError, match="shelved"):
         harvest.link_pr(cfg, core.store, home, pid, "1", cmd=pytest.fail)
     attach(pid)
     assert core._packet(pid)["state"] == "pr_open"
-    harvest.harvest_once(cfg, core.store, home, cmd=remote, write_completion=lambda *_: COMPLETION)
+    harvest.harvest_once(cfg, core.store, home, cmd=remote)
     assert core._packet(pid)["state"] == ("merged" if outcome == "MERGED" else "failed")
     assert core.store.verify() == []
 

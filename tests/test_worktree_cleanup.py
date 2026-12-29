@@ -9,7 +9,7 @@ import pytest
 from shape_manipulator import agents, cli, config, worktree_cleanup as cleanup, worktree_snapshot as snapshot
 from shape_manipulator.dispatch import CommandError, Project, prepare_worktree
 from shape_manipulator.harvest import harvest_once
-from test_dispatch_harvest import FakeGh, Writer, approve, git, propose, work_on, world
+from test_dispatch_harvest import FakeGh, approve, git, propose, work_on, world
 
 
 @pytest.fixture
@@ -209,7 +209,7 @@ def test_harvest_after_failed_worktree_removed(world, packet, monkeypatch, rejoi
         assert git("branch", "--show-current", cwd=wt).strip() == "part-two"
         git("switch", "--detach", "origin/main", cwd=wt)
     pr["state"] = "OPEN"
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     assert core._packet(pid)["branch"] == "part-one"
     assert core._packet(pid)["state"] == "pr_open"
 

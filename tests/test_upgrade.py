@@ -278,8 +278,9 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
 
     select_install("old venv")
     before = render("before")
-    assert len(before) == 13 and not launcher.exists() and not actions
+    assert len(before) == 14 and not launcher.exists() and not actions
     assert f"{launchd.job_label(home, 'collect')}.plist" in before
+    assert f"{launchd.job_label(home, 'complete-merges')}.plist" in before
     assert f"{launchd.job_label(home, 'check-merges')}.plist" in before
     assert cli.main(["-i", "demo", "install-launchd"]) == 0
     assert [cmd[0] for cmd in actions] == ["bootstrap"] * len(before)

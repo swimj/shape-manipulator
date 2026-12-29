@@ -1,4 +1,4 @@
-"""The completion writer's checkpoint advances only with a committed merge."""
+"""The completion writer's checkpoint advances only with a committed summary."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class Memory:
 def _checkpoint(store: Store, model: str) -> dict:
     # Never skip over a fallback, a Claude merge or a legacy event to find
     # an older thread. Its picture of the project would have a gap.
-    last = store.query_one("SELECT seq, payload FROM events WHERE kind='packet_merged' ORDER BY seq DESC LIMIT 1")
+    last = store.query_one("SELECT seq, payload FROM events WHERE seq=(SELECT max(completion_seq) FROM merge_records)")
     payload = json.loads(last["payload"]) if last else {}
     record = payload.get("completion")
     if not isinstance(record, dict) or "concerns" not in record:
@@ -106,11 +106,12 @@ def prepare(store: Store, packet_id: str, model: str, *, fresh: bool = False) ->
             if digest and digest[0]:
                 background["project_digest"] = digest[0]
         recent = store.query("""
-            SELECT e.ts, p.handle, json_extract(e.payload,'$.completion.summary') AS summary,
+            SELECT m.ts, p.handle, json_extract(e.payload,'$.completion.summary') AS summary,
                    json_extract(e.payload,'$.completion.blurb') AS blurb,
                    json_extract(e.payload,'$.idea.text') AS idea, json_extract(e.payload,'$.pr_url') AS pr_url
-            FROM events e JOIN packets p ON p.id=e.subject
-            WHERE e.kind='packet_merged' AND e.ts >= ? ORDER BY e.seq DESC
+            FROM merge_records r JOIN events m ON m.seq=r.seq JOIN events e ON e.seq=r.completion_seq
+            JOIN packets p ON p.id=r.packet_id
+            WHERE m.ts >= ? ORDER BY r.seq DESC
         """, (cutoff,))
     # Codex compaction can omit the writer's exact words. Remind it of a few
     # published lines, without reconstructing the conversation on every turn.

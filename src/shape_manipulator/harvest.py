@@ -1,11 +1,4 @@
-"""The harvester: pull request state -> completion records.
-
-Harvest asks GitHub for PRs on the branches made in the packet's worktree.
-An open auto hand-off PR needs Justin after the worker stops. Once none is open and at least one merged, sm writes the
-completion record itself from the brief and the merged PRs (see completion.py),
-and records packet_merged with any new hand-ins. Hand checks and missed requirements stay
-on the merge. If all closed without merging, it records run_failed.
-"""
+"""Discover PR outcomes and commit merges before scheduling their completion records."""
 
 from __future__ import annotations
 
@@ -20,15 +13,12 @@ from tempfile import TemporaryFile
 
 from .config import Config
 from .agents import LockBusy, locked
-from .core import Core, _rows, holds_handoff_lane, packet_amendments, packet_steers
-from . import check_fix, chief_copy, completion as completion_mod, handins, implementer, launchd, pr_feedback
+from .core import Core, _rows, holds_handoff_lane
+from . import check_fix, chief_copy, implementer, launchd, merge_completion, pr_feedback
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
-from .feedback_reply import REWORK_DELIVERIES
 from .ids import new_id
-from .lessons import close_merged_lessons
 from .restack import PRIdentityChanged, Restack, pending
-from .steering import PACKET_GUIDANCE
 from .store import Store
 
 
@@ -37,30 +27,6 @@ WAITING_REVIEW_CHILDREN = """
     AND p.state IN ('approved','queued') AND parent.state IN ('failed','abandoned','dismissed')
     AND parent.merge_policy IS NOT 'auto' AND parent.execution='handoff' AND parent.pr_url IS NOT NULL
 """
-
-
-def _link_concerns(store: Store, packet: dict, actor: str, record: dict) -> bool:
-    """Replace writer drafts with receipt links under the merge write lock."""
-    receipts = _rows(store.query(handins.PACKET_RECEIPTS, (packet["id"],)))
-    if receipts != packet["handins"]:
-        # A still-running implementer submitted during assessment. Let the
-        # next harvest match against the complete set before filing anything.
-        return False
-    available = {receipt["id"] for receipt in receipts}
-    links = []
-    for concern in record["concerns"]:
-        receipt = concern["handin_id"]
-        if receipt in available:
-            available.remove(receipt)
-        else:
-            receipt = new_id("hin")
-            store.append("handin_received", actor=actor, subject=receipt, payload={
-                "packet_id": packet["id"], "source": "Merge review", "summary": concern["summary"],
-                "body": concern["body"], "refs": [packet["id"], *record["prs"]], "labels": [],
-            })
-        links.append({"summary": concern["summary"], "handin_id": receipt})
-    record["concerns"] = links
-    return True
 
 
 def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict, lanes: int) -> tuple[bool, bool]:
@@ -74,14 +40,10 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
         if current is None:
             return False, False  # abandoned, joined or otherwise moved on during lookup
         held_lane = holds_handoff_lane(store, packet["id"])
-        if kind == "packet_merged" and payload.get("completion", {}).get("concerns"):
-            payload = {**payload, "completion": dict(payload["completion"])}
-            if not _link_concerns(store, packet, actor, payload["completion"]):
-                return False, False
-        event = store.append(kind, actor=actor, subject=packet["id"], payload=payload)
         if kind == "packet_merged":
-            store.set_cursor("rebase-scan", event.seq)
-            close_merged_lessons(store, packet["id"], payload["pr_url"], actor)
+            merge_completion.record(store, packet["id"], actor, payload)
+        else:
+            store.append(kind, actor=actor, subject=packet["id"], payload=payload)
         return True, dispatch_waiting(store, lane_freed=held_lane, parent=packet["id"], lanes=lanes)
 
 
@@ -149,27 +111,30 @@ def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> 
     return revision
 
 
-def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd,
-                 write_completion: completion_mod.Write | None = None) -> list[str]:
+def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd) -> list[str]:
     # A short landing pass runs outside the harvest lock.
     from . import landing
 
     landing.run_once(cfg, store, instance_dir, cmd=None if cmd is run_cmd else cmd)
     with locked(instance_dir, "harvester"):
-        notes, wake_dispatcher, finished = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
-        if cfg.project.get("repo_path"):
-            # Retry on the next tick even if the merge was recorded before a crash or a failed fetch.
-            merged_seq = store.query_one("SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'packet_merged'")[0]
-            if merged_seq > store.get_cursor("chief-copy") or not chief_copy.current(instance_dir).is_dir():
-                try:
-                    result = chief_copy.refresh(cfg, instance_dir)
-                    store.set_cursor("chief-copy", merged_seq)
-                    notes.append(f"Chief copy at {result['commit']}")
-                except (OSError, ValueError, CommandError) as exc:
-                    notes.append(f"Could not refresh chief copy (will retry): {exc}")
+        notes, wake_dispatcher, finished = _harvest_locked(cfg, store, instance_dir, cmd)
     # A dispatcher delivering a pending reply will need the harvester lock.
     if wake_dispatcher:
         launchd.kick_dispatcher(instance_dir)
+    if store.query_one("SELECT 1 FROM merge_records WHERE completion_seq IS NULL LIMIT 1"):
+        launchd.kick_worker(instance_dir, merge_completion.WORKER)
+    if cfg.project.get("repo_path"):
+        # Retry on the next tick even if the merge was recorded before a crash or a failed fetch.
+        merged_seq = store.query_one("SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'packet_merged'")[0]
+        if merged_seq > store.get_cursor("chief-copy") or not chief_copy.current(instance_dir).is_dir():
+            try:
+                result = chief_copy.refresh(cfg, instance_dir)
+                with store.transaction():
+                    if merged_seq > store.get_cursor("chief-copy"):
+                        store.set_cursor("chief-copy", merged_seq)
+                notes.append(f"Chief copy at {result['commit']}")
+            except (OSError, ValueError, CommandError) as exc:
+                notes.append(f"Could not refresh chief copy (will retry): {exc}")
     for packet_id in finished:
         implementer.archive_finished_thread(cfg, store, instance_dir, packet_id)
     return notes
@@ -220,12 +185,14 @@ def _check_conflicts(stack: Restack, joined_conflicts: set[str]) -> list[str]:
         elif not retry and p["deferred"]:
             store.set_cursor(cursor, 0)
     if sweep:
-        store.set_cursor("rebase-scan", 0)
+        # Dispatch can commit another merge during a conflict sweep.
+        with store.transaction():
+            if store.get_cursor("rebase-scan") == sweep:
+                store.set_cursor("rebase-scan", 0)
     return notes
 
 
-def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
-                    write_completion: completion_mod.Write | None) -> tuple[list[str], bool, list[str]]:
+def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> tuple[list[str], bool, list[str]]:
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
     finished: list[str] = []
@@ -245,14 +212,12 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         candidates = _rows(store.query(f"{select} ORDER BY created_seq"))
     if (not candidates and not store.query_one("SELECT 1 FROM restack_comments LIMIT 1")
             and (cfg.merge_policy != "review" or not store.query_one(WAITING_REVIEW_CHILDREN))):
-        if store.get_cursor("rebase-scan"):
-            store.set_cursor("rebase-scan", 0)  # An interrupted merge batch has no remaining candidates.
+        with store.transaction():
+            if store.get_cursor("rebase-scan") and not store.query_one(
+                    "SELECT 1 FROM packets WHERE state IN ('pr_open','merge_blocked')"):
+                store.set_cursor("rebase-scan", 0)
         return notes, wake_dispatcher, finished
     proj = Project.from_config(cfg, instance_dir)
-    if write_completion is None:
-        repo_args = ["--repo", proj.github] if proj.github else []
-        write_completion = completion_mod.writer(
-            cfg, store, instance_dir, lambda pr: cmd(["gh", "pr", "diff", str(pr["number"]), *repo_args], cwd=proj.repo))
     stacks = Restack(proj, store, instance_dir, cmd, actor)
     joined_conflicts = set()
     checks = {}
@@ -338,61 +303,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             payload["pr_conflicting"] = conflicting
             note = f"{pid}: {payload.get('reason', 'PR open')} {first['url']}"
         elif merged:
-            packet["amendments"] = packet_amendments(store, pid)
-            packet["steers"] = packet_steers(store, pid)
-            packet["guidance"] = _rows(store.query(PACKET_GUIDANCE, (pid,)))
-            packet["pr_feedback"] = _rows(store.query(
-                "SELECT e.seq,json_extract(e.payload,'$.message') AS message FROM events e"
-                f" JOIN {REWORK_DELIVERIES} d ON d.subject=e.subject AND d.request_seq=e.seq"
-                " WHERE e.subject=? AND e.kind='pr_feedback_requested' ORDER BY e.seq",
-                (pid,)))
-            packet["handins"] = _rows(store.query(handins.PACKET_RECEIPTS, (pid,)))
-            c = write_completion(packet, merged)
-            record = {
-                "summary": c["summary"], "changes": c["changes"], "decisions": c["decisions"],
-                "hand_checks": c.get("hand_checks", []), "follow_ups": [],
-                "prs": [pr["url"] for pr in merged],
-                "closed_unmerged": [pr["url"] for pr, st in zip(prs, states) if st == "CLOSED"],
-            }
-            if store.query_one("""SELECT 1 FROM events WHERE subject=? AND kind='pr_restacked'
-                    AND json_extract(payload,'$.method')='agent'
-                    AND coalesce(json_extract(payload,'$.problem'),'Git conflict')='Git conflict'
-                    AND json_extract(payload,'$.pr_url')=?""", (pid, packet["pr_url"])):
-                record["summary"] += " The original agent resolved a rebase conflict and sm verified the push."
-            fix = store.query_one("""
-                SELECT json_extract(r.payload,'$.job.required'), json_extract(f.payload,'$.reply')
-                FROM events f JOIN events r ON r.seq=json_extract(f.payload,'$.request_seq')
-                WHERE f.kind='pr_check_fix_finished' AND f.subject=? AND r.subject=f.subject
-                  AND r.kind='pr_check_fix_requested' AND json_extract(r.payload,'$.job.required') IS NOT NULL
-                  AND json_extract(f.payload,'$.pr_url')=? AND json_extract(f.payload,'$.outcome')='fixed'
-                ORDER BY f.seq DESC LIMIT 1""", (pid, packet["pr_url"]))
-            if fix:
-                from .landing import display
-
-                names = ", ".join(json.loads(fix[0]))[:250]
-                record["summary"] += display(cfg, f" The original agent fixed failing required checks ({names}). {fix[1][:500]}")
-            if "concerns" in c:
-                record["concerns"] = c["concerns"]
-                record["attention_reason"] = " ".join(item["summary"] for item in c["concerns"])
-                record["follow_ups"] = [item["summary"] for item in c["concerns"] if item["missed_requirement"]]
-            if "blurb" in c:
-                record["blurb"] = c["blurb"]
             kind = "packet_merged"
-            payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
-            # Capture every final head, even if the branch later moves or disappears.
-            # The independent check job can fill gaps without delaying completion.
-            payload["check_targets"] = [
-                {"pr_url": pr["url"], "branch": proj.base, "target": pr.get("baseRefName"),
-                 "head": pr.get("headRefOid"), "base": (pr.get("mergeCommit") or {}).get("oid"),
-                 "before": pr.get("baseRefOid")}
-                for pr in merged
-            ]
-            for key in ("completion_thread", "idea"):
-                if key in c:
-                    payload[key] = c[key]
             note = f"{pid}: merged {len(merged)} PR(s)"
-            if missed := len(record["follow_ups"]):
-                note += f" ({missed} missed requirement{'s' if missed != 1 else ''})"
         elif packet["state"] in ("pr_open", "blocked", "merge_blocked"):
             kind = "run_failed"
             payload = {"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)}
@@ -405,7 +317,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         # with worktree retirement without waiting on cleanup or another packet.
         try:
             with (implementer.thread_lock(instance_dir, pid, wait=False)
-                  if packet["state"] == "failed" else nullcontext()):
+                  if packet["state"] == "failed" else nullcontext()), store.transaction():
+                if kind == "packet_merged":
+                    payload = merge_completion.capture(cfg, store, pid, prs)
                 recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload, cfg.handoff_lanes)
         except LockBusy:
             continue

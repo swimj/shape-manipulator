@@ -10,11 +10,10 @@ import pytest
 from shape_manipulator import agents, cli, codex_app, landing, launchd, pr_feedback
 from shape_manipulator.core import HandleError, PacketChanged, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
-from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import snapshot
 from shape_manipulator.store import Store
 
-from test_dispatch_harvest import CHIEF, Writer, git, world
+from test_dispatch_harvest import CHIEF, Writer, git, harvest_and_complete, world
 from test_restack import (
     advance, approve_landing as approve, commit_file, handoffs, merge_number, open_handoff, open_layer, push_head, stack, tick,
 )
@@ -71,7 +70,7 @@ def test_single_approval(handoffs, surface, monkeypatch, capsys):
                              "--seen-through", str(core.store.max_seq())]) == 0
     assert not holds_handoff_lane(core.store, pid)
     assert core.status(CHIEF)["in_flight"][0]["landing"]["stage"] == "waiting"
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "merged"
     assert core.pr_land_cancel(CHIEF, pid)["state"] == "already merged"
     assert merges(gh) == [1] and not core.store.events(kinds=["pr_check_fix_requested"])
@@ -202,7 +201,7 @@ def test_conflict_resumes_without_approval(handoffs, monkeypatch):
     gh.prs[0].update(mergeStateStatus="DIRTY", mergeable="CONFLICTING")
     approve(handoffs, a)
     approve(handoffs, b)
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert merges(gh) == [2]
     p = core._packet(a)
     assert p["landing"]["stage"] == "resolving"
@@ -228,12 +227,12 @@ def test_conflict_resumes_without_approval(handoffs, monkeypatch):
     # The unrelated squash moved the base before dispatch. It must refresh
     # the target before sending the original thread its single turn.
     assert "waiting for a fresh rebase" in dispatch_once(cfg, core.store, home, cmd=gh)
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert "waiting to verify" in dispatch_once(cfg, core.store, home, cmd=gh)
     core.store.rebuild_index()
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert merges(gh) == [2, 1]
-    assert "conflict" in core.store.events(kinds=["packet_merged"])[-1].payload["completion"]["summary"]
+    assert "conflict" in core.store.events(kinds=["completion_recorded"])[-1].payload["completion"]["summary"]
     assert core.store.verify() == []
 
 
@@ -273,7 +272,7 @@ def test_mac_confirmation_and_receipt(handoffs, monkeypatch):
         body.update(request_id="again", seen_through=core.store.max_seq(),
                     revision=client.get(path + "/landing").json()["revision"])
         assert client.post(path + "/decision", json=body).json()["state"] == "waiting"
-        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
         assert merges(gh) == [1]
         cancel.update(request_id="late")
         assert client.post(path + "/decision", json=cancel).json()["state"] == "already merged"
@@ -299,15 +298,15 @@ def test_queued_fix_yields_to_approval(handoffs):
     cfg, core, home, gh = handoffs
     pid = open_handoff(handoffs, "topic")
     gh.prs[0]["statusCheckRollup"] = [{"context": "ci", "state": "FAILURE"}]
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["restack_job"]["stage"] == "queued"
     approve(handoffs, pid)
     assert not core._packet(pid)["restack_job"]
     gh.prs[0]["mergeable"] = "UNKNOWN"
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert not core._packet(pid)["restack_job"] and not merges(gh)
     core.pr_land_cancel(CHIEF, pid)
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["restack_job"]["stage"] == "queued" and core.store.verify() == []
 
 

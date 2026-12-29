@@ -357,8 +357,8 @@ in one Codex conversation per project. Each merge takes one turn. The brief,
 guidance and merged PRs determine the factual record. Recent history and changes
 in outstanding work help the writer connect the blurb to what else is happening.
 Claude writes each merge independently. If the saved conversation fails, sm
-tries a fresh Codex run. If the writer fails, harvest records the merge with
-the PR titles. The Codex compactor can only read the wiki and pending
+tries a fresh Codex run. If the writer fails, sm uses the PR titles
+as the summary and marks the assessment unavailable. The Codex compactor can only read the wiki and pending
 sources and submit one publication. A failed run leaves the changes pending.
 Neither worker gets shell, file or web access.
 
@@ -520,7 +520,7 @@ ideas stay in Merges.
 An unattended Codex hand-off checks intake, packets, open questions and
 pending briefs from implementers and merge reviews across the project.
 It cites a match in the PR or reply and can submit up to three new hand-ins
-across its runs. Briefs sm files at merge are separate from that limit.
+across its runs. Briefs sm files during merge review are separate from that limit.
 Look for the source packet and its PR in
 the Mac Inbox or `sm status`. Questions that block the work still wait for your answer.
 
@@ -699,7 +699,14 @@ files outside the three retained releases. To retire the job, run
 
 ### Hand-off merges
 
-The harvester checks for merges every minute by default. To change the interval, set
+When an implementation turn ends with its PRs closed and at least one merged,
+sm records the merge immediately. Eligible work can start while a separate
+worker writes the summary. Merges and Work show “Summary pending” until it
+arrives. `sm -i <project> complete-merges` drains unfinished summaries in
+merge order. Its LaunchAgent runs on merge, at load and every minute.
+
+For merges made elsewhere, the harvester checks every minute by default.
+To change the interval, set
 `harvest_interval_seconds` under `[policy]` in the instance's `config.toml` to an integer
 of at least 30, then run `sm -i <project> install-launchd`.
 
@@ -708,7 +715,7 @@ of at least 30, then run `sm -i <project> install-launchd`.
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
 - **`review` (default)** — The agent opens its PR for your review. Merge it yourself or approve a background landing. Recording the PR frees its lane.
-- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an ordinary unjoined hand-off holds the lane until harvest records the merge or closure.
+- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an ordinary unjoined hand-off holds the lane until sm records the merge or closure.
 
 Run `sm -i <project> config policy.handoff_lanes 3` to allow three concurrent ordinary review hand-offs.
 The count defaults to 1 and must be a positive integer. Set it to 1 before switching to `auto`.
@@ -927,7 +934,7 @@ submitted to GitHub can still finish.
 
 When one packet needs another packet’s code, the shaper sets `builds_on` to the parent’s handle or id on `packet_propose` or `packet_revise`. A revision keeps the parent when the field is omitted. Pass an empty string to remove the dependency.
 
-A child waits until a review parent has an open PR, then starts on its branch and targets that branch in its own PR. An auto parent must merge first. After harvest records a merge, the child starts on the freshly fetched project base. Waiting children leave lanes available for unrelated work. The parent’s kickoff policy governs the wait, and the child’s kickoff policy governs its merge.
+A child waits until a review parent has an open PR, then starts on its branch and targets that branch in its own PR. An auto parent must merge first. After sm records a merge, the child starts on the freshly fetched project base. Waiting children leave lanes available for unrelated work. The parent’s kickoff policy governs the wait, and the child’s kickoff policy governs its merge.
 
 `sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected, abandoned or dismissed parent brings the child to Justin’s attention. For review hand-offs, sm creates the child's PR branch. Harvest keeps the child current as the parent changes. You can merge the stack on GitHub. Once the parent's merge commit reaches the project base, harvest rebases each remaining child and retargets its PR if needed. When sm performs a rebase, Work and a comment on the child PR show the target and whether Git or the child's Codex thread resolved it.
 
@@ -1522,7 +1529,7 @@ The app also checks the selected instance's event sequence every 15 seconds and 
 
 Click any packet in **Work** to open its page. The page shows the brief, status,
 dependencies, decision note, current activity and pull request details. Recently
-merged packets include the completion record. The page updates on refresh and
+merged packets show the PR links and either a pending summary or the completion record. The page updates on refresh and
 stays open for that project when you switch projects or views. Use **Back to Work**
 or **Esc** to return to the same place in the list with your sections and questions
 still expanded. Back also works if the packet drops out of Work.

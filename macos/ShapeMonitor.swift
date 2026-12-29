@@ -1748,7 +1748,7 @@ private struct PacketDetail: View {
 
     private var prLinks: AttributedString {
         var links = AttributedString()
-        var urls = packet.completion?.prs ?? []
+        var urls = packet.completion?.prs ?? packet.merged_prs ?? []
         if urls.isEmpty, let primary = packet.pr_url { urls = [primary] }
         for raw in urls {
             guard let url = URL(string: raw), url.scheme == "https", url.host != nil else { continue }
@@ -1902,7 +1902,10 @@ private struct PacketDetail: View {
                     Divider()
                     RunActivityRow(started: started, entries: entries, expanded: $activityExpanded)
                 }
-                if let completion = packet.completion {
+                if packet.completion_pending == true {
+                    Divider()
+                    Text("Summary pending").foregroundStyle(.secondary)
+                } else if let completion = packet.completion {
                     Divider()
                     Text("Completion").font(.title3.weight(.semibold))
                     if !completion.summary.isEmpty { Markdown(completion.summary) }

@@ -66,7 +66,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
          "packet_abandoned", "kickoff_guidance_status", "run_steering_opened", "run_steering_closed",
          "run_steer_sending", "run_steer_result"}
     ),
-    "completion": frozenset({"packet_merged"}),
+    "completion": frozenset({"packet_merged", "completion_recorded"}),
     "checks": frozenset({"merge_checks_updated", "merge_check_failed", "merge_check_passed", "merge_check_dismissed"}),
     "context": frozenset({"context_written", "context_deleted"}),
     "service": frozenset({"service_deploy_started", "service_deploy_target", "service_restart_started",

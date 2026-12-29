@@ -94,6 +94,12 @@ def _strings(record: dict, key: str) -> list[str]:
     return [s for s in entries if isinstance(s, str) and s.strip()] if isinstance(entries, list) else []
 
 
+def _merge_records(version: int) -> str:
+    # Both read-only endpoints can precede the first writer after an upgrade.
+    return ("merge_records" if version >= 61 else
+            "(SELECT seq,subject AS packet_id,seq AS completion_seq FROM events WHERE kind='packet_merged')")
+
+
 def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
     """Read committed merge events without opening a writer or moving role cursors."""
     if not 0 <= after < 2**63 or (before is not None and not 0 < before < 2**63) or not 1 <= limit <= 500:
@@ -103,16 +109,27 @@ def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
         db.execute("BEGIN")
         through = db.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
         upper = through if before is None else min(through, before - 1)
-        rows = db.execute("""
-            SELECT e.seq,e.ts,e.kind,e.subject AS packet_id,p.handle,p.title,e.payload
-            FROM events e JOIN packets p ON p.id=e.subject
-            WHERE e.kind='packet_merged' AND e.seq>? AND e.seq<=?
-            ORDER BY e.seq DESC LIMIT ?
-        """, (after, upper, limit + 1)).fetchall()
+        records = _merge_records(db.execute("PRAGMA user_version").fetchone()[0])
+        select = f"""
+            SELECT m.seq,m.ts,m.kind,r.packet_id,p.handle,p.title,c.payload,
+                   json_extract(m.payload,'$.pr_url') AS pr_url
+            FROM {records} r JOIN events m ON m.seq=r.seq JOIN packets p ON p.id=r.packet_id
+            LEFT JOIN events c ON c.seq=r.completion_seq"""
+        rows = db.execute(select + " WHERE r.seq>? AND r.seq<=? ORDER BY r.seq DESC LIMIT ?",
+                          (after, upper, limit + 1)).fetchall()
+        # A summary can arrive after the client saved the merge's sequence.
+        # Send replacements separately so paging and New still use merge time.
+        updates = db.execute(select + " WHERE r.seq<=? AND r.completion_seq>? ORDER BY r.seq DESC",
+                             (after, after)).fetchall() if after and before is None else []
+        page = rows[:limit]
         entries = []
-        for row in rows[:limit]:
+        for row in page + updates:
             entry = dict(row)
-            payload = json.loads(entry.pop("payload"))
+            data = entry.pop("payload")
+            if data is None:
+                entries.append({**entry, "completion_pending": True, "summary": "Summary pending"})
+                continue
+            payload = json.loads(data)
             record = payload.get("completion")
             if not isinstance(record, dict):
                 record = {}
@@ -127,7 +144,6 @@ def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
             idea = payload.get("idea")
             if isinstance(idea, dict) and isinstance(idea.get("text"), str) and idea["text"].strip():
                 entry["idea"] = idea
-            entry["pr_url"] = payload.get("pr_url")
             entries.append(entry)
         links = [link for entry in entries for link in entry.get("concerns", [])]
         if links:
@@ -136,7 +152,9 @@ def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
                                      (json.dumps(ids),)))
             for link in links:
                 link["state"] = states[link["handin_id"]]
-        result = {"through_seq": through, "entries": entries, "has_more": len(rows) > limit}
+        result = {"through_seq": through, "entries": entries[:len(page)], "has_more": len(rows) > limit}
+        if updates:
+            result["completion_updates"] = entries[len(page):]
         if after and before is None:
             # The app keeps previously read merges. Send later reviews even
             # when no new merge landed, using the same snapshot and cursor.
@@ -370,18 +388,25 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                 packet["activity"] = recent_activity(runs_dir, packet["run_id"])
         completed = rows(f"""
             SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,{revision_flag},
-                   p.pr_url,p.failure,p.thread_id,{detail_fields},e.payload,e.ts AS harvested_at,d.seq AS pending_seq
-            FROM packets p JOIN events e ON e.seq = (
-                SELECT seq FROM events WHERE subject=p.id AND kind='packet_merged' ORDER BY seq DESC LIMIT 1
+                   p.pr_url,p.failure,p.thread_id,{detail_fields},c.payload,e.ts AS harvested_at,d.seq AS pending_seq,
+                   CASE WHEN c.seq IS NULL THEN json_extract(e.payload,'$.check_targets') END AS targets
+            FROM packets p JOIN {_merge_records(index_version)} r ON r.seq = (
+                SELECT seq FROM {_merge_records(index_version)} WHERE packet_id=p.id ORDER BY seq DESC LIMIT 1
             )
-            LEFT JOIN pending_deltas d ON d.seq=e.seq
-            WHERE p.state='merged' ORDER BY e.seq DESC LIMIT 10
+            JOIN events e ON e.seq=r.seq LEFT JOIN events c ON c.seq=r.completion_seq
+            LEFT JOIN pending_deltas d ON d.seq=r.completion_seq
+            WHERE p.state='merged' ORDER BY r.seq DESC LIMIT 10
         """)
         for packet in completed:
             if packet.get("check_fix"):
                 packet["check_fix"] = json.loads(packet["check_fix"])
-            packet["completion"] = _completion(json.loads(packet.pop("payload")), packet.pop("harvested_at"),
-                                               packet.pop("pending_seq") is not None)
+            payload, targets = packet.pop("payload"), packet.pop("targets")
+            ts, pending = packet.pop("harvested_at"), packet.pop("pending_seq")
+            if payload is None:
+                packet["completion_pending"] = True
+                packet["merged_prs"] = [t["pr_url"] for t in json.loads(targets or "[]")]
+            else:
+                packet["completion"] = _completion(json.loads(payload), ts, pending is not None)
         if index_version >= 41:
             for packet in packets + completed:
                 if not packet.get("check_fix"):

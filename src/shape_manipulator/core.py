@@ -314,6 +314,8 @@ def _preview(row: dict, *fields: str) -> dict:
 
 
 def _completion_notice(event: Event) -> dict:
+    if "completion_input" in event.payload:
+        return {"packet_id": event.subject, "completion_pending": True}
     completion = event.payload.get("completion")
     if not isinstance(completion, dict):
         completion = {}
@@ -1632,7 +1634,7 @@ class Core:
         events = self.store.events(after=seq - 1, through=seq)
         if events:
             event, = events
-            if event.kind == "packet_merged":
+            if event.kind in ("packet_merged", "completion_recorded"):
                 return _completion_notice(event)
             if caller.role == "chief":
                 if event.kind == "sync_held" and "gist" in event.payload:
@@ -1704,7 +1706,11 @@ class Core:
                 failures = merge_checks.active(self.store.conn)
                 threads = list_threads(self.store, settings.name, since=start("chief:research"), peek=peek)
             through = self.store.max_seq()
-            merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
+            # If both events arrived since this reader's checkpoint, deliver
+            # just the summary. A reader that saw pending still gets the text.
+            merges = [Event.from_row(row) for row in self.store.query("""
+                SELECT e.* FROM merge_records r JOIN events e ON e.seq=coalesce(r.completion_seq,r.seq)
+                WHERE r.seq>? OR r.completion_seq>? ORDER BY r.seq""", (last_look, last_look))]
             inbox = pending_handins(self.store, last_look, now) if caller.role != "shaper" else None
             sources = reference_sources(self.store) if inbox is not None else None
             app_actions = None
@@ -1884,14 +1890,18 @@ class Core:
             if issue := replies.issue(p):
                 entry["reply_issue"] = issue
         if state == "merged":
-            # The merge event outlives pending wiki deltas and later PR feedback.
+            # The completion outlives pending wiki deltas and later PR feedback.
             entry["pr_state"] = "MERGED"
             row = self.store.query_one(
-                "SELECT payload FROM events WHERE subject=? AND kind='packet_merged' ORDER BY seq DESC LIMIT 1",
+                "SELECT e.payload FROM merge_records r LEFT JOIN events e ON e.seq=r.completion_seq"
+                " WHERE r.packet_id=? ORDER BY r.seq DESC LIMIT 1",
                 (p["id"],))
-            record = json.loads(row[0]).get("completion") if row else None
-            fields = ("summary", "changes", "decisions", "hand_checks", "follow_ups", "attention_reason", "concerns")
-            entry["completion"] = {k: v for k, v in record.items() if k in fields} if isinstance(record, dict) else {}
+            if row and row[0] is None:
+                entry["completion_pending"] = True
+            else:
+                record = json.loads(row[0]).get("completion") if row else None
+                fields = ("summary", "changes", "decisions", "hand_checks", "follow_ups", "attention_reason", "concerns")
+                entry["completion"] = {k: v for k, v in record.items() if k in fields} if isinstance(record, dict) else {}
         entry["more"] = ("Use packet_get(id, full=true) for unshortened text, brief, rationale, source items, "
                          "notes, amendments, guidance, steers and PR feedback.")
         return _preview(entry, "title", "question", "failure", "reply_issue", "shelve_reason")
@@ -2311,14 +2321,17 @@ class Core:
         """Missed requirements and historical follow-ups as recorded, newest first."""
         _require(isinstance(limit, int) and limit > 0, "limit must be a positive integer")
         out: list[dict[str, Any]] = []
-        for e in reversed(self.store.events(kinds=["packet_merged"])):
-            completion = e.payload.get("completion") if isinstance(e.payload.get("completion"), dict) else {}
+        for row in self.store.query("""
+                SELECT m.ts,r.packet_id,p.handle,p.title,e.payload FROM merge_records r
+                JOIN events m ON m.seq=r.seq JOIN events e ON e.seq=r.completion_seq
+                LEFT JOIN packets p ON p.id=r.packet_id ORDER BY r.seq DESC"""):
+            payload = json.loads(row["payload"])
+            completion = payload.get("completion") if isinstance(payload.get("completion"), dict) else {}
             follow_ups = [f for f in completion.get("follow_ups") or [] if isinstance(f, str)]
             if not follow_ups:
                 continue
-            p = _row(self.store.query_one("SELECT handle, title FROM packets WHERE id = ?", (e.subject,))) or {}
-            out.append({"packet": e.subject, "handle": p.get("handle"), "title": p.get("title"),
-                        "merged_at": e.ts, "prs": completion.get("prs") or [e.payload.get("pr_url")],
+            out.append({"packet": row["packet_id"], "handle": row["handle"], "title": row["title"],
+                        "merged_at": row["ts"], "prs": completion.get("prs") or [payload.get("pr_url")],
                         "follow_ups": follow_ups})
             if not caller.paged and len(out) >= limit:
                 break
@@ -2525,6 +2538,8 @@ class Core:
                 entry["payload"] = {"changed_pages": [p["path"] for p in event.payload.get("pages", [])]}
             elif event.kind == "rebuild_diffed":
                 entry["payload"] = {"compared_pages": sorted(event.payload.get("changes", {}))}
+            elif event.kind == "packet_merged" and "completion_input" in event.payload:
+                entry["payload"] = {"pr_url": event.payload["pr_url"], "completion_pending": True}
             elif event.kind == "run_recorded":
                 entry["payload"] = {k: v for k, v in event.payload.items() if k != "receipts"}
             events.append(entry)

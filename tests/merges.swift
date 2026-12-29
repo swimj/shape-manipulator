@@ -138,3 +138,28 @@ let details = try JSONDecoder().decode([Completion].self, from: Data(#"""
 precondition(details[0].followUpTitle == "Follow-ups" && details[0].hand_checks == nil)
 precondition(details[1].followUpTitle == "Missed requirements" && details[1].hand_checks == [])
 store.flush()
+
+// A summary replaces the pending entry, even after a restart and with no newer merges.
+let pendingProject = Connection(host: "mini", instance: "pending")
+let pendingModel = MergesModel(store: store) { _, _, _ in
+    try JSONDecoder().decode(MergePage.self, from: Data(#"""
+    {"through_seq":10,"has_more":false,"entries":[
+     {"seq":9,"ts":"2026-12-11T10:00:00.000000Z","kind":"packet_merged",
+      "packet_id":"pkt_aa","handle":"aa","title":"Slice","summary":"Summary pending","completion_pending":true}]}
+    """#.utf8))
+}
+await pendingModel.refresh(pendingProject)
+precondition(pendingModel.days([pendingProject])[0].items[0].entry.text == "Summary pending")
+store.flush()
+let updatedModel = MergesModel(store: store) { _, after, _ in
+    precondition(after == 10)
+    return MergePage(through_seq: 12, has_more: false, entries: [],
+                     handin_reviews: ["hin_export": .accepted], completion_updates: first.entries)
+}
+await updatedModel.refresh(pendingProject)
+let updated = updatedModel.days([pendingProject]).flatMap(\.items)
+precondition(updated.count == 1 && updated[0].entry.seq == 9 && !updated[0].isNew)
+precondition(updated[0].entry.text == "Old summary." && updated[0].entry.hand_checks == checks)
+precondition(updated[0].entry.concerns?.first?.state == .accepted)
+store.flush()
+precondition(MergeItem.saved(packet: "pkt_aa", for: pendingProject, store: store)?.entry.text == "Old summary.")

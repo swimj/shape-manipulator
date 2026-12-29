@@ -15,10 +15,9 @@ import pytest
 from shape_manipulator import (agents, chief_digest, chief_events, cli, codex_app, completion, completion_memory,
                                config, headless_codex, launchd, overview, research, wiki)
 from shape_manipulator.core import Caller
-from shape_manipulator.harvest import harvest_once
 from shape_manipulator.settings_view import settings_view
 from shape_manipulator.store import utc_iso
-from test_dispatch_harvest import COMPLETION, FakeGh, approve, world
+from test_dispatch_harvest import COMPLETION, FakeGh, approve, git, harvest_and_complete, world
 
 COMPACTOR = Caller.for_role("compactor")
 MODEL = "gpt-6.3-astra"
@@ -287,9 +286,9 @@ def test_harvest_on_codex(world, codex, mode):
     codex.output = {"ok": json.dumps(expected), "malformed": "bad json", "incomplete": '{"summary":"missing fields"}',
                     "surrogate": json.dumps({**COMPLETION, "summary": "\ud800"}),
                     "wrong-type": json.dumps({**COMPLETION, "wiki_delta": 1})}.get(mode, codex.output)
-    harvest_once(cfg, core.store, home, cmd=gh)
+    harvest_and_complete(cfg, core.store, home, cmd=gh)
     assert core._packet(pid)["state"] == "merged"
-    merge, = core.store.events(kinds=["packet_merged"])
+    merge, = core.store.events(kinds=["completion_recorded"])
     runs = core.store.events(kinds=["run_recorded"])
     assert len(runs) == (1 if mode in ("ok", "signed-out") else 2)
     assert all(r.payload["agent"] == "codex" and (r.payload["exit_code"] == 0) == (mode == "ok") for r in runs)
@@ -332,6 +331,57 @@ def merge_packet(core, gh, branch):
     return core._packet(pid)["handle"]
 
 
+def test_completion_resumes_in_merge_order_after_cleanup(world, codex, monkeypatch):
+    from shape_manipulator import dispatch, merge_completion
+    from shape_manipulator.harvest import harvest_once
+
+    cfg, core, home, repo = world
+    store, gh = core.store, FakeGh()
+    cfg.policy["completion_agent"] = "codex"
+    names = ["first", "second", "third"]
+    paths, urls = [], []
+    for name in names:
+        pid = approve(core)
+        path = home / name
+        git("worktree", "add", "-b", name, str(path), cwd=repo)
+        paths.append(path)
+        pr = gh.open(name, f"Title {name}", f"Body {name}")
+        pr["state"] = "MERGED"
+        urls.append(pr["url"])
+        store.append("pr_opened", actor="dispatcher", subject=pid,
+                     payload={"branch": name, "pr_url": pr["url"], "worktree": str(path)})
+    harvest_once(cfg, store, home, cmd=gh)
+    merges = store.events(kinds=["packet_merged"])
+    assert len(merges) == 3 and not codex.turns and not core.wiki_pending(COMPACTOR)["deltas"]
+    for path in paths:
+        git("worktree", "remove", str(path), cwd=repo)
+    gh.prs.clear()
+    store.rebuild_index()
+    diffs = []
+
+    def read(argv, **kwargs):
+        diffs.append(argv)
+        name = names[urls.index(argv[3])]
+        codex.output = json.dumps({**COMPLETION, "summary": f"Published {name}"})
+        return f"+change for {name}"
+
+    monkeypatch.setattr(dispatch, "run_cmd", read)
+    merge_completion.run_once(cfg, store, home)
+    assert diffs == [["gh", "pr", "diff", url] for url in urls]
+    assert [t.resumed for t in codex.turns] == [False, True, True]
+    assert len({t.thread for t in codex.turns}) == 1
+    for i, turn in enumerate(codex.turns):
+        background, evidence = turn.turn["toolOutput"]["output"].split("## Current merge evidence")
+        for j, name in enumerate(names):
+            assert (f"Published {name}" in background) == (j < i)
+            for prefix in ("Title ", "Body ", "+change for "):
+                assert (prefix + name in evidence) == (i == j)
+    results = store.events(kinds=["completion_recorded"])
+    assert [e.payload["merge_seq"] for e in results] == [m.seq for m in merges]
+    assert [e["seq"] for e in core.wiki_pending(COMPACTOR)["deltas"]] == [r.seq for r in results]
+    assert store.verify() == []
+
+
 def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     cfg, core, home, _ = world
     store, gh = core.store, FakeGh()
@@ -345,7 +395,7 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     # An omitted list on a new turn still allows the next turn to resume.
     legacy = {k: v for k, v in COMPLETION.items() if k != "hand_checks"}
     codex.output = json.dumps({**legacy, "blurb": "Mark books done.", "idea": "  "})
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     original, = codex.turns
     assert "idea" not in overview.merge_page(cfg, 0, None, 1)["entries"][0]
     task = original.turn["toolOutput"]["output"]
@@ -366,7 +416,7 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
                                "concerns": [dict(summary=gap, body="No CSV.", handin_id="hin_export",
                                                  missed_requirement=True)],
                                "idea": idea, "related_handles": ["cc", first, first, "invented"]})
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     _, resumed = codex.turns
     assert resumed.start["threadId"] == original.thread and resumed.turn["environments"] == []
     assert resumed.turn["toolOutput"]["retain"] is False
@@ -388,7 +438,7 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     assert entry["concerns"] == [dict(summary=gap, handin_id="hin_export", state="pending")]
     assert core.followup_list(Caller.for_role("chief"))[0]["follow_ups"] == [gap]
     assert entry["idea"] == {"text": idea, "related": [{"handle": first, "pr_url": prior["pr_url"]}]}
-    merge = store.events(kinds=["packet_merged"])[-1].payload
+    merge = store.events(kinds=["completion_recorded"])[-1].payload
     assert "completion_thread" not in entry and "idea" not in merge["completion"]
     assert merge["completion_thread"]["totals"] == {"input_tokens": 160, "cache_read_tokens": 40, "output_tokens": 6}
     assert idea not in chief_digest.digest(store.conn, 0, store.max_seq(), "test")
@@ -397,11 +447,11 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     assert idea not in str(core.wiki_pending(COMPACTOR))
 
     # A retried harvest cannot append a second entry. A later repetition is quiet.
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     assert len(codex.turns) == 2 and overview.merge_page(cfg, 0, None, 10)["entries"] == page["entries"]
     merge_packet(core, gh, "third")
     codex.output = json.dumps({**COMPLETION, "idea": idea})
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     assert idea in codex.turns[-1].turn["toolOutput"]["output"]
     assert "No CSV." not in codex.turns[-1].turn["toolOutput"]["output"]
     assert "idea" not in overview.merge_page(cfg, 0, None, 1)["entries"][0]
@@ -419,7 +469,7 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
                  payload={"completion": {"summary": "Ancient outcome"}})
     merge_packet(core, gh, "first")
     codex.output = json.dumps({**COMPLETION, "blurb": "Mark books done.", "idea": "Try a reading group."})
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     first, = codex.turns
     request = codex.request
 
@@ -446,7 +496,7 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
     elif failure == "model":
         cfg.policy.update(completion_model="other", completion_effort="high")
     merge_packet(core, gh, "second")
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     first, replacement = codex.turns
     assert replacement.thread != first.thread and not replacement.start["ephemeral"]
     assert sum(getattr(server, "resumed", False) for server in codex.instances) == int(failure != "model")
@@ -455,7 +505,7 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
     assert "Ancient outcome" not in task
     assert all(s in task for s in ("Reading for beginners", "Mark books done.", "Try a reading group.", COMPLETION["summary"]))
     assert "private-missing-thread" not in "".join(p.read_text() for p in (home / "runs").glob("*.log"))
-    assert store.events(kinds=["packet_merged"])[-1].payload["completion_thread"]["id"] == replacement.thread
+    assert store.events(kinds=["completion_recorded"])[-1].payload["completion_thread"]["id"] == replacement.thread
 
 
 @pytest.mark.parametrize("extra", [{}, {"hand_checks": []}, {"hand_checks": [], "concerns": []}])
@@ -471,7 +521,7 @@ def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, ext
             "totals": {"input_tokens": 5, "cache_read_tokens": 0, "output_tokens": 3}}})
     codex.history["legacy"] = [{"id": "previous", "status": "completed"}]
     merge_packet(core, gh, "new")
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     turn, = codex.turns
     assert not turn.resumed and not turn.start["ephemeral"]
     assert old["summary"] in turn.turn["toolOutput"]["output"]
@@ -479,7 +529,8 @@ def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, ext
     assert "hand_checks" in turn.start["developerInstructions"]
     assert "hand_checks" in turn.turn["outputSchema"]["required"]
     store.rebuild_index()
-    first, second = store.events(kinds=["packet_merged"])
+    first, _ = store.events(kinds=["packet_merged"])
+    second, = store.events(kinds=["completion_recorded"])
     assert first.payload["completion"] == old
     assert second.payload["completion"]["hand_checks"] == COMPLETION["hand_checks"]
     assert second.payload["completion"]["concerns"] == []
@@ -493,7 +544,7 @@ def test_saved_turn_timeout_falls_back_with_remaining_budget(world, codex, monke
     cfg.policy["completion_agent"] = "codex"
     store, gh = core.store, FakeGh()
     merge_packet(core, gh, "first")
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     request = codex.request
 
     def timeout_on_resume(server, method, params, timeout):
@@ -509,7 +560,7 @@ def test_saved_turn_timeout_falls_back_with_remaining_budget(world, codex, monke
     gh.open("second", body=pid)["state"] = "MERGED"
     kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     assert kicks == [home]
     _, failed, fresh = codex.turns
     assert failed.resumed and failed.remaining <= completion.MEMORY_TIMEOUT and failed.proc.kill.called
@@ -517,10 +568,10 @@ def test_saved_turn_timeout_falls_back_with_remaining_budget(world, codex, monke
     assert fresh.start["model"] == failed.start["model"] and "+done" in fresh.turn["input"][0]["text"]
     assert "Feed background" not in fresh.turn["input"][0]["text"]
     assert [e.payload["exit_code"] for e in store.events(kinds=["run_recorded"])] == [0, 124, 0]
-    _, second = store.events(kinds=["packet_merged"])
+    _, second = store.events(kinds=["completion_recorded"])
     assert "completion_thread" not in second.payload and second.payload["completion"]["blurb"] == "Still delivered."
     merge_packet(core, gh, "third")
-    harvest_once(cfg, store, home, cmd=gh)
+    harvest_and_complete(cfg, store, home, cmd=gh)
     assert not codex.turns[-1].resumed
     assert "Still delivered." in codex.turns[-1].turn["toolOutput"]["output"]
 
