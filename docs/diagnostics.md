@@ -22,15 +22,26 @@ of the packet, declaration and URLs.
 [activity]
 purpose = "Count daily visits without visitor identifiers"
 when = "Compare adoption before and after a release"
-url = "https://app.example.org/diagnostics/activity"
+url = "/diagnostics/activity"
 params = { days = "Window in days, 1 to 30. Defaults to 7." }
 credential = "metrics"
 ```
 
-Use one table per endpoint. Omit `params` or `credential` when unnecessary.
+Use one table per endpoint. Omit `params` when unnecessary.
 Names start with an ASCII letter and use letters, digits, hyphens and underscores
-up to 64 characters. Use an absolute HTTPS URL with a lowercase host and no
-userinfo, query or fragment. Plain HTTP works only on `127.0.0.1` or `[::1]`.
+up to 64 characters.
+
+To keep the app address out of a public repository, give `url` a path starting
+with a single `/` and set `credential`. sm takes the exact origin from that
+name's private binding in `diagnostics.origins`. The listing shows the path.
+sm keeps the private origin out of tool results and refusals, but the app's
+response body can reveal it.
+
+An absolute URL such as `https://app.example.org/diagnostics/activity` works
+with or without a credential. Use this form when omitting `credential`.
+The full URL must be printable ASCII, at most 2048 characters, with a lowercase
+host and no userinfo, spaces, backslashes, query or fragment. Use HTTPS.
+Plain HTTP works only on `127.0.0.1` or `[::1]`.
 Return uncompressed UTF-8 text or JSON within 64 KiB and 10 seconds.
 Deploy the route through the project's usual process after merge.
 

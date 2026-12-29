@@ -290,7 +290,11 @@ project codebases ("codelines") and manages the work that flows into them:
   facts with suggested pages in the short answer, report or requested brief.
 - **App diagnostics** follow the [setup guide](docs/diagnostics.md). Only Justin
   edits the private `[diagnostics]` declaration path and exact origin-to-credential
-  bindings. Keep `diagnostic-tokens.toml` in the instance, outside every shell
+  bindings. For `url`, `read` and `confirm`, accept absolute URLs or prefix
+  a root-relative path with its credential's exact private `diagnostics.origins`
+  binding before validation. Never guess a missing binding. List the declared
+  path and keep the resolved origin out of diagnostic tool output and refusals.
+  Keep `diagnostic-tokens.toml` in the instance, outside every shell
   grant. Give `diagnostic_list`, `diagnostic_call` and `prompts/diagnostics.md`
   only to the chief, investigator and research agents on opted-in instances.
   Freeze the named reads at assignment or thread open. Join checks the original
@@ -300,9 +304,10 @@ project codebases ("codelines") and manages the work that flows into them:
   behavior and keep credentials out of results and logs.
 - **App collections** follow the [app contract](docs/collections.md). Use a separate
   `kind = "collection"` table in the fetched diagnostics declaration. Only Justin
-  enables a name in private `diagnostics.collections`. Keep both routes out of
-  diagnostic tools. Recheck exact HTTPS origin, credential and approval on every
-  request. Every five minutes `sm collect` takes a lock per list, reads ready
+  enables a name in private `diagnostics.collections`. Keep both resolved routes
+  out of diagnostic tools even before opt-in. Recheck exact HTTPS origin,
+  credential and approval on every request. Every five minutes `sm collect`
+  takes a lock per list, reads ready
   entries and fetches direct same-origin files outside the database writer.
   Match the permanent collection name and entry ID under the writer and record
   both with the hand-in. POST only saved IDs. Retry from the start without a

@@ -97,17 +97,21 @@ last fetched `origin/<base_branch>` and accepts a regular TOML file up to 64 KiB
 ```toml
 [reports]
 kind = "collection"
-read = "https://app.example.org/sm/reports"
-confirm = "https://app.example.org/sm/reports/confirm"
+read = "/sm/reports"
+confirm = "/sm/reports/confirm"
 credential = "report_reader"
 ```
 
 Start names with an ASCII letter and use up to 64 ASCII letters, digits,
-hyphens or underscores. Use distinct absolute URLs on the same origin.
-Use a lowercase host and match explicit ports exactly. All URLs must be ASCII,
+hyphens or underscores. To keep the app address private, set `credential`
+and use paths starting with a single `/`. sm takes the origin from that
+credential's binding in the private `diagnostics.origins` table below.
+Either route can also use an absolute URL such as `https://app.example.org/sm/reports`.
+Both must resolve to distinct addresses on the same HTTPS origin.
+Use a lowercase host and match explicit ports exactly. Full URLs must be printable ASCII,
 up to 2048 characters, without userinfo, spaces, backslashes, queries or fragments.
 Keep collection routes separate from diagnostics. Agents cannot call them
-with the diagnostic tools.
+with the diagnostic tools, even before the collection is enabled.
 
 Justin installs the bearer in `~/.shape-manipulator/<project>/diagnostic-tokens.toml`
 on the mini using a private editor. Keep this file outside the repository, owned
@@ -119,8 +123,8 @@ report_reader = "replace-in-private-editor"
 
 Justin adds the following to the instance's private `config.toml`, preserving
 any existing approvals. Each credential name belongs to only one origin.
-For a public list, omit `credential` in the declaration and approve the origin
-with an empty list if it has no other credentials.
+For a list that needs no authentication, omit `credential`, use absolute URLs
+for both routes and approve the origin with an empty list if it has no other credentials.
 
 ```toml
 [diagnostics]

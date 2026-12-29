@@ -1195,6 +1195,16 @@ For every lookup, read current approvals and the regular TOML blob at the last
 fetched `origin/<base_branch>` in the project clone. Limit the file to 64 KiB.
 Use one table per endpoint with `purpose`, `when`, `url`, optional `params`
 mapping names to descriptions and optional `credential` naming a bearer.
+Accept an absolute URL for `url`, `read` or `confirm`. A root-relative path
+starting with a single slash requires a credential. Prefix the path literally
+with the exact origin bound to that name in private `diagnostics.origins`.
+Apply the same URL validation, approval and collection route exclusions to
+the full address, even for disabled collections and mixed declarations.
+Require printable ASCII within 2048 characters and reject spaces and backslashes.
+Show the declared path in listings. Keep privately resolved origins out of
+tool results and refusals except for data returned by the app. For a missing
+credential or binding, identify the required declaration or private setting
+in the affected entry's refusal. Never infer a default origin.
 Reject unknown fields. List unapproved endpoints with a refusal reason.
 Refuse unknown names, unapproved origins and mismatched credentials before
 any HTTP request. Accept only declared query keys with printable string values
@@ -1899,12 +1909,14 @@ his wording and the answer ID in refs. No answer authorizes more work.
 ### App collections
 
 Use the [app contract and setup guide](collections.md). A collection is a
-separate table with `kind = "collection"`, distinct absolute `read` and `confirm`
-URLs on one HTTPS origin and an optional `credential`. Require both the exact
+separate table with `kind = "collection"`, `read`, `confirm` and an optional
+`credential`. Resolve each route as for [app diagnostics](#app-diagnostics).
+Require distinct addresses on one HTTPS origin. Require both the exact
 origin and credential binding and the name in Justin's private
 `diagnostics.collections` list. No agent tool can start a collection or POST.
 Recheck the fetched declaration, private approvals and token before each request.
-Stop on a change. Use the isolated HTTP process with a ten-second hard deadline,
+Stop on a change, including a credential moving to another origin.
+Use the isolated HTTP process with a ten-second hard deadline,
 no proxy, redirects or compression. Reject credential echoes in bytes and decoded JSON.
 Keep tokens, request paths, remote error text and binary data out of logs and events.
 
