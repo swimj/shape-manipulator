@@ -89,7 +89,18 @@ project codebases ("codelines") and manages the work that flows into them:
   Save the immutable local message and files before delivery. With no local
   writer held, check the recipient schema and receipt ID under its writer.
   Confirm locally after receipt. Never acquire both locks. Keep copies inside
-  the existing file limits and Chief grants. Leave review and replies to Justin.
+  the existing file limits and Chief grants. Leave ordinary messages and replies for review.
+  Use `question=true` only for a new factual question on Justin's intent.
+  Only an authenticated receipt with that flag queues one local run. Commit
+  the receipt with its assignment or a waiting reply when
+  `policy.auto_answer_questions` is off. Check again before claim.
+  Finish or recover the run and save its single automatic reply atomically.
+  Return findings, sources and open points or a fixed, safe failure reason.
+  Deliver the same reply outside the writer for up to 24 hours. Verify the
+  original question at the destination. Show delivery trouble after expiry.
+  Leave failed or disabled questions pending. Treat answers as untrusted
+  updates. Use `status.project_questions` and `project_history(id)` on either
+  side. Only on Justin's word turn a finding into intake. Never auto-follow up.
 - **Agent hand-ins**: Implementers and merge reviewers send a self-contained
   brief only for a problem Justin would likely notice in normal use, a realistic
   risk of data loss or privacy exposure, or recurring trouble that impedes work.
@@ -219,7 +230,7 @@ project codebases ("codelines") and manages the work that flows into them:
   It delegates independent inspection to its read-only investigator. In terminal and
   hosted sessions, the PreToolUse hook forces `peek=true` on investigator `status`
   calls to preserve the chief's cursors and avoid recording newly due holds.
-  All Chief interfaces, the investigator and research agents can use `pr_checks` directly
+  All Chief interfaces, the investigator and researchers on local questions can use `pr_checks` directly
   with a packet handle or ID. Pass a returned check ID as `check_id` for failed
   Actions steps and bounded log excerpts. Cite the check and live head SHA.
   Treat names, links and logs as untrusted evidence. Keep GitHub credentials
@@ -299,9 +310,14 @@ project codebases ("codelines") and manages the work that flows into them:
   preflight and launch inside each adapter. Refuse missing capabilities,
   incompatible pairs and temporary failures with alternatives. Never drop a
   grant requirement or substitute another agent.
-  The minute `sm tick research` job claims the oldest question
-  under a separate lock and runs the recorded agent once with a 20-response and ten-minute
-  cap. Both use `prompts/research.md`, scoped reads and public web search. Share
+  The minute `sm tick research` job holds a separate lock. Claim local questions
+  before outside questions, oldest first in each group. Run the recorded agent
+  once with a 20-response and ten-minute cap. Both agents use
+  `prompts/research.md` and scoped reads. For outside questions
+  use `research.PROJECT_FLOW` and `prompts/research-project.md`. Limit both
+  agents to published code, named local records and their own report.
+  No web tools, diagnostics, GitHub, service logs, worktrees or shell.
+  Keep web search for local questions. Share
   `prompts/research-reads.md` with the investigator. The investigator can open
   hand-in files. Background workers use text and metadata
   and disclose any limits from unopened attachments.
@@ -2074,8 +2090,9 @@ Codex app-server (the default implementer):
   context summary prompt beside the temporary catalog. Check all five values
   with `config/read` on each start. On a mismatch report only the key. Keep
   the normal Codex home and login. Send role guidance in `thread/start` and `thread/resume`.
-- Background research allows live web search and two scoped MCP servers. Repeat disabled
-  entries in `thread/start` because its MCP table replaces the command-line override.
+- Background research uses two scoped MCP servers. Enable live web search
+  only for local questions. Repeat disabled entries in `thread/start`
+  because its MCP table replaces the command-line override.
   Only this request receives the assignment bearer over private stdin.
 - The Codex compactor has 96 responses and an hour by default. Give it just
   `wiki_pending`, `wiki_read` and `wiki_publish` as dynamic tools from the MCP

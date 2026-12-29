@@ -193,8 +193,8 @@ beside each question. Use `sm -i <project> call research_get id=q-37` to read a 
 
 For live app data, ask the chief to file a project packet for
 [read-only diagnostics](docs/diagnostics.md). You approve the origins and
-credential bindings privately on the mini. The chief, investigator and both
-forms of research can then list and query those endpoints through sm.
+credential bindings privately on the mini. The chief, investigator and your
+own research can then list and query those endpoints through sm.
 
 To drive an investigation in Codex, give the chief your framing or run
 `sm -i <project> research-thread open "Storage options" --framing-file question.md --ref q-37`.
@@ -520,6 +520,30 @@ the Mac Inbox or `sm status`. Questions that block the work still wait for your 
 
 ### Send a message to another project
 
+Tell Chief “Ask Notes how its app exposes notes.” Notes can research the
+question and send one linked answer without you visiting that project.
+Its own queued questions go first. Its configured research agent uses
+published code and local records only. It has no web access and cannot
+start work, send messages or open attachments. The run counts toward
+research usage in Notes. Keep the question and summary together within 16 KiB.
+
+Ask either Chief to show the exchange or check `sm -i <project> status`.
+The answer arrives in Updates with nothing to accept or dismiss. Check the
+sources and open points before relying on it. You can ask Chief to capture
+an idea from the answer or deliberately ask another question.
+
+If research cannot start, fails or times out, you get a short explanation.
+The receiving Inbox keeps the question for review. To have a project leave
+incoming questions for you, turn off **Answer questions from other projects**
+in **Project Settings → Lessons and research**, or run
+`sm -i <project> config policy.auto_answer_questions false`. This also covers
+questions still in the queue. Active runs finish. The sender learns that the
+question is waiting for you.
+
+If the asking project is unavailable, sm keeps trying to deliver the saved
+answer for up to 24 hours. Research runs only once. After that, the receiving
+project shows the delivery problem and keeps the question for review.
+
 Tell Chief “Send the stuck PR details and this screenshot to sm-dev.”
 Chief can find the other projects on this mini by name. When you ask or
 your intent clearly calls for sharing something with another project,
@@ -527,7 +551,7 @@ Chief sends it without another approval and tells you what went where.
 
 The other project's Inbox shows **Message from** and the sending instance.
 sm supplies that name. An outside brief's source label cannot identify a
-project for replies. Review the message as any hand-in. It stays pending
+project for replies. Review an ordinary message or reply as any hand-in. It stays pending
 until you accept it, file it as a reference or dismiss it. It never starts
 work or prompts an automatic answer.
 
@@ -648,7 +672,7 @@ even when you start the action from the command line.
 
 Ask whether the app is running or what failed. The chief can use
 `service_status` and `service_logs` freely. Its investigator and background
-researcher can read the combined log. The release and app data directories stay private.
+researcher for a local question can read the combined log. The release and app data directories stay private.
 You can also operate the service from the terminal.
 
 ```sh
