@@ -337,11 +337,11 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                         ORDER BY json_extract(landing,'$.position')""", (approval["seq"],))]
                     if approval["stage"] not in ("confirmed", "submitted"):
                         packet["app_actions"].append("cancel-landing")
-                job = packet["restack_job"] or {}
+                checks = packet.get("check_fix") or {}
                 if (policy == cfg.merge_policy == "review" and packet["state"] == "pr_open"
                         and rebase_refusal(packet) is None and not packet["feedback_question"]
                         and not packet["restack_attention"] and (not approval or approval["stage"] == "needs_you")
-                        and (not job or (job.get("kind") == "check_fix" and job["stage"] == "queued"))):
+                        and (not checks.get("attention") or checks.get("limited"))):
                     packet["app_actions"].append("land")
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])

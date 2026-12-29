@@ -1272,7 +1272,9 @@ private struct DecisionConfirmation: View {
                             ForEach(preview.prs) { pr in
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(verbatim: pr.handle + " · " + pr.pr_url)
-                                    Text(verbatim: pr.head).font(.caption.monospaced())
+                                    if let reason = pr.reason, !reason.isEmpty {
+                                        Text(verbatim: reason).font(.caption)
+                                    }
                                     if !pr.failed.isEmpty {
                                         Text(verbatim: "Failed checks · " + pr.failed.joined(separator: ", "))
                                             .foregroundStyle(.orange)
@@ -1282,7 +1284,7 @@ private struct DecisionConfirmation: View {
                         }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }.frame(maxHeight: 200)
                 } else if error == nil {
-                    ProgressView("Checking PR heads and failed checks…").controlSize(.small)
+                    ProgressView("Looking up PRs and checks…").controlSize(.small)
                 }
             } else if decision.action == .cancelLanding, let landing = decision.packet.landing {
                 ScrollView {
@@ -1325,7 +1327,7 @@ private struct DecisionConfirmation: View {
             do {
                 preview = try await decision.connection.landingPreview(decision.packet.id)
             } catch {
-                self.error = "Couldn’t confirm this review PR and its open parents. Refresh Work and check for pending jobs before retrying."
+                self.error = "Couldn’t confirm this review PR and its open parents. Refresh Work and review their status before retrying."
             }
         }
     }

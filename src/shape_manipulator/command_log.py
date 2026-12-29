@@ -57,6 +57,9 @@ def _arguments(args: argparse.Namespace, code: int) -> dict:
             continue
         if value is None or value is False or value == []:
             continue
+        if key == "packet" and args.command == "land":
+            # Keep the usual single-packet history. A list may contain private links.
+            value = value[0] if len(value) == 1 else REDACTED
         numeric_option = key in {"after", "last", "days", "timeout", "port"} and type(value) is int
         if args.command == "config" and key == "batch" and hasattr(args, "_edits"):
             result[key] = [_arguments(argparse.Namespace(command="config", key=name, **edit), code)
