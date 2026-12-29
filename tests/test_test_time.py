@@ -61,7 +61,7 @@ def test_error(unknown_fixture):
     rows = [json.loads(line) for line in (path / "phases.jsonl").read_text().splitlines()]
     phases = [r for r in rows if "::test_cases[" in r.get("node", "")]
     elapsed = sum(r["seconds"] for r in phases)
-    assert len(phases) == 6 and f"{elapsed:.3f}s     2  test_example.py::test_cases " in replay
+    assert len(phases) == 6 and f"{elapsed:.3f}s     2  test_example.py::test_cases\n" in replay
     assert "git ×2" in replay and "sleep 0.02s" in replay
 
 

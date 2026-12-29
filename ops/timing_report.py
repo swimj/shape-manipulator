@@ -180,9 +180,9 @@ def report(path: Path, show_all=False):
     previous = baseline(path, meta, cases)
     old, old_wall = [], None
     print(f"\nRecord {path}")
-    print("  ".join(f"{key}={meta.get(key, 'unknown')}" for key in
-                    ("project", "commit", "dirty", "started", "machine", "environment",
-                     "runner", "concurrency", "coverage")))
+    for keys in (("project", "commit", "dirty", "started"), ("machine", "environment"),
+                 ("runner", "concurrency", "coverage")):
+        print("  ".join(f"{key}={meta[key] if meta.get(key) is not None else 'unknown'}" for key in keys))
     print({True: "Finished", False: "INCOMPLETE (interrupted or still running)"}.get(
         meta.get("finished"), "Completion unknown"))
     if previous:
@@ -193,7 +193,7 @@ def report(path: Path, show_all=False):
     timed = [c for c in cases if c.seconds is not None]
     print(f"Wall {seconds(wall)}{delta(wall, old_wall)}   "
           f"timed cases {seconds(total(timed) if timed else None)}   {breakdown(timed)}")
-    print("Process starts and overlapping times (not additive):", reasons(timed))
+    print("Process starts and overlapping times (not additive)", reasons(timed) or "none observed")
     print(f"{len(cases)} results  " + ", ".join(
         f"{count} {kind}" for kind, count in Counter(c.outcome for c in cases).items()))
     for case in cases:
@@ -208,5 +208,5 @@ def report(path: Path, show_all=False):
                 break
             value = total(rows)
             change = delta(value, total(before[name])) if name in before else ""
-            print(f"{seconds(value):>10}{change}  {len(rows):4}  {name}  "
-                  f"{breakdown(rows)}  {reasons(rows)}".rstrip())
+            print(f"{seconds(value):>10}{change}  {len(rows):4}  {name}")
+            print(f"            {breakdown(rows)}  {reasons(rows)}".rstrip())
