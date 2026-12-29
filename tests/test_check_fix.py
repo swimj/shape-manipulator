@@ -9,19 +9,18 @@ from pathlib import Path
 import pytest
 
 from shape_manipulator import (
-    agents, chief_digest, chief_events, cli, codex_app, conflicts, launchd, pr_checks, pr_feedback, routes,
+    agents, check_fix, chief_digest, chief_events, cli, codex_app, conflicts, landing, launchd, pr_checks, pr_feedback, routes,
 )
 from shape_manipulator.core import HandleError, holds_handoff_lane
-from shape_manipulator.dispatch import CommandError, dispatch_once
+from shape_manipulator.dispatch import dispatch_once
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.inspection import GitHubHTTPError
-from shape_manipulator.merge_stack import merge_stack
 from shape_manipulator.overview import heartbeat, snapshot
 from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, approve, git, world
 from test_pr_feedback import FeedbackServer, report
-from test_restack import advance, commit_file, handoffs, open_handoff, stack, tick
+from test_restack import advance, approve_landing, commit_file, handoffs, open_handoff, stack, tick
 
 
 FAIL = {"name": "mac", "status": "COMPLETED", "conclusion": "FAILURE"}
@@ -400,13 +399,11 @@ def test_shared_slots_prioritize_conflicts_and_keep_claims(live):
     assert not gh.logs
 
 
-def test_merge_stack_waits_and_parent_change_preempts_queued_fix(stack):
+def test_parent_change_preempts_queued_fix(stack):
     cfg, core, home, gh, root, child = stack
     gh.prs[1]["statusCheckRollup"] = [FAIL]
     tick(stack)
     assert core._packet(child)["check_fix"]["stage"] == "queued"
-    with pytest.raises(CommandError, match="check fix"):
-        merge_stack(cfg, core.store, home, child, cmd=gh)
     assert all(pr["state"] == "OPEN" for pr in gh.prs)
     advance(core, root, conflict=True)
     tick(stack)
@@ -531,7 +528,7 @@ def test_old_index_reads_and_replays_before_observation(live):
     assert core.store.verify() == []
 
 
-def test_merge_stack_refuses_running_fix_even_if_checks_turn_green(stack):
+def test_landing_refuses_running_fix_even_if_checks_turn_green(stack):
     from shape_manipulator.dispatch import _claim_next
 
     cfg, core, home, gh, root, child = stack
@@ -540,6 +537,30 @@ def test_merge_stack_refuses_running_fix_even_if_checks_turn_green(stack):
     claim = _claim_next(cfg, core.store, home, "dispatcher", (), ())
     assert claim.packet["id"] == root and claim.packet["restack_job"]["stage"] == "agent"
     gh.prs[0]["statusCheckRollup"] = [PASS]
-    with pytest.raises(CommandError, match="check fix"):
-        merge_stack(cfg, core.store, home, child, cmd=gh)
+    with pytest.raises(HandleError, match="pending check_fix"):
+        landing.preview(cfg, core.store, home, child, cmd=gh)
     assert all(pr["state"] == "OPEN" for pr in gh.prs)
+
+
+def test_approval_during_harvest_prevents_fixes_on_the_whole_path(stack, monkeypatch):
+    cfg, core, home, gh, root, child = stack
+    for pr in gh.prs:
+        pr["statusCheckRollup"] = [FAIL]
+    observe = check_fix.observe
+
+    def approve_before_recording(cfg, stacks, pid, pr):
+        # Harvest has already selected both PRs. Approval can still arrive
+        # before the transaction that admits an automatic fix.
+        if not core._packet(root)["landing"]:
+            approve_landing(stack, child)
+        observe(cfg, stacks, pid, pr)
+
+    monkeypatch.setattr(check_fix, "observe", approve_before_recording)
+    tick(stack)
+    for pid in (root, child):
+        packet = core._packet(pid)
+        assert packet["landing"]["stage"] == "waiting"
+        assert packet["check_fix"]["failed"] == ["mac"]
+        assert packet["restack_job"] is None
+    assert not core.store.events(kinds=["pr_check_fix_requested"])
+    assert core.store.verify() == []

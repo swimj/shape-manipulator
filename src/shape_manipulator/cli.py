@@ -1142,20 +1142,6 @@ def cmd_land(args: argparse.Namespace) -> int:
         return 0
 
 
-def cmd_merge_stack(args: argparse.Namespace) -> int:
-    from .agents import LockBusy
-    from .dispatch import CommandError
-    from .merge_stack import merge_stack
-
-    cfg = config.load()
-    try:
-        print(merge_stack(cfg, _store(cfg), config.home(), args.packet,
-                          allow_failed_checks=args.allow_failed_checks), flush=True)
-    except (CommandError, ValueError, OSError, LockBusy) as exc:
-        return _failure(args, 2, exc, summary="Could not merge the selected PR stack")
-    return 0
-
-
 def cmd_link(args: argparse.Namespace) -> int:
     from .agents import LockBusy
     from .dispatch import CommandError
@@ -2447,16 +2433,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("rebase", "one instance", rebase_help)
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_rebase)
-
-    stack_help = ("Squash-merge a review PR stack parent first, restacking each child onto the project base. "
-                  "Stop before merging if any open PR has failed checks. Merge as soon as GitHub allows, "
-                  "waiting only for required checks and mergeability. List PRs merged with unfinished checks. "
-                  "Choose a child to select a fork. Rerun after the agent resolves a rebase conflict.")
-    p = command("merge-stack", "one instance", "squash-merge a review PR stack parent first", description=stack_help)
-    p.add_argument("packet", help="packet handle or full id in the stack")
-    p.add_argument("--allow-failed-checks", action="store_true",
-                   help="continue despite failures found before landing. GitHub branch protection still applies")
-    p.set_defaults(func=cmd_merge_stack)
 
     p = command("link", "one instance", "link a PR to a blocked, failed, or idle running attached or joined packet",
                 description="Record a missed PR for a blocked or failed packet, or a running packet that is attached "

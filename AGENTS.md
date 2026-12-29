@@ -633,7 +633,7 @@ src/shape_manipulator/
   feedback_reply.py      # structured replies, outcome labels, history and rework queries
   restack.py             # hand-off PR rebase, leased push, recovery turn and PR comment
   landing.py             # reviewed heads, cancellation and the background landing queue
-  merge_stack.py         # shared squash path and foreground stack command
+  squash.py              # PR preflight, head-matched squash and merge confirmation
   chief_copy.py          # publish the fetched base and pin scratch and shaper checkouts
   chief_events.py        # shared live chief and paged Mac Inbox notice selection
   chief_catchup.py       # prompt and tool hooks, per-conversation receipt checks
@@ -1404,12 +1404,12 @@ base. A failed, rejected, abandoned or dismissed parent surfaces the child under
 group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
 child branch on origin. Before replaying a child, check the inherited boundary against its
 history even if it moved before sm first saw the PR. Use `Restack.recognize_rebase`
-in harvest, rebase requests, merge-stack preflight and new feedback requests. Verify the
+in harvest, rebase requests, background landing and new feedback requests. Verify the
 PRs, branch ownership, clean worktree and live heads. Require the current parent head
 in the child and exclude all replaced parent commits. Record `pr_restacked` with method
 `external`, the verified head as both lease and result and no comment. When the parent
 lands, replay from its verified final head even if its branch is gone. Check children
-before restacking their parents. Preserve the leases of active jobs. Use `Restack.landing` for restacks, stack merges
+before restacking their parents. Preserve the leases of active jobs. Use `Restack.landing` for restacks, landing
 and feedback. GitHub can keep the parent branch name on a merged PR.
 Check that its merge commit is on the fetched
 project base. Retry missing evidence. Restack open siblings even when GitHub has already
@@ -1424,28 +1424,16 @@ Justin's explicit word call `pr_land(id, revision)` with that exact preview or
 Mac Work confirms Land PR or Cancel landing. Terminal uses `sm land <handle>` or
 `--cancel`. Exclude phone turns, joined and attached work and auto PRs.
 Run the durable queue in approval order outside the harvest lock and hand-off lanes.
-Use `merge_stack.Merge.step` for checks, submission and confirmation. Record the send
+Use `squash.Merge.step` to submit a head-matched squash and confirm it on the
+fetched project base. Proceed with unfinished or failed optional checks when
+GitHub allows it. Name pending or failed required checks, stop on other
+policy blocks and never request an admin merge. Record the send
 before GitHub and reconcile without resending. Follow only matching verified rebase
 leases. Let other approvals pass a conflict. Continue after the original agent's
 verified push and mention the resolution in the merge summary. Require fresh approval
 on a different head. Cancel on feedback or join. Supersede unsent automatic fixes,
 refuse active fixes and keep approved heads out of automatic repair. Surface the
 reason for a wait or stop in status and Work.
-
-Justin can run `sm merge-stack <handle>` to squash a review path in order, one PR per packet.
-Reserve each packet under the harvest lock to prevent new automatic fixes. Refuse
-pending landings, fixes, feedback and joins. Check every open head before merging and list
-failures by PR. Only `--allow-failed-checks` accepts those failures. Poll through
-stale heads and unknown mergeability. Submit a head-matched squash even on
-`UNSTABLE`. Report new failures. For a policy block, wait only on confirmed
-pending required checks and name any failed required checks. Never use admin merge.
-Print each step live and each merged handle with its PR URL. End with a list of
-PRs whose checks were unfinished when sm submitted the merge. A timeout names the packet and step.
-The harvest lock wait is limited to two minutes and each git or gh call to three minutes.
-If only the retargeted child remains, the command explains that it can be merged normally.
-Selecting a merged packet reports its merge.
-When a rebase queues the agent, stop, release the locks, wake dispatch and tell Justin to rerun
-`merge-stack` with the affected handle once the rebase finishes.
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
@@ -1865,7 +1853,6 @@ sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a sto
 sm -i <project> land <handle>         # approve this review PR and open parents, or add --cancel
 sm -i <project> check-merges     # check recorded merges once, independently of harvest
 sm -i <project> dismiss-check <seq>  # dismiss an outstanding check from sm status
-sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
 sm -i <project> call sync_schedule at=2027-01-08T10:00:00-05:00  # set or move the next sync
 sm -i <project> sync             # start a sync or find the open one

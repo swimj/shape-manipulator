@@ -52,7 +52,7 @@ def test_arguments_and_errors_cannot_echo_secrets(tmp_path, monkeypatch, capsys)
     assert cli.main(["call", "intake_add", f"text={secret}"]) == 0
     assert cli.main(["mcp-config", "chief", "--run-id", secret, "--name", secret]) == 0
     assert cli.main(["config", "--offline", "implementer.model", secret]) == 0
-    assert cli.main(["merge-stack", secret]) == 2
+    assert cli.main(["rebase", secret]) == 2
     with pytest.raises(SystemExit, match=secret):
         cli.main(["call", "intake_add", secret])
     assert secret in capsys.readouterr().out

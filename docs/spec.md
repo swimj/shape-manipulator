@@ -808,7 +808,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
-| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, system:landing for progress, chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
+| dispatch | packet_route_waiting, packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress and restacks, chief for PR feedback and PR discovery when shelving, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged | harvester |
 | checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
@@ -1936,9 +1936,9 @@ Justin can ask the Chief for a rebase, use **Rebase PR** in Work, or run `sm reb
 
 Use the fetched project base for an ordinary PR and retarget the PR if necessary. The merge base of the target and PR head is its replay boundary. An open review parent supplies the target branch and tip for a stacked child. After the parent lands, the target is the fetched project base. A PR base change alone cannot establish the replay boundary. An already-current PR needs no push or comment.
 
-For restacking, stack merges, check fixes and PR feedback, a merged PR has landed when GitHub’s `mergeCommit` is an ancestor of or equal to the freshly fetched project base tip. An upper PR can still name its parent in `baseRefName`. Retry missing merge evidence without requesting attention. A known merge outside the fetched history stops the restack and names the commit and project base. PR discovery and completion follow the ordinary harvest rules.
+For restacking, background landing, check fixes and PR feedback, a merged PR has landed when GitHub’s `mergeCommit` is an ancestor of or equal to the freshly fetched project base tip. An upper PR can still name its parent in `baseRefName`. Retry missing merge evidence without requesting attention. A known merge outside the fetched history stops the restack and names the commit and project base. PR discovery and completion follow the ordinary harvest rules.
 
-Harvest checks open stacked review children when their parent moves or merges. Check children before rewriting their parents. Verify the inherited commit against the child’s history even when the child head matches the first recorded SHA. Check for the current or final parent tip in the child after a parent advance or rewrite. Harvest, rebase requests, stack merge preflight and new feedback requests can recognize an outside rebase. Check both PRs against their recorded URLs, repository, head branches and expected targets. Require branch ownership, a separate clean project worktree on the recorded branch, no Git operation and local HEAD equal to GitHub’s child head.
+Harvest checks open stacked review children when their parent moves or merges. Check children before rewriting their parents. Verify the inherited commit against the child’s history even when the child head matches the first recorded SHA. Check for the current or final parent tip in the child after a parent advance or rewrite. Harvest, rebase requests, background landing and new feedback requests can recognize an outside rebase. Check both PRs against their recorded URLs, repository, head branches and expected targets. Require branch ownership, a separate clean project worktree on the recorded branch, no Git operation and local HEAD equal to GitHub’s child head.
 
 The child must contain the current or final parent head. Every commit reachable from both the recorded parent commit and the child must also be reachable from that parent head. This rules out keeping even a subset of replaced commits. Reject a mix of unsquashed history and its squash merge. Recheck both PRs, worktree and live refs. Record the verified parent branch and commit and child head in `pr_restacked` with method `external`. Use the verified head as both lease and result, keep `start_commit` unchanged and clear attention. With the parent open this finishes without a push, turn or comment. After landing, replay only the child’s commits from the verified boundary, even if the parent branch has been deleted, and retarget the PR if needed.
 
@@ -1969,7 +1969,7 @@ Show each open ancestor and the selected PR, parent first, with packet handle, P
 live head and already failed checks. Never include children. A confirmation covers that
 ordered list, branches, heads, failed checks and project base. Compare its revision against
 a fresh preview and check each packet under the writer. Reject a stale confirmation,
-pending feedback, a running or verifying check fix, a busy checkout or a competing stack merge.
+pending feedback, a running or verifying check fix, a busy checkout or an active landing on the same PR.
 An unsent check fix yields to approval. Keep approved PRs out of automatic check repair
 until the approval ends. A failed optional check can be accepted. GitHub protection always applies.
 
@@ -1977,8 +1977,15 @@ Record the whole path in one `pr_landing_approved` event. Its sequence orders ap
 Kick the installed harvester. Each pass runs the queue under a separate per-instance
 landing lock before ordinary harvest. Use no hand-off lane. Release the writer before
 Git or GitHub calls. Never hold the harvest lock while waiting for a landing or a turn.
-Use the same head-matched squash, required-check handling and fetched-base confirmation
-as the foreground command. Record `pr_landing_progress` on transitions. Expose
+Limit each `git` or `gh` call during landing to three minutes.
+
+Recheck the repository, head and project base before a head-matched squash. If GitHub
+reports unknown mergeability or shows a stale head or target immediately after a
+verified push, retry on the next pass.
+Proceed even with failed or unfinished optional checks when GitHub allows it.
+If GitHub blocks a merge, use `gh pr checks --required` to distinguish pending
+or failed required checks from other policy blocks. Never bypass branch protection.
+Record `pr_landing_progress` on transitions. Expose
 `waiting` (Waiting to land), `landing`, `resolving` (Resolving a conflict) and
 `needs_you` with the reason on `landing` in Chief status and Work. Name pending
 required checks. A failed required check or other policy stop needs Justin.
@@ -1987,7 +1994,8 @@ Record `submitted` under the join lock and writer immediately before the GitHub 
 checking the same approval, PR and head. A definite rejection for pending required
 checks can return to waiting. After interruption reconcile a submitted request by
 observation only. If the PR still appears open after fifteen minutes, request review
-instead of sending it again. Record `confirmed` once the merge reaches the fetched base.
+instead of sending it again. Before advancing to the next PR, verify that GitHub's
+merge commit is on the freshly fetched project base and record `confirmed`.
 Ordinary harvest records completion and restacks remaining open children.
 
 Restack each child after its parent lands. Use the existing rebase and conflict-turn
@@ -2003,15 +2011,7 @@ and distinguish already submitted and already merged work. New PR feedback cance
 pending approval before delivery. Joining withdraws it through `run_joined`. Completed
 PRs stay merged. Mac cancellation checks the approval sequence even as progress changes.
 
-#### Foreground stack merge
-
-Justin invokes `sm merge-stack <handle>` to squash-merge one review path into the project base. The handle selects its open ancestors and its unambiguous descendants. At a fork Justin selects a child path. The command reports already landed PRs along the path and continues with the open ones. It verifies one PR per packet and pins the heads before starting. Verify outside rebases before a middle PR can itself be rebased. During the merge, follow a `pr_restacked` result only from a matching lease. A later outside push requires a fresh review. For each PR, check the target and head, submit a head-matched squash and confirm the merge on the fetched project base before restacking the next child. Harvest records each packet’s completion through the usual merge path.
-
-Under the harvest lock, reserve each packet on the path until the command exits. Harvest can record check results but cannot queue automatic fixes for reserved packets. Release the harvest lock before Git and GitHub calls. Refuse packets reserved for background landing, joined packets, pending feedback and pending fixes. Before the first merge, inspect checks on the current head of every open PR. Report failures by PR and stop unless Justin supplies `--allow-failed-checks`. The flag applies only to this initial check.
-
-Poll through a stale head or target after a push and through unknown mergeability. As soon as GitHub allows a merge, proceed even with queued or running checks or an `UNSTABLE` state. Report failures seen during landing without stopping for optional checks. If GitHub blocks the merge, identify required checks with `gh pr checks --required`. Name a failed required check and stop, or explain the wait for pending required checks. Stop on other policy blocks. Never request an admin merge or bypass branch protection.
-
-The CLI lists confirmed merges with unfinished checks at submission, including when a later step stops the stack. The [checks after merge](#checks-after-merge) job follows recorded merges independently. The CLI prints each step as it starts and each confirmed merge as `<handle>: merged · <PR URL>`. It announces a wait for harvest if the lock is busy and allows two minutes to acquire it. Each git or gh call has a three-minute timeout. Mergeability, required checks and merge confirmation share a fifteen-minute polling window per PR. A conflict, draft, requested changes, required review or timeout stops the command at the affected packet. When a rebase queues an agent turn, release the packet, harvest and stack locks before waking dispatch. Report the agent's progress and tell Justin to rerun `sm merge-stack <handle>` once the rebase finishes. A timeout names the step that stalled. Selecting a merged packet reports its merge. If the parent has merged and the selected child is the only PR left on the path and already targets the project base, the command names both packets and directs Justin to merge the child normally.
+#### Hand-off merge policy and PR discovery
 
 At hand-off kickoff, sm names the selected target branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed implementation turns and harvest follow that choice. Questions after merge are read-only under both policies. For an unjoined hand-off with no recorded policy, PR open releases the lane.
 
@@ -2137,7 +2137,7 @@ Queue one `check_fix` in the packet's `restack_job` with the PR, branch, head SH
 target and a unique run ID. Wake dispatch without involving the chief. A rebase
 takes priority, including when an upstream change requires a restack. Justin’s
 feedback replaces a queued check fix. Refuse feedback while a check fix runs
-or awaits verification and explain why. Block `merge-stack` on pending fixes.
+or awaits verification and explain why.
 These turns use the shared rebase slots and take no additional hand-off lane.
 
 Use the original Codex thread, settings, locks, client message receipt and
