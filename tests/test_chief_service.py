@@ -143,7 +143,7 @@ def test_investigators_get_only_the_log_reader(app, core, research_binaries):
     assert str(app.root) not in str(launch.settings["permissions"]["additionalDirectories"])
 
     token = research.TOKEN_PREFIX + "test"
-    q = core.research_ask(Caller.for_role("chief"), "What failed?")["id"]
+    q = core.research_ask(Caller.for_role("chief"), "What failed?", agent="claude")["id"]
     app.store.append("research_started", actor="sm:research", subject=q,
                      payload={"token_hash": research.token_hash(token), "run_id": "run_test",
                               "expires_at": time.time() + 60})

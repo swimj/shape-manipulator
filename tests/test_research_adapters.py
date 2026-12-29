@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from contextlib import closing
 from dataclasses import replace
 
@@ -35,7 +36,7 @@ def batch(**values):
 
 def test_missing_capability_blocks_settings_intake_and_launch(instance, monkeypatch, capsys):
     cfg, core, home = instance
-    q = core.research_ask(CHIEF, "Already queued")
+    q = core.research_ask(CHIEF, "Already queued", agent="claude")
     monkeypatch.setattr(adapters.claude, "CAPABILITIES", adapters.claude.CAPABILITIES - {"web search"})
     monkeypatch.setattr(agents, "execute", lambda *a, **k: pytest.fail("worker started"))
     message = "cannot run headless research .*missing web search.*Available agents: codex"
@@ -47,7 +48,7 @@ def test_missing_capability_blocks_settings_intake_and_launch(instance, monkeypa
     rows = {r["key"]: r for g in settings_view(cfg, home)["groups"] for r in g["rows"]}
     assert rows["policy.research_agent"]["choices"] == ["codex"]
     before = (home / "config.toml").read_bytes()
-    assert batch(model="sonnet") != 0
+    assert batch(agent="claude", model="sonnet") != 0
     assert "missing web search" in capsys.readouterr().err
     assert (home / "config.toml").read_bytes() == before
     assert cli.main(["tick", "research"]) != 0
@@ -69,6 +70,7 @@ def test_unsupported_flow_and_missing_binary_are_distinct(instance, monkeypatch)
 def test_claude_model_defaults_explicit_effort_and_no_setting(instance, capsys):
     _, core, home = instance
     path = home / "config.toml"
+    assert batch(agent="claude") == 0
     assert cli.main(["config", "policy.research_effort", "xhigh"]) == 0
     assert cli.main(["config", "policy.research_model", "claude-opus-4-6"]) == 0
     assert config.load().role_settings("research").effort == "high"
@@ -103,7 +105,7 @@ def test_codex_model_default_missing_default_and_public_catalog(instance, monkey
         return {"model": model, "defaultReasoningEffort": default,
                 "supportedReasoningEfforts": [{"reasoningEffort": e} for e in efforts]}
 
-    entries = [entry("gpt-6.1-terra", ["low", "high"], "low"), entry("other", ["low", "medium"], "medium"),
+    entries = [entry("gpt-6.3-astra", ["low", "medium"], "low"), entry("other", ["low", "medium"], "medium"),
                entry("explicit", ["low"]), entry("fixed", []), entry(token, ["high"]), entry("private", [token])]
     monkeypatch.setattr(headless_codex, "read_catalog", lambda _: entries)
     before = (home / "config.toml").read_bytes()
@@ -116,14 +118,14 @@ def test_codex_model_default_missing_default_and_public_catalog(instance, monkey
     assert "private" not in choices["codex"]["models"]
     assert (home / "config.toml").read_bytes() == before
     assert batch(agent="codex") == 0
-    assert config.load().role_settings("research").effort == "high"  # agent's built-in pair
+    assert config.load().role_settings("research").effort == "medium"  # agent's built-in pair
     assert batch(model="other") == 0
     assert config.load().role_settings("research").effort == "medium"
     assert batch(model="explicit") != 0
     assert "requires an explicit effort. Valid efforts: low" in capsys.readouterr().err
     assert batch(model="explicit", effort="low") == 0
     assert batch(model="fixed") == 0 and config.load().role_settings("research").effort is None
-    assert batch(model="gpt-6.1-terra") == 0
+    assert batch(model="gpt-6.3-astra") == 0
     assert config.load().role_settings("research").effort == "low"
 
 
@@ -146,7 +148,7 @@ def test_old_pins_and_queued_settings_rechecked_without_switching(instance, monk
     with config.edit_config(path) as doc:
         doc["policy"].update(research_agent="codex", research_model="retired", research_effort="custom")
     assert config.load().role_settings("research") == config.RoleSettings("codex", "retired", "custom")
-    assert research.plan_run(config.load(), home, question, "secret", "run_q").settings == cfg.role_settings("research")
+    assert research.plan_run(config.load(), home, question, "secret", "run_q").settings == cfg.role_settings("research", "claude")
 
 
 def test_claude_inventory_and_applied_defaults_are_control_only(monkeypatch):
@@ -214,3 +216,39 @@ print(json.dumps({"result": secret, "model": secret, "total_cost_usd": 0.12}))
     result = research.FLOW.execute(cfg, plan, timeout=10, pass_fds=())
     assert result.exit_code == 0 and result.usage == {"cost_usd": 0.12}
     assert token not in plan.log_path.read_text() and not plan.mcp_path.exists()
+
+
+@pytest.mark.parametrize(("saved", "expected"), [
+    ({"research_agent": "claude"}, ("claude", "opus", "medium")),
+    ({"research_model": "claude-opus-4-6"}, ("claude", "claude-opus-4-6", "medium")),
+    ({"research_effort": "high"}, ("claude", "opus", "high")),
+    ({"research_agent": "codex", "research_model": "gpt-6.1-terra", "research_effort": "high"},
+     ("codex", "gpt-6.1-terra", "high")),
+])
+def test_existing_selections_stay_on_their_agent(instance, saved, expected, monkeypatch):
+    _, core, home = instance
+    path = home / "config.toml"
+    with config.edit_config(path) as doc:
+        doc["policy"].update(saved)
+    before = path.read_bytes()
+    cfg = config.load()
+    assert tomllib.loads(config.render(cfg))["policy"] == cfg.saved_policy == saved
+    assert cfg.role_settings("research") == config.RoleSettings(*expected)
+    monkeypatch.setattr(headless_codex, "probe", lambda *args: None)
+    question = core.research_ask(CHIEF, "Saved choice")
+    assert question["agent"] == expected[0]
+    assert research.plan_run(cfg, home, question, "secret", "run_q").settings == config.RoleSettings(*expected)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("edit", [{"model": "other"}, {"effort": "low"}])
+def test_first_codex_edit_round_trips_without_becoming_a_claude_pin(instance, monkeypatch, edit):
+    monkeypatch.setattr(adapters.codex, "models", lambda *_: {
+        "gpt-6.3-astra": adapters.Model(("medium", "low"), "medium"),
+        "other": adapters.Model(("low",), "low"),
+    })
+    assert batch(**edit) == 0
+    cfg = config.load()
+    assert cfg.saved_policy["research_agent"] == "codex"
+    assert cfg.role_settings("research") == config.RoleSettings("codex", edit.get("model", "gpt-6.3-astra"), "low")
+    assert cfg.research_thread_pins() == {}

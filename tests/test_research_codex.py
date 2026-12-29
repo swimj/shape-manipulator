@@ -10,6 +10,7 @@ import pytest
 from shape_manipulator import adapters, agents, cli, codex_app, config, overview, research
 from shape_manipulator.core import Caller, HandleError, available_handles
 from test_mcp_server import call, free_port, payload, serving
+from test_project_messages import SEND, pair
 
 CHIEF = Caller.for_role("chief")
 REPORT = {"findings": "The option is supported.", "sources": ["guide.md:12"],
@@ -35,7 +36,7 @@ def codex(instance, monkeypatch, research_binaries):
     class Server:
         mode = "success"
         turns = []
-        efforts = ["high"]
+        efforts = ["medium"]
 
         def __init__(self, argv, *, env, cwd, pass_fds):
             assert argv[:4] == ["codex", "app-server", "--listen", "stdio://"]
@@ -58,8 +59,9 @@ def codex(instance, monkeypatch, research_binaries):
                 return {"config": self.settings}
             if method == "model/list":
                 if "model_catalog_json" in self.settings:
-                    return {"data": [{"model": "gpt-6.1-terra", "displayName": "sm headless"}]}
-                return {"data": [{"model": "gpt-6.1-terra",
+                    return {"data": [{"model": "gpt-6.3-astra", "displayName": "sm headless"}]}
+                model = "other" if self.mode == "missing-model" else "gpt-6.3-astra"
+                return {"data": [{"model": model,
                                   "supportedReasoningEfforts": [{"reasoningEffort": e} for e in self.efforts]}]}
             if method == "account/read":
                 return {"requiresOpenaiAuth": True, "account": None if self.mode == "logged-out" else {"type": "chatgpt"}}
@@ -123,17 +125,25 @@ def codex(instance, monkeypatch, research_binaries):
     return Server
 
 
-def test_missing_setting_uses_claude(instance, codex):
-    _, core, home = instance
-    assert core.research_ask(CHIEF, "Legacy settings")["agent"] == "claude"
-    assert core.config_view(CHIEF)["policy"]["research_agent"] == "claude"
+def test_fresh_research_defaults(instance, capsys):
+    _, core, _ = instance
+    expected = {"agent": "codex", "model": "gpt-6.3-astra", "effort": "medium"}
+    assert core.config_view(CHIEF)["agents"]["research"] == expected
+    assert cli.main(["config", "--json"]) == 0
+    rows = {r["key"]: r for g in json.loads(capsys.readouterr().out)["groups"] for r in g["rows"]}
+    for key, value in expected.items():
+        key = "policy.research_" + key
+        assert rows[key]["value"] == rows[key]["defaultValue"] == value
+        assert rows[key]["source"] == "default"
+        assert cli.main(["config", key]) == 0
+        assert f"{key} = {value} (default)" in capsys.readouterr().out
 
 
 def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     cfg, core, home = instance
     with serving(cfg, core):
         asked = payload(call(cfg, "chief", "research_ask", {
-            "question": "Which option?", "refs": ["guide.md"], "agent": "codex"}))
+            "question": "Which option?", "refs": ["guide.md"]}))
         assert asked["agent"] == "codex" and not codex.turns
         assert payload(call(cfg, "chief", "status"))["research"]["open"][0]["agent"] == "codex"
         assert cli.main(["tick", "research", "--dry-run"]) == 0 and not codex.turns
@@ -143,8 +153,8 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     server, = codex.turns
     assert server.declined and server.closed and not server.cwd.exists()
     assert server.task == {"id": asked["id"], "question": "Which option?", "refs": ["guide.md"]}
-    assert server.options["model"] == "gpt-6.1-terra"
-    assert server.options["config"]["model_reasoning_effort"] == "high"
+    assert server.options["model"] == "gpt-6.3-astra"
+    assert server.options["config"]["model_reasoning_effort"] == "medium"
     settings = server.settings
     assert settings["permissions"]["sm-headless"] == {"filesystem": {":minimal": "read"}}
     assert settings["web_search"] == "live" and settings["project_doc_max_bytes"] == 0
@@ -167,7 +177,7 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     status = core.status(CHIEF)
     assert status["research"]["answered"][0]["agent"] == "codex"
     run, = status["runs"]["recent"]
-    assert (run["model"], run["effort"]) == ("resolved-model", "high")
+    assert (run["model"], run["effort"]) == ("resolved-model", "medium")
     assert (run["agent"], run["input_tokens"], run["cache_read_tokens"], run["output_tokens"],
             run["num_turns"], run["cost_usd"]) == ("codex", 120, 80, 10, 2, None)
     snapshot = overview.snapshot(cfg)
@@ -179,7 +189,7 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
 
 def test_live_default_overrides_and_no_fallback(instance, codex, capsys):
     _, core, home = instance
-    assert core.config_view(CHIEF)["policy"]["research_agent"] == "claude"
+    assert core.config_view(CHIEF)["policy"]["research_agent"] == "codex"
     assert cli.main(["config", "policy.research_agent", "codex"]) == 0
     assert core.research_ask(CHIEF, "Default")["agent"] == "codex"
     assert core.research_ask(CHIEF, "Named", agent="claude")["agent"] == "claude"
@@ -245,6 +255,7 @@ def test_codex_run_stops_once(instance, codex, mode, state, capsys):
 
 def test_question_override_keeps_defaults_after_switch(instance, codex):
     _, core, home = instance
+    assert cli.main(["config", "policy.research_agent", "claude"]) == 0
     core.research_ask(CHIEF, "Override", agent="codex")
     with config.edit_config(home / "config.toml") as doc:
         doc["policy"].update(research_agent="codex", research_model="another", research_effort="low")
@@ -252,21 +263,21 @@ def test_question_override_keeps_defaults_after_switch(instance, codex):
     codex.mode = "no-report"
     assert cli.main(["tick", "research"]) != 0
     server, = codex.turns
-    assert server.options["model"] == "gpt-6.1-terra"
-    assert server.options["config"]["model_reasoning_effort"] == "high"
+    assert server.options["model"] == "gpt-6.3-astra"
+    assert server.options["config"]["model_reasoning_effort"] == "medium"
     assert server.task["question"] == "Override" and "agent_override" not in server.task
 
 
 def test_provider_efforts_rechecked_at_intake_and_launch(instance, codex):
     _, core, _ = instance
     question = core.research_ask(CHIEF, "What?", agent="codex")
-    codex.efforts = ["low", "medium"]
-    with pytest.raises(adapters.ModelError, match="gpt-6.1-terra.*'high'. Valid efforts: low, medium"):
+    codex.efforts = ["low", "high"]
+    with pytest.raises(adapters.ModelError, match="gpt-6.3-astra.*'medium'. Valid efforts: low, high"):
         core.research_ask(CHIEF, "Refuse before appending", agent="codex")
     assert cli.main(["tick", "research"]) != 0
     assert not codex.turns and len(core.store.events(kinds=["research_asked"])) == 1
     entry = core.research_get(CHIEF, question["id"])
-    assert entry["agent"] == "codex" and "Valid efforts: low, medium" in entry["reason"]
+    assert entry["agent"] == "codex" and "Valid efforts: low, high" in entry["reason"]
 
 
 def test_no_effort_codex_worker_omits_effort_at_launch(instance, codex):
@@ -281,3 +292,28 @@ def test_no_effort_codex_worker_omits_effort_at_launch(instance, codex):
     assert "model_reasoning_effort" not in server.options["config"]
     run, = core.status(CHIEF)["runs"]["recent"]
     assert run["effort"] is None and core.store.verify() == []
+
+
+@pytest.mark.parametrize(("mode", "diagnostic", "reply"), [
+    ("missing", "missing from PATH", "Codex is missing from PATH"),
+    ("logged-out", "Codex is not signed in", "Codex is not signed in"),
+    ("missing-model", "Unknown codex model 'gpt-6.3-astra'", "Codex does not offer the configured research model"),
+])
+def test_unavailable_default_for_local_and_incoming_questions(pair, codex, monkeypatch, mode, diagnostic, reply):
+    (_, sender), (_, receiver) = pair
+    monkeypatch.delenv("SM_HOME", raising=False)
+    monkeypatch.setattr(adapters.claude, "execute", lambda *a, **k: pytest.fail("switched to Claude"))
+    codex.mode = mode
+    if mode == "missing":
+        monkeypatch.setattr(adapters, "which", lambda name: None if name == "codex" else name)
+    with pytest.raises(HandleError) as error:
+        receiver.research_ask(CHIEF, "Local question")
+    assert diagnostic in str(error.value) and not receiver.store.events(kinds=["research_asked"])
+    sent = sender.project_send(CHIEF, **SEND, question=True)
+    assert cli.main(["-i", "beta", "tick", "research"]) != 0
+    asked, = receiver.store.events(kinds=["research_asked"])
+    entry = receiver.research_get(CHIEF, asked.subject)
+    assert entry["agent"] == "codex" and entry["state"] == "failed" and diagnostic in entry["reason"]
+    _, answer = sender.project_history(CHIEF, sent["id"])
+    assert answer["answer"] == "failed" and reply in answer["body"] and "other" not in answer["body"]
+    assert not codex.turns

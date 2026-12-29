@@ -117,7 +117,7 @@ def test_investigator_with_no_attachment_grant(instance):
 def test_stopped_runs_are_visible_and_never_retried(instance, monkeypatch, capsys, mode, state, reason):
     cfg, core, home = instance
     chief = Caller.for_role("chief")
-    q = core.research_ask(chief, "What happened?")["id"]
+    q = core.research_ask(chief, "What happened?", agent="claude")["id"]
     original_plan = research.plan_run
     launches = []
 
@@ -144,13 +144,13 @@ def test_stopped_runs_are_visible_and_never_retried(instance, monkeypatch, capsy
     assert cli.main(["tick", "research", "--force"]) == 0
     assert len(launches) == 1 and core.store.max_seq() == before
     assert core.research_get(chief, q)["state"] == state and core.store.verify() == []
-    assert core.research_ask(chief, "What happened?")["id"] != q
+    assert core.research_ask(chief, "What happened?", agent="claude")["id"] != q
 
 
 def test_interrupted_claim_survives_restart_and_dry_run(instance):
     cfg, core, home = instance
     chief = Caller.for_role("chief")
-    q = core.research_ask(chief, "Look up the options")["id"]
+    q = core.research_ask(chief, "Look up the options", agent="claude")["id"]
     plan = research.plan_run(cfg, home, {"id": q}, "dummy", research.new_id("run"))
     core.store.append("research_started", actor="sm:research", subject=q,
                       payload={"token_hash": research.token_hash("dummy"), "run_id": plan.run_id,

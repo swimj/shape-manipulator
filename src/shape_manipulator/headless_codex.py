@@ -29,6 +29,10 @@ class Unavailable(HandleError):
     """The same Codex selection cannot run even in a new ephemeral thread."""
 
 
+class SignedOut(Unavailable):
+    """The account check requires a Codex login."""
+
+
 @dataclass(frozen=True)
 class Conversation:
     """Only the completion writer may continue a saved, tool-free conversation."""
@@ -147,7 +151,7 @@ def _app(settings: dict, cwd: Path, deadline: float, pass_fds: tuple[int, ...], 
         if login:
             account = server.request("account/read", {}, timeout=_remaining(deadline))
             if account["requiresOpenaiAuth"] is not False and not account.get("account"):
-                raise Unavailable("Codex is not signed in. Run codex login on the mini.")
+                raise SignedOut("Codex is not signed in. Run codex login on the mini.")
         config = server.request("config/read", {"cwd": str(cwd)}, timeout=_remaining(deadline))
         for key in ("notify", "developer_instructions", "instructions",
                     "model_instructions_file", "experimental_compact_prompt_file"):

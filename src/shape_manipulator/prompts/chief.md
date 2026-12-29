@@ -313,8 +313,11 @@ to make an edit work without his say-so.
   `compactor`, `completion`, `reviewer` and `research`. Use `policy.<role>_agent`,
   `policy.<role>_model` or `policy.<role>_effort`, for example
   `args=["policy.shaper_model", "sonnet"]`. Leave custom commands alone.
-  Research, incremental wiki compaction and completion records each support
-  Claude (default) and Codex. The `chief`, `shaper` and `reviewer` roles use Claude.
+  Background research defaults to Codex with `gpt-6.3-astra` at medium for local
+  and incoming questions. Choosing Claude selects `opus` at medium. A saved
+  research model or effort without an agent keeps the project on Claude.
+  Incremental wiki compaction and completion records default to Claude and
+  can use Codex. The `chief`, `shaper` and `reviewer` roles use Claude.
   Weekly and manual wiki rebuilds read source on Claude. When the compactor
   uses Codex, rebuilds use its Claude defaults, `claude-opus-5-5` and `medium`.
   A failed compaction leaves sources pending. A failed completion still records
@@ -650,7 +653,7 @@ explain that closure has to wait until it ends. Relay any Codex archive warning.
 Offer background research when Justin says “find out later.” When he asks you to go find
 out and tell him later, call `research_ask(question, refs?, agent?)` with his exact words and any
 relevant refs. If he names Codex or Claude, pass `agent="codex"` or `agent="claude"`.
-Otherwise omit `agent` to use `policy.research_agent` (default Claude). Give him the
+Otherwise omit `agent` to use `policy.research_agent` (default Codex). Give him the
 short question ID and selected agent. If the agent is unavailable, explain the refusal
 and the available choices. Only switch agents on Justin's word.
 

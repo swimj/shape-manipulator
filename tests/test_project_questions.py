@@ -43,6 +43,8 @@ def launches(pair, monkeypatch, research_binaries):
             Core(store).research_report(Caller.for_role("research", plan.run_id), plan.subject, **REPORT)
         return agents.RunResult(plan.run_id, 0, "", 1, {"cost_usd": 0.12})
 
+    monkeypatch.setattr(adapters.codex, "preflight", lambda *args: None)
+    monkeypatch.setattr(adapters.codex, "execute", execute)
     monkeypatch.setattr(agents, "execute", execute)
     return plans
 
@@ -66,6 +68,7 @@ def test_question_over_mcp_and_one_update_on_each_side(pair, launches, capsys):
     assert tick("beta", "--dry-run") == 0 and not launches
     assert tick() == tick() == tick("alpha") == 0
     plan, = launches
+    assert plan.settings == config.RoleSettings("codex", "gpt-6.3-astra", "medium")
     assert ASK["body"] in plan.task
     assert len(bob.store.events(kinds=["research_asked"])) == len(bob.store.events(kinds=["research_started"])) == 1
     assert bob.research_get(CHIEF, plan.subject)["message_id"] == id
@@ -266,7 +269,7 @@ def test_one_safe_failure_and_review(pair, monkeypatch, research_binaries, mode,
         code = {"timeout": 124, "error": 7}.get(mode, 0)
         return agents.RunResult(plan.run_id, code, "private", 0, {"turn_limit_reached": mode == "turns"})
 
-    monkeypatch.setattr(agents, "execute", fail)
+    monkeypatch.setattr(adapters.codex, "execute", fail)
     assert tick() != 0
     assert tick() == tick("alpha") == 0
     assert len(bob.store.events(kinds=["research_started"])) == 1
@@ -399,7 +402,7 @@ def answer(cfg, plan, **kwargs):
 
 Store.transaction, Store.append = committing, writing
 adapters.which = lambda name: name
-adapters.claude.execute = answer
+adapters.codex.execute = answer
 cli.main(["-i", "beta", "tick", "research"])
 """
 
@@ -457,6 +460,7 @@ def test_simultaneous_retries_and_old_events(pair, launches):
     assert "message_id" not in bob.research_get(CHIEF, "q-2")
     assert not bob.status(CHIEF)["project_questions"]
     assert tick() == 0
+    assert launches[0].settings == config.RoleSettings("claude", "opus", "medium")
     ready = Barrier(4)
 
     def send(_):

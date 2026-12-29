@@ -185,9 +185,11 @@ Investigator usage appears under `chief` with subject `investigator` in `sm runs
 
 For a report to read later, ask the chief to research a question in the background.
 Say “have Codex research this” or name Claude to choose the agent for one question.
-Claude is the default. Choose **Project Settings → Lessons and research** or run
-`sm -i <project> config policy.research_agent codex` to use Codex for new questions.
-The chief tells you if the requested agent is unavailable. `sm status` shows the agent
+Local questions and questions from other projects default to Codex with
+`gpt-6.3-astra` at medium effort. Choose **Project Settings → Lessons and research** or run
+`sm -i <project> config policy.research_agent claude` to use Claude with `opus` at medium.
+If Codex is missing, signed out or lacks the model, sm reports the problem and leaves
+the choice of agent to you. `sm status` shows the agent
 beside each question. Use `sm -i <project> call research_get id=q-37` to read a report.
 `sm runs` shows Claude costs and Codex token counts.
 
@@ -300,9 +302,10 @@ sm -i demo config policy.research_model
 | Role key | Default agent | Model | Effort |
 | --- | --- | --- | --- |
 | `chief`, `shaper` | Claude | `opus` | medium |
-| `compactor`, `completion`, `reviewer`, `research` | Claude | `claude-opus-5-5` | medium |
+| `compactor`, `completion`, `reviewer` | Claude | `claude-opus-5-5` | medium |
 | `compactor`, `completion` when you choose Codex | Codex | `gpt-6.3-astra` | low |
-| `research` when you choose Codex | Codex | `gpt-6.1-terra` | high |
+| `research` | Codex | `gpt-6.3-astra` | medium |
+| `research` when you choose Claude | Claude | `opus` | medium |
 
 Choose the wiki compactor and completion writer independently. Setting a different agent resets
 that role’s model and effort. Clearing the agent alone keeps saved model and effort choices. Use `policy.compactor_model` and `policy.compactor_effort`
@@ -312,7 +315,10 @@ sm checks the Codex login, catalog and permissions before saving these choices a
 again before each run. It never switches agents on failure.
 
 A question keeps its agent while queued. Asking for the other agent uses its defaults
-for that question. In Project Settings, choose a research model to see the efforts
+for that question. A saved background research model or effort without an agent
+keeps the project on Claude. Choose Codex explicitly to switch. When you edit the
+model or effort on a fresh project, sm saves Codex alongside it.
+In Project Settings, choose a research model to see the efforts
 it supports. A model change uses the model’s default effort. To choose another
 level, edit effort in the same draft or use `--effort` with the model.
 

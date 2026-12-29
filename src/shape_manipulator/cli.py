@@ -1745,9 +1745,10 @@ def _cleanup(args: argparse.Namespace, home: Path) -> int:
         return _failure(args, 1, exc, "instance settings: ")
     except (Exception, SystemExit):
         return _failure(args, 1, "Could not review or clear policy settings. Check config.toml on the mini.")
+    defaults = staged.policy_defaults()
     for key in edits:
         name = key[7:]
-        if name in policy_cleanup.EARLIER_DEFAULTS and name not in config.DEFAULT_POLICY:
+        if name not in defaults:
             print(f"{key} removed (retired)")
         else:
             public = "policy.notify_command_configured" if name == "notify_command" else key

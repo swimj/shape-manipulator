@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import chief_attach, cli, command_log, config, inspection, policy_cleanup
+from shape_manipulator import adapters, chief_attach, cli, command_log, config, inspection, policy_cleanup
 from shape_manipulator.settings_view import settings_view
 
 
@@ -123,7 +123,8 @@ def test_reset_research_preserves_other_field_and_validates(path, research_binar
     assert "no effort" in capsys.readouterr().err and path.read_bytes() == before
 
 
-def test_cleanup_requires_fresh_list_and_explicit_matching_keys(path, capsys):
+def test_cleanup_requires_fresh_list_and_explicit_matching_keys(path, capsys, monkeypatch, research_binaries):
+    monkeypatch.setattr(adapters.codex, "models", lambda *_: {"gpt-6.3-astra": adapters.Model(("medium",), "medium")})
     token = config.load(path).tokens["chief"]
     with config.edit_config(path) as doc:
         doc["policy"].update(shaper_interval_hours=3, shape_request_check_minutes=10, research_agent="claude",
@@ -188,3 +189,24 @@ def test_bulk_source_only_reset_targets_changed_instance(isolated_root, monkeypa
     assert cli.main(["config", "--all-instances", key, "--clear"]) == 0
     notify.assert_called_once_with(one)
     assert "true (saved) -> true (default)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("agent", "model", "effort", "default"), [
+    ("claude", "claude-opus-5-5", "medium", "opus"),
+    ("codex", "gpt-6.1-terra", "high", "gpt-6.3-astra"),
+])
+def test_research_cleanup_recognizes_outgoing_pairs(path, agent, model, effort, default,
+                                                    capsys, monkeypatch, research_binaries):
+    with config.edit_config(path) as doc:
+        doc["policy"].update(research_agent=agent, research_model=model, research_effort=effort)
+    rows = policy_cleanup.candidates(config.load(path))
+    assert rows["policy.research_model"] == (model, default)
+    assert rows["policy.research_effort"] == (effort, "medium")
+    monkeypatch.setattr(adapters.codex, "models", lambda *_: {default: adapters.Model(("medium",), "medium")})
+    revision = policy_cleanup.revision(path.parent, rows)
+    assert cli.main(["config", "cleanup", "--if-current", revision, "--remove", "policy.research_model",
+                     "--remove", "policy.research_effort"]) == 0
+    output = capsys.readouterr().out
+    assert f"policy.research_model = {default} (default)" in output
+    assert "policy.research_effort = medium (default)" in output
+    assert config.load(path).saved_policy == {"research_agent": agent}
