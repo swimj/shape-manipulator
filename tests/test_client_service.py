@@ -251,6 +251,93 @@ def test_pair_once_expiry_boundaries_and_logs(mini, tmp_path, capsys, monkeypatc
         assert cfg.tokens["chief"] not in (tmp_path / "logs").read_text()
 
 
+def test_publication_wakes_all_streams_even_during_send(mini, monkeypatch):
+    alpha, _ = mini
+    store = client_store.ClientStore()
+    observer = client_service._Observer(store)
+    # Make the timed fallback impossible within the test deadline.
+    monkeypatch.setattr(client_service, "POLL_SECONDS", 60)
+
+    async def run():
+        await observer.scan()
+        cursor = store.projects()["cursor"]
+        streams = []
+        for name in ("Laptop", "Desktop", "Tablet"):
+            device = store.exchange(store.pair(name))
+            digest = client_store.bearer_hash("Bearer " + device["token"])
+            streams.append(client_service._events(observer, digest, cursor))
+
+        # Synchronize with the actual waits, independent of worker scheduling.
+        waiting = set()
+        signal = observer.published
+        wait = signal.wait
+        all_waiting = asyncio.Event()
+
+        async def tracked_wait():
+            task = asyncio.current_task()
+            waiting.add(task)
+            if len(waiting) == 3:
+                all_waiting.set()
+            try:
+                await wait()
+            finally:
+                waiting.remove(task)
+
+        monkeypatch.setattr(signal, "wait", tracked_wait)
+        tasks = [asyncio.create_task(anext(stream)) for stream in streams]
+        await all_waiting.wait()
+        tasks[-1].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks.pop()
+        assert waiting == set(tasks)
+        await observer.scan()
+        assert not signal.is_set()  # A quiet scan has nothing to publish.
+        first = append(alpha)
+        await observer.scan()
+        for event in await asyncio.gather(*tasks):
+            assert json.loads(event["data"])[0]["through_seq"] == first
+        assert not waiting
+
+        # Both generators are suspended at yield, after reading a short batch
+        # and before waiting. Several signals can coalesce without losing data.
+        later = []
+        for _ in range(2):
+            later.append(append(alpha))
+            await observer.scan()
+        for stream in streams[:2]:
+            for expected in later:
+                event = await anext(stream)
+                assert json.loads(event["data"])[0]["through_seq"] == expected
+            await stream.aclose()
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_stream_recovers_publication_without_signal(mini, monkeypatch):
+    alpha, _ = mini
+    store = client_store.ClientStore()
+    observer = client_service._Observer(store)
+    device = store.exchange(store.pair("Mac"))
+    digest = client_store.bearer_hash("Bearer " + device["token"])
+    monkeypatch.setattr(client_service, "POLL_SECONDS", .05)
+
+    async def run():
+        await observer.scan()
+        cursor = store.projects()["cursor"]
+        stream = client_service._events(observer, digest, cursor)
+        append(alpha)
+        await observer.scan()
+        first = await anext(stream)
+        high = append(alpha)
+        client_service._observe(store)  # Publish independently, as from another process.
+        second = await anext(stream)
+        assert first["id"] != second["id"]
+        assert json.loads(second["data"])[0]["through_seq"] == high
+        await stream.aclose()
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
 def test_native_reconnect_baseline_preserves_replay_and_grant_changes(mini, tmp_path):
     alpha, _ = mini
     store = client_store.ClientStore()

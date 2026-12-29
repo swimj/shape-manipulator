@@ -210,8 +210,9 @@ async def run_trial(binary, directory, mode, i):
     observe = client_store.ClientStore.observe
 
     def record(store, positions):
-        observe(store, positions)
+        changed = observe(store, positions)
         scans.append((now(), positions["demo"]["through_seq"]))
+        return changed
 
     with (closing(Store(cfg.db_path)) as db, socket.socket() as sock,
           patch.object(client_store.ClientStore, "observe", record), patch.object(agents, "wake_after", lambda *_: None)):
@@ -282,11 +283,11 @@ async def measure(client, link, db, scans, mode, i):
         await until(lambda: work(initial, 0, 8))
         held = mode == "held"
         if held:
-            await asyncio.sleep(.05 + 3.5 * i)  # Vary the phase of the 15s fallback.
+            await asyncio.sleep(.05 + 3.5 * i)  # Keep commit offsets fixed across fallback intervals.
         else:
             await until(lambda: events["live"])
-            # Sweep the two one-second polls in different orders. Equal
-            # offsets for launch and commit would cancel the two waits.
+            # Vary commit phase within the observer interval independently
+            # of launch so the same trials also exercise polling servers.
             delay = (.25, .85, .45, .05, .65)[i]
             await asyncio.sleep((delay - (now() - scans[-1][0])) % 1)
 
@@ -382,7 +383,7 @@ def report(link, scans, events, commit, pause, restore, probe):
         trigger = f"fallback {ms(timer-commit)} (scan by {ms(scan-commit)}) dispatch {ms(start-timer)}"
     else:
         frame = next(f for f in link.frames if f.seq == seq)
-        trigger = (f"scan {ms(scan-commit)} stream poll {ms(frame.start-scan)} SSE net {ms(frame.end-frame.start)} "
+        trigger = (f"scan {ms(scan-commit)} publish to frame {ms(frame.start-scan)} SSE net {ms(frame.end-frame.start)} "
                    f"dispatch {ms(start-frame.end)}")
         print(f"  Stream   change applied {ms(times('changes')[0]-commit)} after commit")
     print(f"  External {ms(outside-commit)} = {trigger} {parts}")

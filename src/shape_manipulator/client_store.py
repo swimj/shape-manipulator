@@ -324,8 +324,8 @@ class ClientStore:
         return {"project": name, "status": position["status"], "through_seq": position["through_seq"],
                 "history_id": position.get("history_id")}
 
-    def observe(self, positions: dict[str, dict]) -> None:
-        """Publish one atomic batch. Never open a project while holding this lock."""
+    def observe(self, positions: dict[str, dict]) -> bool:
+        """Return whether a batch was published. Never open a project while holding this lock."""
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             last = db.execute("SELECT positions FROM updates ORDER BY seq DESC LIMIT 1").fetchone()
@@ -364,6 +364,8 @@ class ClientStore:
                 seq = db.execute("INSERT INTO updates(cursor,positions,changes) VALUES(?,?,?)",
                                  (secrets.token_hex(16), json.dumps(positions), json.dumps(changes))).lastrowid
                 db.execute("DELETE FROM updates WHERE seq<=?", (seq - HISTORY,))
+                return True
+            return False
 
     def projects(self) -> dict:
         with self._connect() as db:
