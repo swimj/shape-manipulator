@@ -786,7 +786,8 @@ blocked hand-off through the chief or join the thread. For a PR, give feedback b
 
 ### Failed PR checks
 
-When a check fails on a hand-off PR after the agent finishes, sm waits for the
+An [approved landing](#approve-a-landing) gives the agent one try at required
+failures only. On other hand-off PRs, after the agent finishes, sm waits for the
 remaining checks and sends the failures and available logs to the original Codex
 thread. The agent fixes problems caused by its PR and pushes to the same branch.
 A review PR stays open for you. On an auto PR the agent merges after checks pass.
@@ -865,23 +866,32 @@ handles, PR numbers and PR links. Quote a number like `'#42'` to distinguish it
 from a numeric handle. You can close the terminal. Landing is available for
 open, unjoined `review` hand-offs from Mac or Terminal.
 
-Follow **Waiting to land**, **Landing**, **Resolving a conflict** and **Needs you**
-in Work or ask the Chief. sm waits for a busy checkout, rebase, check fix or
-feedback turn. An unsent automatic fix yields to approval. sm follows verified
-rebases and pushes by the packet’s agent. Other PRs can land while the agent
-works. An outside or unverifiable push stops that landing for fresh approval.
-If the agent needs a decision, Work shows the question.
+Follow progress in **Work**, in `sm status` or through the Chief. Each stack
+lands parent first. Unrelated PRs keep moving while one waits for a busy
+checkout, feedback, a rebase, checks or your decision. Your approval follows
+verified rebases and pushes by the packet’s agent. An outside or unverifiable
+push goes to **Needs you** for fresh review.
+
+sm names pending required checks. If GitHub blocks the merge without listing
+a pending or failed check, sm gives the checks up to ten minutes to appear.
+Once the required checks finish, **Fixing required checks** means the original
+Codex thread gets one turn to fix failures caused by the PR. sm verifies the push,
+waits for GitHub and continues on the same approval. The merge summary names
+the check and describes the fix. If checks fail again, the agent needs a decision
+or the cause is unrelated or unclear, **Needs you** shows the diagnosis.
 
 sm squash-merges as soon as GitHub allows, even with failed or unfinished
-optional checks. This can break the base. sm respects branch protection,
-names required checks, stops on required failures and confirms each merge on
-the project base. It [follows checks after merge](#checks-after-merge).
+optional checks. This can break the base. sm respects branch protection and
+matches each request to the approved commit. If a response is lost, sm checks
+GitHub and retries only if the same PR is still open and unchanged. It confirms
+the merge on the fetched project base and [follows checks after merge](#checks-after-merge).
 
 To withdraw approval, ask the Chief, choose **Cancel landing** in Work or run
 `sm -i <project> land <handle> --cancel`. This works while sm waits. New PR
 feedback and joining the thread also cancel unsubmitted work in that approval.
-Shared parents have their own approval. A merge already submitted to GitHub
-can still finish.
+If a fix is already running, it can finish and push. Send your feedback again
+after verification. Shared parents have their own approval. A merge already
+submitted to GitHub can still finish.
 
 ### Packet dependencies
 
