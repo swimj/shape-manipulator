@@ -877,6 +877,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "timer_seconds.compactor", "timer_seconds.wiki-rebuild"],
         ["policy.reviewer_agent", "policy.reviewer_model", "policy.reviewer_effort",
          "policy.research_agent", "policy.research_model", "policy.research_effort",
+         "policy.auto_answer_questions",
          "policy.research_thread_model", "policy.research_thread_effort",
          "policy.lesson_issue_repo", "policy.research_thread_timeout_seconds", "timer_seconds.reviewer", "timer_seconds.research"],
         ["policy.completion_agent", "policy.completion_model", "policy.completion_effort", "policy.harvest_interval_seconds",
@@ -898,6 +899,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit", "policy.chief_shell", "policy.chief_idle_seconds",
                 "policy.chief_permission_mode", "policy.chief_live_notices", "policy.research_thread_timeout_seconds",
+                "policy.auto_answer_questions",
                 *SHAPER_EDITS, *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.default", "routes.light", "routes.complex",
                 "implementer.service_tier"}
     assert set(EDITABLE) == expected
@@ -912,6 +914,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     assert not rows["service.runbook"]["restart"]
     assert not rows["project.context_path"]["restart"]
     assert not rows["policy.research_agent"]["restart"]
+    assert not rows["policy.auto_answer_questions"]["restart"]
     assert rows["policy.research_agent"]["choices"] == ["claude", "codex"]
     assert rows["policy.worktree_limit"]["value"] == "15"
     assert rows["policy.sync_interval_days"]["value"] == "7"

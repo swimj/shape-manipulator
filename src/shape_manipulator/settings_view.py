@@ -42,6 +42,7 @@ EDITABLE = {
     **{key: (CHIEF_LAUNCH if role == "chief" else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_model": "At the next run. A model change uses its default unless you also set effort.",
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
+    "policy.auto_answer_questions": "Default on. Turn off to leave new and queued project questions for review. Active runs finish.",
     "policy.research_thread_timeout_seconds": "For new threads. The first terminal join lifts the time limit.",
     "policy.research_thread_model": "For new Codex threads. Changing the model selects its default effort.",
     "policy.research_thread_effort": "For new Codex threads. Open threads keep their settings.",
@@ -187,7 +188,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         if key in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
             result["editable"] = True
             result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
-                                 and key not in ("service.runbook", "project.context_path", "policy.worktree_limit")
+                                 and key not in ("service.runbook", "project.context_path", "policy.worktree_limit",
+                                                 "policy.auto_answer_questions")
                                  and not key.startswith("policy.chief_"))
         return result
 
@@ -274,6 +276,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             "Choose the default agent for new questions and the repository for lesson proposals.",
             *role_rows("reviewer", "Lesson reviewer"),
             *role_rows("research", "Background research"),
+            row("policy.auto_answer_questions", "Answer questions from other projects", choices=["true", "false"]),
             row("policy.research_thread_model", "Interactive research model", role="research_thread",
                 modelEfforts=True, catalogDefault=not thread_pins.get("model")),
             row("policy.research_thread_effort", "Interactive research effort", role="research_thread",
