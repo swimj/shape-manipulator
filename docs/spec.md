@@ -5984,6 +5984,7 @@ shape-manipulator/
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief
   ops/launchd/         # plist templates
+  ops/test-time.py     # serial pytest and local timing reports, see docs/test-time.md
   macos/               # native status, settings, packet decision and chief app
   tests/
 ```
