@@ -63,6 +63,11 @@ comes first. Always return whole entries. Return `{"entries":[]}` when empty.
 | `body` | Nonblank text or Markdown without NUL, up to 256 KiB of decoded UTF-8 text. |
 | `attachments` | Optional array. Each object has a direct `url` and a bare MIME `type` such as `image/png`. |
 
+For a nonblank summary within the length limit, sm replaces each character
+Python considers unprintable with `�` (U+FFFD). This includes line breaks,
+control characters and some newer emoji. If the entry otherwise meets the
+contract, sm keeps the body, timestamp and files as usual.
+
 Serve nonempty bytes directly from a root-relative path or an absolute URL
 on the exact same origin. sm sends the same token. Proxy storage bytes through
 the app if needed. A redirect to a signed storage link will fail.
@@ -152,7 +157,16 @@ sm reads again after each confirmation, up to five pages per list, and stops
 starting entries after three minutes. It retries failed reads and confirms on
 the next check. A temporary file failure leaves the entry pending for up to
 three checks while other IDs proceed. A missing, oversized, refused or persistently
-failing file gets a note in the hand-in. A malformed entry with a usable ID gets
-a short problem hand-in and a confirmation. Fix unusable IDs in the app. sm
-leaves them unconfirmed, processes the rest and reports the problem. Three
-consecutive failed checks produce one Inbox notice. A clean check clears it.
+failing file gets a note in the hand-in.
+
+For a malformed entry with a usable ID, sm saves an explanation followed by
+the summary and body in separate sections marked as untrusted app text.
+It keeps string fields, replacing NUL and unpaired surrogates with `�`.
+It skips downloads and notes any omitted files. If the brief exceeds 32 KiB,
+sm keeps the beginning in the Inbox and attaches the complete brief as
+`full-text.txt`, even when the body exceeds 256 KiB. Confirmation still
+requires a successful save.
+
+Fix unusable IDs in the app. sm leaves them unconfirmed, processes the rest
+and reports the problem. Three consecutive failed checks produce one Inbox
+notice. A clean check clears it.

@@ -1923,12 +1923,16 @@ Keep tokens, request paths, remote error text and binary data out of logs and ev
 `sm collect` takes a nonblocking lock per instance and collection. GET up to
 20 ready entries oldest first in a 1 MiB UTF-8 JSON page without a cursor.
 The app keeps every unconfirmed entry and may make older entries ready later.
-For a saved ID skip all file work. Otherwise fetch direct same-origin files
-with the same bearer. Keep networking and staging outside the database writer.
+For a saved ID skip all file work. For a new, valid entry fetch direct
+same-origin files with the same bearer. Keep networking and staging outside the database writer.
 Under that lock check the pair again and publish files with `handin_received`
 as `system:collector`, including `collection`, `entry_id` and `entry_at`. Show
 the name and origin as the source and include the ID and timestamp in refs.
 Keep the usual review and retention rules. Treat all entries as untrusted evidence.
+
+For a nonblank summary of up to 280 characters replace each character that
+fails Python's `isprintable()` with U+FFFD. Collect an otherwise valid entry
+normally, including the timestamp and files. Apply this repair only to collections.
 
 Accept bodies through 256 KiB. When the hand-in would exceed 32 KiB keep a
 UTF-8 prefix, attach the full text and count it toward the 10 files, 10 MiB
@@ -1936,8 +1940,14 @@ each and 32 MiB combined limits. Use the declared media type and a generated
 filename for app files. Record `collection_file_failed` for a temporary attachment
 failure and leave the entry pending while processing the rest. After three
 attempts, or immediately for missing, refused or oversized files, include a
-missing-file note. File a short explanation for a malformed entry with a usable
-ID. Without one, report a collection problem and skip it without confirming.
+missing-file note.
+
+For a malformed entry with a usable ID, skip downloads and note any omitted
+files. Follow the explanation with separately labeled, untrusted summary and
+body text. Keep each string in full, replacing only NUL and unpaired surrogates
+with U+FFFD. Apply the same 32 KiB prefix and full-text attachment rule to the
+combined brief, even for bodies over 256 KiB. Without a usable ID, report a
+collection problem and skip the entry without confirming.
 
 POST only the saved IDs on that page. The app must hide them immediately and
 tolerate repeated confirmations. Read again after confirmation, stopping at

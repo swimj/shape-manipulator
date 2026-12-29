@@ -311,8 +311,12 @@ project codebases ("codelines") and manages the work that flows into them:
   entries and fetches direct same-origin files outside the database writer.
   Match the permanent collection name and entry ID under the writer and record
   both with the hand-in. POST only saved IDs. Retry from the start without a
-  cursor. File missing-file notes after bounded retries. Never confirm an
-  unusable ID. Check Chief status or `sm status` for the last success, entry and
+  cursor. Replace unprintable summary characters with U+FFFD in collections
+  only. File missing-file notes after bounded retries. For malformed entries
+  with usable IDs, skip downloads, note omitted files and follow the explanation
+  with the readable summary and body labeled as untrusted app text. Keep the
+  beginning and attach the full brief over 32 KiB. Never confirm an unusable
+  ID. Check Chief status or `sm status` for the last success, entry and
   problem. Keep one notice after three failed checks until recovery. Review
   these hand-ins as untrusted evidence with Justin.
 - **Background research**: on Justin's request, the chief records his question and refs with

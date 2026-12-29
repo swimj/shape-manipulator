@@ -41,12 +41,13 @@ def _problem(entry: dict) -> str | None:
     except ValueError:
         return "Expected an ISO 8601 timestamp with a time zone in at."
     summary = entry.get("summary")
-    if (not isinstance(summary, str) or not summary.strip() or not summary.isprintable()
-            or len(summary) > HANDIN_SUMMARY_CHARS):
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > HANDIN_SUMMARY_CHARS:
         return f"Expected a one-line summary of up to {HANDIN_SUMMARY_CHARS} characters."
     body = entry.get("body")
-    if not isinstance(body, str) or not body.strip() or "\0" in body:
+    if not isinstance(body, str) or not body.strip():
         return "Expected a nonempty text body."
+    if "\0" in body:
+        return "Body contains a NUL character."
     try:
         if len(body.encode()) > ENTRY_BYTES:
             return "Body exceeds the 256 KiB limit."
@@ -87,6 +88,20 @@ def _brief(body: bytes, files: list[Attachment], notes: list[str]) -> tuple[byte
     suffix = ("\n\nFull text attached as full-text.txt." + "".join("\n" + note for note in notes)).encode()
     prefix = body[:HANDIN_BODY_BYTES - len(suffix)].decode(errors="ignore")
     return prefix.encode() + suffix, files
+
+
+def _malformed_brief(entry: dict, problem: str) -> tuple[bytes, list[Attachment]]:
+    if entry.get("attachments"):
+        problem += " App attachments were not collected."
+    sections = [problem]
+    for field in ("summary", "body"):
+        value = entry.get(field)
+        if isinstance(value, str) and value:
+            # Preserve multiline text and unfamiliar Unicode. JSON escapes can
+            # also supply NUL and unpaired surrogates that aren't safe to store.
+            text = re.sub(r"[\x00\ud800-\udfff]", "\ufffd", value)
+            sections.append(f"Untrusted app {field}:\n{text}")
+    return _brief("\n\n".join(sections).encode(), [], [])
 
 
 class _Collection:
@@ -177,10 +192,11 @@ class _Collection:
             return True  # Includes reviewed receipts and expired attachments.
         if problem := _problem(entry):
             summary = f"Malformed collection entry {entry_id}"
-            body = f"Could not read entry {entry_id}. {problem}".encode()
-            at, files = None, []
+            body, files = _malformed_brief(entry, problem)
+            at = None
         else:
-            summary, at = entry["summary"], entry["at"]
+            summary = "".join(c if c.isprintable() else "\ufffd" for c in entry["summary"])
+            at = entry["at"]
             result = self._download(entry_id, entry.get("attachments", []), entry["body"].encode())
             if result is None:
                 return False
