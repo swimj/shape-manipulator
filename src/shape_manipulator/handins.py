@@ -48,6 +48,27 @@ def caption(packet: dict) -> str:
     return " · ".join(part for part in parts if part)
 
 
+def collected(db: sqlite3.Connection, name: str, entry_id: str) -> str | None:
+    receipt = db.execute("""
+        SELECT subject FROM events WHERE kind='handin_received'
+        AND json_extract(payload, '$.collection')=? AND json_extract(payload, '$.entry_id')=?
+    """, (name, entry_id)).fetchone()
+    return receipt[0] if receipt else None
+
+
+def collection_status(db: sqlite3.Connection, cfg: Config) -> list[dict]:
+    names = (cfg.diagnostics or {}).get("collections")
+    if not names:
+        return []
+    rows = db.execute("""
+        SELECT n.value AS name, c.last_success, c.problem, c.notice_seq, e.subject AS handin_id,
+               json_extract(e.payload, '$.entry_id') AS last_entry, json_extract(e.payload, '$.entry_at') AS entry_at
+        FROM json_each(?) n LEFT JOIN collection_state c ON c.name=n.value
+        LEFT JOIN events e ON e.seq=c.last_receipt ORDER BY n.key
+    """, (json.dumps(names),))
+    return [dict(row) for row in rows]
+
+
 def app_detail(cfg: Config, handin_id: str) -> dict | None:
     """One read transaction, including the brief for packets no longer in Work."""
     from .store import open_reader
