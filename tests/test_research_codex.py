@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import adapters, agents, cli, codex_app, config, overview, research
+from shape_manipulator import adapters, agents, cli, codex_app, config, headless_codex, overview, research
 from shape_manipulator.core import Caller, HandleError, available_handles
 from test_mcp_server import call, free_port, payload, serving
 from test_project_messages import SEND, pair
@@ -39,8 +39,12 @@ def codex(instance, monkeypatch, research_binaries):
         efforts = ["medium"]
 
         def __init__(self, argv, *, env, cwd, pass_fds):
-            assert argv[:4] == ["codex", "app-server", "--listen", "stdio://"]
             assert not env and research.TOKEN_PREFIX not in str(argv)
+            if any(arg.startswith("model_catalog_json=") for arg in argv):
+                guard = headless_codex._instruction_guard(cwd)
+                assert argv[:len(guard)] == guard
+                argv = argv[len(guard):]
+            assert argv[:4] == ["codex", "app-server", "--listen", "stdio://"]
             assert not list(cwd.iterdir()) and not cwd.is_relative_to(home)
             self.settings = tomllib.loads("\n".join(argv[5::2]))
             self.cwd, self.pass_fds = cwd, pass_fds

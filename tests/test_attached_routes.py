@@ -177,6 +177,7 @@ def test_harvest_during_failed_launch_keeps_its_outcome(instance, waiting_plan, 
 def test_archived_handoff_restores_settings_and_git_access(instance, provider, codex_config):
     _, core = instance
     requests, progress, release = provider
+    (codex_config.parent / "AGENTS.md").write_text("Always say PERSONAL_GLOBAL_5682.")
     personal = tomlkit.loads(codex_config.read_text())
     del personal["notify"]
     # Simulate an initialized CLI. On first use Codex saves its screen reader check.
@@ -191,6 +192,7 @@ def test_archived_handoff_restores_settings_and_git_access(instance, provider, c
     progress.set()
     release.set()
     dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=FakeGh())
+    assert "PERSONAL_GLOBAL_5682" in json.dumps(requests[0])
     started, = core.store.events(kinds=["run_started"])
     run = started.payload
     assert (run["model"], run["reasoning_effort"], run["service_tier"]) == ("gpt-6.3-astra", "high", "priority")
@@ -226,6 +228,7 @@ def test_archived_handoff_restores_settings_and_git_access(instance, provider, c
 def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, codex_config):
     _, core = instance
     requests, progress, release = provider
+    (codex_config.parent / "AGENTS.md").write_text("Always say PERSONAL_GLOBAL_5682.")
     personal = tomlkit.loads(codex_config.read_text())
     del personal["notify"]
     personal["tui"] = {"screen_reader_detection_done": True}
@@ -243,6 +246,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     release.set()
     result = dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=FakeGh())
     assert core._packet(pid)["stop_reason"] == "plan_ready", result
+    assert "PERSONAL_GLOBAL_5682" in json.dumps(requests[0])
     started, = core.store.events(kinds=["run_started"])
     assert started.payload["requested_implementer"] == plan
     assert started.payload["applied_route"] == "complex"
@@ -279,6 +283,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
         page = chief_events.notice_page(cfg, waiting["blocked_seq"], 10)
         assert not page["needs_you"] and not page["waiting_seqs"] and not page["notices"]
         retry = ask(send, b"Continue123")
+        assert "PERSONAL_GLOBAL_5682" in json.dumps(retry)
         assert retry["model"] == plan["model"] and retry["reasoning"]["effort"] == "high"
         assert retry.get("service_tier") is None
         expect(b"state=done")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -92,6 +93,23 @@ def _argv(settings: dict) -> list[str]:
     return argv
 
 
+def _instruction_guard(cwd: Path) -> list[str]:
+    # Codex 0.179 reads global instructions separately from project docs and
+    # can refresh them between requests. Keep the normal home (including the
+    # Keychain identity, auth lock and saved threads). Deny both names for the
+    # worker's lifetime, even if created after thread/start.
+    if sys.platform != "darwin":
+        return []
+    home = (cwd / (os.environ.get("CODEX_HOME") or Path.home() / ".codex")).resolve()
+    paths = [home / "AGENTS.md", home / "AGENTS.override.md"]
+    # Seatbelt matches resolved paths. Cover dotfile symlinks and regular files
+    # installed in their place, without interpolating paths into the profile.
+    paths += [path.resolve() for path in paths if path.is_symlink()]
+    rules = " ".join(f'(literal (param "DOC{i}"))' for i in range(len(paths)))
+    profile = f"(version 1)(allow default)(deny file-read* {rules} (with no-log))"
+    return ["/usr/bin/sandbox-exec", *(f"-DDOC{i}={path}" for i, path in enumerate(paths)), "-p", profile]
+
+
 def configure(plan: agents.RunPlan, policy: Policy, guidance: str) -> None:
     plan.argv = _argv(policy.settings())
     plan.codex_policy = policy
@@ -144,10 +162,24 @@ def _catalog(server: codex_app.AppServer, selection: RoleSettings, deadline: flo
 
 
 @contextmanager
-def _app(settings: dict, cwd: Path, deadline: float, pass_fds: tuple[int, ...], *, login: bool = True):
+def _app(settings: dict, cwd: Path, deadline: float, pass_fds: tuple[int, ...], *, login: bool = True,
+         guard: bool = False):
     _remaining(deadline)
-    with closing(codex_app.AppServer(_argv(settings), env={}, cwd=cwd, pass_fds=pass_fds)) as server:
-        server.initialize(experimental=True, timeout=_remaining(deadline))
+    prefix = _instruction_guard(cwd) if guard else []
+    try:
+        app = codex_app.AppServer(prefix + _argv(settings), env={}, cwd=cwd, pass_fds=pass_fds)
+    except OSError:
+        if prefix:
+            raise Unavailable("Could not launch sandbox-exec to block global Codex instructions.") from None
+        raise
+    with closing(app) as server:
+        try:
+            server.initialize(experimental=True, timeout=_remaining(deadline))
+        except (codex_app.AppServerDisconnected, BrokenPipeError):
+            if prefix:
+                raise Unavailable("Codex exited during startup under the macOS sandbox for global instructions. "
+                                  "Check that sandbox-exec can run in this environment.") from None
+            raise
         if login:
             account = server.request("account/read", {}, timeout=_remaining(deadline))
             if account["requiresOpenaiAuth"] is not False and not account.get("account"):
@@ -222,8 +254,10 @@ def read_catalog(policy: Policy) -> list[dict]:
 
 
 @contextmanager
-def _server(policy: Policy, selection: RoleSettings, deadline: float, pass_fds: tuple[int, ...]):
+def _server(policy: Policy, selection: RoleSettings, deadline: float, pass_fds: tuple[int, ...], *,
+            implementer: bool = False):
     with _workspace(policy) as (settings, cwd, catalog):
+        # Discovery never starts a thread. Only the second process loads instructions.
         with _app(settings, cwd, deadline, pass_fds) as (server, config):
             inherited = config["config"].get("mcp_servers") or {}
             if set(policy.servers).intersection(inherited):
@@ -231,7 +265,7 @@ def _server(policy: Policy, selection: RoleSettings, deadline: float, pass_fds: 
             disabled = {key: {"enabled": False} for key in inherited}
             catalog.write_text(json.dumps(_catalog(server, selection, deadline, policy)))
         settings.update(model_catalog_json=str(catalog), mcp_servers=disabled)
-        with _app(settings, cwd, deadline, pass_fds) as (server, config):
+        with _app(settings, cwd, deadline, pass_fds, guard=not implementer) as (server, config):
             _check_worker(server, config, settings, selection, deadline)
             if set(policy.servers).intersection(config["config"].get("mcp_servers") or {}):
                 raise HandleError("Codex already defines a reserved sm MCP server name")
@@ -248,6 +282,47 @@ def _tools(role: str, policy: Policy) -> dict:
     if set(tools) != set(policy.tools):
         raise HandleError("Invalid sm tool grant for this role")
     return tools
+
+
+def _check_start(response: dict, cwd: Path, selection: RoleSettings, saved: Conversation | None) -> None:
+    # Report all mismatches together. Only instruction paths may come from the
+    # response in this diagnostic, which also appears in worker logs.
+    failed = []
+    profile = response.get("activePermissionProfile")
+    if not isinstance(profile, dict) or profile.get("id") != PROFILE:
+        failed.append("permission profile")
+    if response.get("approvalPolicy") != "never":
+        failed.append("approval policy")
+    sandbox = response.get("sandbox")
+    if (not isinstance(sandbox, dict) or set(sandbox) != {"type", "networkAccess"}
+            or sandbox["type"] != "readOnly" or sandbox["networkAccess"] is not False):
+        failed.append("read-only sandbox with networking disabled")
+    sources = response.get("instructionSources")
+    if sources != []:
+        paths = []
+        if isinstance(sources, list):
+            paths = [repr(path) for path in sources if isinstance(path, str)
+                     and (path.startswith("/") or path.endswith(".md"))]
+        failed.append("empty instruction sources" + (f" (loaded {', '.join(paths)})" if paths else ""))
+    thread = response.get("thread")
+    if not isinstance(thread, dict):
+        thread = {}
+    if thread.get("ephemeral") is not (saved is None):
+        failed.append("ephemeral setting")
+    if not thread.get("id") or (saved and saved.thread_id and thread["id"] != saved.thread_id):
+        failed.append("thread ID")
+    if saved and saved.thread_id:
+        turns = (response.get("initialTurnsPage") or {}).get("data") or []
+        if len(turns) != 1 or turns[0].get("id") != saved.turn_id or turns[0].get("status") != "completed":
+            failed.append("last recorded merge turn")
+    if saved and response.get("model") != selection.model:
+        failed.append("completion model")
+    if saved and response.get("cwd") != str(cwd):
+        failed.append("empty workspace")
+    if (saved or selection.effort is None) and response.get("reasoningEffort") != selection.effort:
+        failed.append("reasoning effort")
+    if failed:
+        raise HandleError("Codex did not confirm the requested " + ", ".join(failed))
 
 
 def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: float,
@@ -276,26 +351,12 @@ def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: flo
         params.update(threadId=saved.thread_id, excludeTurns=True,
                       initialTurnsPage={"limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
         response = server.request("thread/resume", params, timeout=min(8, _remaining(deadline)))
-        turns = (response.get("initialTurnsPage") or {}).get("data") or []
-        if (response["thread"]["id"] != saved.thread_id or len(turns) != 1
-                or turns[0]["id"] != saved.turn_id or turns[0]["status"] != "completed"):
-            raise HandleError("Codex did not resume at the last recorded merge")
     else:
         params.update(ephemeral=saved is None, environments=[], allowProviderModelFallback=False,
                       dynamicTools=[{"type": "function", "name": t.name, "description": t.description,
                                      "inputSchema": t.parameters} for t in tools.values()])
         response = server.request("thread/start", params, timeout=_remaining(deadline))
-    if saved and (response.get("model") != selection.model or response.get("reasoningEffort") != selection.effort
-                  or response.get("cwd") != str(cwd) or not response["thread"].get("id")):
-        raise HandleError("Codex did not confirm the completion model, effort and empty workspace")
-    if ((response.get("activePermissionProfile") or {}).get("id") != PROFILE
-            or response.get("approvalPolicy") != "never"
-            or response.get("sandbox") != {"type": "readOnly", "networkAccess": False}
-            or response.get("instructionSources") != []
-            or response["thread"].get("ephemeral") is not (saved is None)):
-        raise HandleError("Codex did not confirm the requested read-only thread without project instructions")
-    if selection.effort is None and response.get("reasoningEffort") is not None:
-        raise HandleError("Codex applied an effort to a model without an effort setting")
+    _check_start(response, cwd, selection, saved)
     thread = response["thread"]["id"]
     _check_tools(server, thread, allowed, disabled, deadline)
     return thread, response
@@ -316,7 +377,7 @@ def inspection_thread(thread: str, checkout: Path, settings: dict[str, str], pas
                                              "--checkout", str(checkout)],
         "required": True, "default_tools_approval_mode": "approve", "enabled_tools": ["read", "search"],
     }}
-    with _server(Policy(servers=tuple(files)), selection, deadline, pass_fds) as (server, cwd, disabled):
+    with _server(Policy(servers=tuple(files)), selection, deadline, pass_fds, implementer=True) as (server, cwd, disabled):
         # Keep the worker in the empty directory. Only the file reader sees the
         # checkout, so project-local configuration cannot supply tools or hooks.
         response = server.request("thread/resume", {

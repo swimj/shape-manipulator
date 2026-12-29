@@ -14,9 +14,9 @@ from .store import Store, utc_iso
 # time horizon, since the number and size of merges vary by project.
 COMPACT_LIMIT = 48_000
 TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "output_tokens")
-# Codex can replay the original developer instructions on the first resume.
-# Bump when a saved thread must not carry older guidance into the next merge.
-INSTRUCTIONS_VERSION = 1
+# A resume can replay instructions from history. Only continue conversations
+# started with global instruction reads blocked for the whole turn.
+INSTRUCTIONS_VERSION = 2
 
 
 @dataclass(frozen=True)
