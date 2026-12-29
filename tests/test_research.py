@@ -61,6 +61,8 @@ def test_research_instructions_match_grants(instance, configured):
         return HANDLES.keys() & set(re.findall(r"\w+", guidance))
 
     assert mentioned_handles(thread) == set(plan.mcp_servers["sm_research"]["enabled_tools"]) - {"research_report"}
+    for prompt in (thread, investigator["prompt"], claude["prompt"], codex, launch.prompt):
+        assert all(term in prompt for term in ("pr_checks(notice_seq=", "history=true", "log=true", "attempt"))
     assert all(name not in thread for name in ("packet_files", "chief-code", "service/logs"))
     assert "pinned to the opening commit base-sha" in thread and "attachment metadata only" in thread
     for guidance, tools in (
