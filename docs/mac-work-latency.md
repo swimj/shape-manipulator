@@ -103,12 +103,44 @@ behave differently.
    after 20 seconds press ⌘R and note the Updated time.
 2. Try ⌘R after 10 seconds idle, then twice more as each read finishes.
    Choose **Preferences → Copy Connection Log**, then Cancel.
-3. Match times to `read snapshot ok in … ms` and `updates` lines.
-   Repeated `dropped silent` entries with `bytes, no events` alongside fast
-   reads point to stream trouble. Slow manual reads implicate the request path.
-   A penalty only after idle warrants measuring connection setup. The
-   [log](../macos/ConnectionLog.swift#L108) omits project IDs, individual
-   stream event arrivals, POSTs and handshake timings.
+3. Match the times to `read snapshot`, `work change` and `updates` lines.
+   An action such as `action go` and a follow-up `receipt go` are separate
+   requests. A timeout leaves the outcome of the action open until the
+   receipt comes back. Repeated `dropped silent` entries with `bytes, no events`
+   alongside quick reads point to stream trouble.
+
+Read one request at a time. The numbers below are illustrative milliseconds.
+
+| What you see | Where to look |
+| --- | --- |
+| New connection, connect 2,400 of 3,000 | Connection setup, including TLS |
+| Reused, first byte 2,800, mini 100 | A slow round trip or buffering on the path |
+| Reused, transfer 3,000, mini 80 | Response transfer |
+| Mini 4,000, sm wait 3,800 | A busy worker, project writer or other sm work |
+| Mini 12,000, GitHub/Git 11,500 | Git operations or live PR checks |
+| Mini 3,000, processing 2,900 | Work inside the service outside the measured waits |
+
+**First byte** runs from the end of sending to the start of the reply.
+It overlaps the mini’s work. Only the three parts inside **mini** add up
+to that total. **Network** subtracts mini time from total request time,
+so it can include scheduling on the Mac, uploads and proxy delays. Proxy
+use alone doesn’t establish a cause. Missing metrics appear as unknown.
+Stream opens can gain connection details when the stream closes.
+A Chief message measures delivery through acknowledgement, excluding
+the time Chief spends answering.
+
+**Work change** estimates the age of the newest recent event outside app
+actions when visible Work applies it. The mini measures age on its own
+clock. The Mac adds response transfer and time to apply the snapshot.
+This misses travel to the first byte and physical display time. A batch
+can include older changes. A high age after being offline can accompany
+a fast request and never triggers a slow-request hint.
+
+The [local log](../macos/ConnectionLog.swift) holds 600 events. At the
+buffered trial rate of 67 requests in about 150 seconds, 200 rows would
+cover under eight minutes before stream events and change ages. The larger
+limit allows about 22 minutes at that request rate, less during bursts or
+with more projects. Copy it soon after a slowdown.
 
 ## Reproduce on a Mac
 

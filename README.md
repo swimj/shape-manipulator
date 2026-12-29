@@ -1395,9 +1395,19 @@ the mini. A problem loading one project is reported separately.
 Choose **Preferences → Copy Connection Log** to see when the update and
 Chief streams connected or dropped, how long each lasted and the reason.
 The log distinguishes no body bytes, bytes without events and a stream
-that delivered events before stopping. It shows read times in milliseconds.
-The last 200 entries stay on this Mac across launches. The log omits
-addresses, project names, proxy details, credentials, contents and raw errors.
+that delivered events before stopping. Each HTTPS request has its own
+line, including actions, receipt checks and Chief requests. The last 600
+entries stay on this Mac across launches. The log omits addresses, project
+names, IDs, proxy identity, credentials, contents and raw errors.
+
+For a slow request, compare the total with **mini**. Its breakdown shows
+time waiting for sm, GitHub or Git, and processing. **Network** is a rough
+estimate that includes delays on the Mac. Check connection setup, reuse,
+proxy use, first byte and transfer for clues. An older mini shows as
+**mini unknown**. When one cause clearly dominates a request you’re waiting
+for, the project toolbar briefly says **Slow connection** or **Slow on the mini**.
+A separate **work change** line estimates the age of an outside change
+when Work showed it. See [how to read the log](docs/mac-work-latency.md#a-few-minutes-on-the-distant-laptop).
 
 Use **Connection** and **Apply** to switch Chief chat, reads and changes between
 the client service and SSH. The sign-in, selection, saved views and Inbox history

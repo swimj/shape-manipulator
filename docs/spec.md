@@ -153,6 +153,26 @@ attachment downloads or general command interface. Pairing, static app files
 and the fixed `GET /v1/health` service and protocol check need no sign-in.
 They contain no project information.
 
+#### Native request timing
+
+Return optional `Server-Timing` on native v1 replies, including errors and
+stream opens. Use only fixed labels and integer millisecond durations.
+Measure from request handling to reply preparation with a monotonic clock,
+excluding request body reception. Split `mini` into disjoint parts.
+
+* `sm` counts waits for read and catalog slots, the project action and chat
+  queues, worker admission, the harvester and project writer, server restart
+  and hosted Chief attachment or command acknowledgement.
+* `git` counts Git and GitHub commands for a rebase and live landing checks.
+* `processing` is the remainder. Deduct the two waits after rounding so the
+  parts sum to the total. Stop at the response, even if work continues.
+
+For snapshots, add `age` for the newest recent event outside the shared
+`human:app` actor. Compute it from that event's timestamp and the mini's
+wall clock at reply. Omit it without a usable timestamp. Never query again
+for timing. Keep timing out of bodies, receipts, events and phone replies.
+A measurement failure must leave the response usable.
+
 #### Phone web app
 
 Reserve the [Service hostname](#transport-and-device-sign-in) for sm on
@@ -4046,16 +4066,39 @@ reads and interrupted replay across resets. The candidate must reopen the
 latest release’s paired device, grants and saved cursor, catch up and receive
 new live notices. A skipped scenario blocks release.
 
-**Preferences → Copy Connection Log** copies the last 200 events for
-service streams and reads on this Mac. Keep them across launches in
+**Preferences → Copy Connection Log** copies the last 600 service events on
+this Mac. Keep them across launches in
 `Application Support/Shape Manipulator/Connections/history.json` (0600,
-directory 0700). Record time, stream, connect, drop, failed attempt or
-intentional close, a fixed reason and elapsed seconds up or down when
-known. Distinguish no response bytes, bytes without a complete event and
-events followed by silence. Record ordinary read kind, outcome and elapsed
-milliseconds. Accept saved rows without these fields. Exclude addresses,
-identifiers, credentials, proxy details, request and response contents and
-raw errors from both file and clipboard. Keep the log local.
+directory 0700). Record stream connect, drop, failed attempt or intentional
+close, a fixed reason and elapsed seconds up or down when known. Distinguish
+no response bytes, bytes without a complete event and events followed by silence.
+
+Record one row per HTTPS attempt, including failures, cancellation, sign-in,
+reads, actions, chat commands and stream opens. Distinguish receipt lookups
+from submissions. Use a monotonic total through receipt and a fixed outcome.
+Use the final URLSession transaction for connection setup, reuse, proxy use,
+request end to first response byte and response transfer. For streams time
+opening only and fill in available metrics on close. Include the
+[native timing](#native-request-timing) breakdown. Mark missing or invalid
+measurements unknown. Label total less mini time as approximate network time.
+Allow old rows without timings. Persist asynchronously without holding up
+requests. Keep only fixed words, flags, times and numbers. Exclude addresses,
+identifiers, credentials, proxy identity, contents and raw errors from file
+and clipboard. Keep the log local.
+
+When visible Work applies a snapshot in the same history and its newest
+outside event exceeds the previous sequence, record its approximate age
+separately. Add transfer and elapsed time from receipt to application to the
+mini's age. Never subtract clocks across machines. A stale view on startup,
+wake or reconnection supplies no evidence of a slow request.
+
+For a successful request the user is waiting on lasting at least two seconds,
+show **Slow on the mini** if the mini accounts for at least three quarters.
+Show **Slow connection** if the mini accounts for at most one quarter and
+observed setup, first-byte wait beyond mini time and transfer explain at
+least three quarters. Stay quiet on ambiguous evidence. Use the freshness
+line for six seconds without changing focus or gating controls. Clear the
+hint on sleep and pairing reset. Keep automatic refreshes out of it.
 
 Offer one dismissible buffering hint across both streams when two
 consecutive silent responses on one stream advertised pings, indicated
