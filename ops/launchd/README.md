@@ -49,6 +49,10 @@ recorded merges and looks for passes that resolve failures. It uses its own
 lock and needs the same project `gh` login as harvest. Run
 `sm -i <project> check-merges` for a manual pass.
 
+The `collect` job checks [approved app collections](../../docs/collections.md)
+every five minutes. Run `sm -i <project> collect` for a manual pass. Both paths
+lock each list independently and confirm saved entries with the app.
+
 The shaper checks for signals every minute and after server writes. Its custodial pass runs daily. Upgrading an instance with the old three-hour default installs the daily job. A custom legacy interval carries over. Set `policy.shaper_custodial_interval_hours` to override it.
 
 The same minute job checks the chief's next sync time. An elapsed appointment sends one

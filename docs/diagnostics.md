@@ -5,6 +5,10 @@ threads can ask sm to query a deployed app. This works independently of the
 [managed service](service.md). The agent sees the answer, so choose data you
 are comfortable sharing with the model and its session history.
 
+To send entries and screenshots to the Inbox, declare an
+[app collection](collections.md) in the same file. Collections have separate
+private approval and are excluded from diagnostic tools.
+
 ## 1. File a normal project packet
 
 Agree with Justin on the question, the smallest useful answer and safe query

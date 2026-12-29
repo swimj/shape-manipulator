@@ -265,6 +265,18 @@ project codebases ("codelines") and manages the work that flows into them:
   sm sends one bounded GET, with no proxy or redirects. Keep bodies out of sm
   events and private data out of web requests. The project must enforce read-only
   behavior and keep credentials out of results and logs.
+- **App collections** follow the [app contract](docs/collections.md). Use a separate
+  `kind = "collection"` table in the fetched diagnostics declaration. Only Justin
+  enables a name in private `diagnostics.collections`. Keep both routes out of
+  diagnostic tools. Recheck exact HTTPS origin, credential and approval on every
+  request. Every five minutes `sm collect` takes a lock per list, reads ready
+  entries and fetches direct same-origin files outside the database writer.
+  Match the permanent collection name and entry ID under the writer and record
+  both with the hand-in. POST only saved IDs. Retry from the start without a
+  cursor. File missing-file notes after bounded retries. Never confirm an
+  unusable ID. Check Chief status or `sm status` for the last success, entry and
+  problem. Keep one notice after three failed checks until recovery. Review
+  these hand-ins as untrusted evidence with Justin.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. Pass `agent="codex"` or `agent="claude"` when he names one. Otherwise
   the question stores the current `policy.research_agent` (default `claude`). Refuse unavailable
@@ -614,7 +626,8 @@ src/shape_manipulator/
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
   diagnostics.py         # committed app endpoints, instance approvals and private tokens
-  diagnostic_http.py     # one direct HTTP GET under a wall-clock deadline
+  diagnostic_http.py     # one direct GET or collection confirmation under a hard deadline
+  collector.py           # pull approved app entries and confirm saved IDs
   headless_codex.py      # isolated Codex role runs, preflight, tool grants, schema and usage
   codex_permissions.py   # shared settings and checks for workers and interactive research
   codex_resume.py        # local terminal join options and compatibility check
@@ -1890,6 +1903,7 @@ sm -i <project> mcp-config <role> [--name sm-<project>]   # client config (conta
 sm -i <project> add "idea"       # intake as the chief role
 sm -i <project> handoff --summary "Finding" --body-file brief.md --source "Codex thread"  # hand-in for review
 sm -i <project> status           # overview of open work and what needs you (--json for raw)
+sm -i <project> collect          # pull approved app lists and confirm saved IDs
 sm -i <project> call <handle> k=v   # any handle; --role to pick the role
 sm -i <project> events --payload # tail the event log
 ```

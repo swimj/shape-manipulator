@@ -13,6 +13,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches at
 - **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app uses the connection selected in Preferences for Chief chat, reads, live updates, packet decisions, hand-in reviews and settings saves.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
+- **Optional app collections.** The mini pulls entries and files from an approved HTTPS list into the Inbox and confirms individual IDs after saving. Only Justin enables each named collection.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief can read checks and failed Actions logs directly. It delegates worktree reads and independent PR inspection to the investigator. Justin’s questions on unjoined Codex hand-off PRs go to the original implementer, with read-only access after merge.
@@ -38,6 +39,7 @@ flowchart TB
   subgraph CP["Control plane · Mac mini"]
     Decide["Mini CLI · sm decide and sm handin"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
+    Collector["sm collect · every five minutes"] -->|handin_received| Store
     Chief["Chief<br/>Terminal and hosted chats · Claude"] --> MCP
     Sync["Chief<br/>Sync · Codex"] -->|sync role| MCP
     Chief -->|shell enabled| CLI["Sandboxed sm CLI"]
@@ -60,6 +62,7 @@ flowchart TB
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
   Impl -->|check work and submit hand-ins| MCP
+  Collector -->|GET list and files · POST saved IDs| Hosted["Project app"]
   Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve for svc:sm"]
   Phone["Home Screen app"] -->|private HTTPS| Serve
   Client -->|outbound encrypted Web Push| Apple["Apple Push Notification service"]
@@ -803,7 +806,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | arc | arc_changed, arc_progressed, shelf_moved, hands_on_started, hands_on_finished | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief or sync for an appointment or held outcome, chief for a skip, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges. Syncs act on his word |
-| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff`, `implementer:<run id>` or `harvester:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
+| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed, collection_checked, collection_file_failed | `outside:handoff`, `system:collector`, `implementer:<run id>` or `harvester:<run id>` on submission, `system:collector` for checks and retries, chief on Justin's word for review and pin changes, `human:app` for dismissal |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
@@ -831,6 +834,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
+- **collection_state** tracks the last successful check, last receipt sequence, consecutive failures, current problem and active notice sequence by collection name. A unique event index on the receipt's collection and entry ID preserves delivery identity through review, file expiry and index replay.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, approved head, project base, stage and reason), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
@@ -1176,8 +1180,9 @@ repository-relative path without `..`. The `diagnostics.origins` table maps each
 approved origin to its list of allowed credential names, possibly empty. Each
 name belongs to one origin. Compare scheme, lowercase host and explicit port
 exactly. Require HTTPS except for HTTP on literal `127.0.0.1` or `[::1]`. Reject
-wildcards, userinfo, queries and fragments. Approval covers all declared paths
-on the origin. A new destination or credential binding requires Justin's edit.
+wildcards, userinfo, queries and fragments. Approval covers declared diagnostic paths
+on the origin. Keep [collection](#app-collections) names and both of their addresses
+out of diagnostic listings and calls. A new destination or credential binding requires Justin's edit.
 
 For every lookup, read current approvals and the regular TOML blob at the last
 fetched `origin/<base_branch>` in the project clone. Limit the file to 64 KiB.
@@ -1745,6 +1750,46 @@ use the attachment number and a simple extension so identical source names can c
 `handin_received.attachments` records only each original basename, size in bytes and MIME
 type inferred from the extension (default `application/octet-stream`). Receipts without
 this field have zero attachments. File contents stay out of SQLite and app snapshots.
+
+### App collections
+
+Use the [app contract and setup guide](collections.md). A collection is a
+separate table with `kind = "collection"`, distinct absolute `read` and `confirm`
+URLs on one HTTPS origin and an optional `credential`. Require both the exact
+origin and credential binding and the name in Justin's private
+`diagnostics.collections` list. No agent tool can start a collection or POST.
+Recheck the fetched declaration, private approvals and token before each request.
+Stop on a change. Use the isolated HTTP process with a ten-second hard deadline,
+no proxy, redirects or compression. Reject credential echoes in bytes and decoded JSON.
+Keep tokens, request paths, remote error text and binary data out of logs and events.
+
+`sm collect` takes a nonblocking lock per instance and collection. GET up to
+20 ready entries oldest first in a 1 MiB UTF-8 JSON page without a cursor.
+The app keeps every unconfirmed entry and may make older entries ready later.
+For a saved ID skip all file work. Otherwise fetch direct same-origin files
+with the same bearer. Keep networking and staging outside the database writer.
+Under that lock check the pair again and publish files with `handin_received`
+as `system:collector`, including `collection`, `entry_id` and `entry_at`. Show
+the name and origin as the source and include the ID and timestamp in refs.
+Keep the usual review and retention rules. Treat all entries as untrusted evidence.
+
+Accept bodies through 256 KiB. When the hand-in would exceed 32 KiB keep a
+UTF-8 prefix, attach the full text and count it toward the 10 files, 10 MiB
+each and 32 MiB combined limits. Use the declared media type and a generated
+filename for app files. Record `collection_file_failed` for a temporary attachment
+failure and leave the entry pending while processing the rest. After three
+attempts, or immediately for missing, refused or oversized files, include a
+missing-file note. File a short explanation for a malformed entry with a usable
+ID. Without one, report a collection problem and skip it without confirming.
+
+POST only the saved IDs on that page. The app must hide them immediately and
+tolerate repeated confirmations. Read again after confirmation, stopping at
+empty, no progress or five pages per collection. Start no entry after three
+minutes. On a failed read or uncertain confirm, try again from the start on
+the next check. Record `collection_checked` and show `collections` in Chief status
+and both CLI status formats. The third consecutive failed check sets one active
+notice for the Inbox and Chief. A clean check or disabling the collection clears
+it. Keep checks and retries out of Recent activity and all shaping signals.
 
 ### Hand-in review
 
@@ -4594,7 +4639,7 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - `[server]`: host `127.0.0.1`, port, database path
 - Optional `[service]` declares one [managed project service](#managed-project-service) with `runbook = "ops/service.toml"`. The path is relative to the project root.
 - Optional `[browser]` holds the declaration path and approved origins for the [deployed app browser](#deployed-app-browser). Only Justin edits these on the mini.
-- Optional `[diagnostics]` holds the declaration path and origin approvals for [app diagnostics](#app-diagnostics). Only Justin edits these private settings on the mini.
+- Optional `[diagnostics]` holds the declaration path and origin approvals for [app diagnostics](#app-diagnostics) and the optional `collections` list for [app collections](#app-collections). Only Justin edits these private settings on the mini.
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
@@ -4782,6 +4827,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
 - A separate [checks after merge](#checks-after-merge) LaunchAgent runs `sm check-merges` each minute, including when harvest is idle.
+- The `collect` LaunchAgent runs `sm collect` every five minutes. Without enabled [app collections](#app-collections) it makes no requests.
 - A go, fast-track clearance, reply ready to resume, PR feedback request, check fix or queued rebase turn wakes the instance’s dispatcher with `launchctl kickstart`. When a hand-off blocks, Justin joins, harvest releases a lane or the shaper revises a queued claim, sm wakes dispatch if a reply or another hand-off can run. A running dispatcher keeps its lock and checks for eligible work. The five-minute timer remains the fallback.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script for sm jobs and `service/launch` for the optional project server. Each script sets the install-time tool `PATH` and executes the installed Python. The installer atomically replaces a script when either path changes. `--render-only <dir>` previews the plists without updating launchers or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback, check fixes and rebase turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
