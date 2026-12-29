@@ -64,6 +64,11 @@ def _feedback_notice(payload: dict) -> str | None:
 
 
 def wakes_chief(kind: str, payload: dict) -> bool:
+    if kind == "handin_received":
+        origin = payload.get("project_message")
+        return isinstance(origin, dict) and "answer" in origin
+    if kind == "project_message_result":
+        return payload.get("exhausted") is True
     if kind == "collection_checked":
         return payload.get("notify") is True
     if kind == "merge_check_failed":
@@ -140,6 +145,10 @@ FEED_LABELS = {
     "run_failed": "Run failed",
 }
 SERVICE_FAILURES = tuple(kind for kind in SERVICE_OUTCOMES if kind.endswith("_failed"))
+PROJECT_OUTCOMES = """(e.actor='system:project' AND (
+    (e.kind='handin_received' AND json_extract(e.payload,'$.project_message.answer') IS NOT NULL)
+    OR (e.kind='project_message_result' AND json_extract(e.payload,'$.exhausted')=1)))"""
+RESEARCH_NOTICES = ("research_finished", "research_thread_finished", "handin_received", "project_message_result")
 
 
 def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
@@ -159,13 +168,14 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
     sql = f"""
         SELECT e.seq, e.ts, e.kind, e.actor, p.handle, p.title, p.execution, e.subject,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished','merge_check_failed') OR e.kind LIKE 'service_%'
-                    THEN e.payload END AS detail,
+                    THEN e.payload WHEN e.kind='handin_received' THEN json_extract(e.payload,'$.project_message.answer') END AS detail,
                CASE WHEN e.kind='packet_proposed' THEN json_extract(e.payload,'$.go_on_clear') END AS fast,
                CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question
         FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
             e.kind IN ('packet_merged', 'sync_due', 'research_thread_finished') OR
+            {PROJECT_OUTCOMES} OR
             (e.kind='merge_check_failed' AND json_extract(e.payload,'$.notice_seq') IS NULL
              AND json_extract(e.payload,'$.prior_failure') IS NULL) OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
@@ -179,6 +189,12 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
 
 def notice_label(row: sqlite3.Row) -> str | None:
     kind = row["kind"]
+    if kind in ("handin_received", "project_message_result"):
+        if not re.fullmatch(r"hin_[0-9A-HJKMNP-TV-Z]{26}", row["subject"]):
+            return None
+        if kind == "project_message_result":
+            return "Project answer delivery stopped"
+        return handins.ANSWER_LABELS.get(row["detail"])
     if kind == "sync_due":
         return "Sync due"
     if kind == "research_thread_finished":
@@ -349,11 +365,11 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
                  if issue["kind"] in ("reply", "stop") and issue["key"])
     for row in db.execute(f"""
             SELECT e.seq, e.ts, e.kind, t.id, t.title, CASE WHEN ? THEN t.body ELSE substr(t.body, 1, 1200) END AS detail,
-                   t.packet_id, t.blocked_seq, NULL AS source_packet, NULL AS project_message
+                   t.packet_id, t.blocked_seq, NULL AS source_packet, NULL AS project_message, NULL AS problem
             FROM tensions t JOIN events e ON e.seq=t.created_seq WHERE t.state='open'
             UNION ALL
-            SELECT created_seq, received_at, 'handin_received', id, summary, source, NULL, NULL, source_packet, project_message
-            FROM {handins.WITH_SOURCE} WHERE state='pending'
+            SELECT pending_seq, received_at, 'handin_received', id, summary, source, NULL, NULL, source_packet, project_message, problem
+            FROM {handins.pending(db)}
             ORDER BY seq""", (full_questions,)):
         if (row["packet_id"], row["blocked_seq"]) in stops:
             continue
@@ -363,7 +379,7 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
         items.append({
             "seq": row["seq"], "ts": row["ts"], "kind": row["kind"], "project": project,
             "packet_id": None, "handle": None, "title": row["title"], "class": "needs_reply",
-            "line": "Shaper question" if question else f"Message from {message['sender']}" if message else "Hand-in",
+            "line": row["problem"] or ("Shaper question" if question else f"Message from {message['sender']}" if message else "Hand-in"),
             "detail": origin.get("source", row["detail"]), "reference": row["id"],
             **({"project_message": message} if message else {}),
             **({} if question else {"can_review": True}),
@@ -422,6 +438,11 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
             kind = row["kind"]
             if kind == "merge_check_failed" and row["seq"] not in waiting:
                 continue
+            if kind == "project_message_result" and db.execute("""
+                    SELECT 1 FROM project_messages a JOIN handins h ON h.id=a.answer_for
+                    WHERE a.id=? AND h.state='pending'""", (row["subject"],)).fetchone():
+                # Needs You already carries this event. Inbox uses the sequence as its row ID.
+                continue
             if not label or row["fast"]:
                 continue
             if kind == "run_blocked" and row["execution"] == "handoff":
@@ -437,8 +458,11 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 continue
             reply = (kind in DECISION_EVENTS or kind == "run_blocked" or
                      label in (feedback_reply.LABELS["needs_decision"], feedback_reply.FAILURE_LABEL))
-            if kind in ("research_finished", "research_thread_finished"):
+            if kind in RESEARCH_NOTICES:
                 label += f" · {row['subject']}"
+                # Use the existing Inbox update type for a remote research result.
+                if kind in ("handin_received", "project_message_result"):
+                    kind = "research_finished"
             items.append({
                 "seq": row["seq"], "ts": row["ts"], "kind": kind, "project": cfg.name,
                 "packet_id": row["subject"] if row["handle"] else None,
@@ -487,7 +511,7 @@ def notices(store: Store, after: int, through: int, sent: set[int] | None = None
             sent.add(row["seq"])
             if kind == "sync_due":
                 messages.append(f"sm event. {label}.")
-            elif kind == "research_thread_finished":
+            elif kind in ("research_thread_finished", "handin_received", "project_message_result"):
                 messages.append(f"sm event. {label} · {row['subject']}. See status.")
             else:
                 groups[label].append(row["subject"] if kind == "research_finished" else row["handle"])

@@ -100,8 +100,8 @@ def _requests(db: sqlite3.Connection, after: int):
              OR state IN ('failed','merge_blocked'))
         UNION ALL SELECT created_seq, 'Open tension', id, title, NULL FROM tensions WHERE state='open' AND created_seq>:after
         {checks}
-        UNION ALL SELECT created_seq, 'Hand-in', id, summary, coalesce(project_message, source_packet) FROM {handins.WITH_SOURCE}
-            WHERE state='pending' AND created_seq>:after
+        UNION ALL SELECT pending_seq, coalesce(problem, 'Hand-in'), id, summary, coalesce(project_message, source_packet)
+            FROM {handins.pending(db)} WHERE pending_seq>:after
         UNION ALL SELECT seq, 'Lesson proposal', '', outcome, NULL FROM lesson_proposals WHERE state='pending' AND seq>:after
         UNION ALL SELECT (SELECT max(seq) FROM events WHERE kind='sync_due'), 'Sync due', '', next_at, NULL
             FROM chief_sync WHERE due=1
@@ -168,7 +168,7 @@ def _outcomes(db: sqlite3.Connection, after: int):
                CASE WHEN e.kind='packet_merged' THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
-                    THEN e.payload END AS detail,
+                    THEN e.payload WHEN e.kind='handin_received' THEN json_extract(e.payload,'$.project_message.answer') END AS detail,
                CASE WHEN e.kind='pr_feedback_finished' AND p.feedback_question IS NOT NULL AND p.joined=0
                          AND p.state IN ('pr_open','merge_blocked')
                     THEN e.seq=(SELECT max(seq) FROM events WHERE subject=e.subject AND kind=e.kind)
@@ -178,7 +178,8 @@ def _outcomes(db: sqlite3.Connection, after: int):
         FROM events e LEFT JOIN packets p ON p.id=e.subject
         {handins.APP_REVIEW_JOIN}
         WHERE e.seq>? AND (e.kind!='item_added' OR (e.actor='human:app' AND h.id IS NOT NULL))
-              AND e.kind IN ({','.join('?' for _ in kinds)}) ORDER BY e.seq DESC""", (after, *kinds))
+              AND (e.kind IN ({','.join('?' for _ in kinds)}) OR {chief_events.PROJECT_OUTCOMES})
+              ORDER BY e.seq DESC""", (after, *kinds))
     recovery = None
     latest_service = True
     for row in rows:
@@ -208,7 +209,9 @@ def _outcomes(db: sqlite3.Connection, after: int):
         elif kind == "research_finished" and row["summary"] != "answered":
             yield Notice(seq, "Research stopped", subject, needs_justin=True)
         elif label := chief_events.notice_label(row):
-            if kind == "pr_feedback_finished":
+            if kind in ("handin_received", "project_message_result"):
+                yield Notice(seq, label, subject, needs_justin=kind == "project_message_result")
+            elif kind == "pr_feedback_finished":
                 yield Notice(seq, label, handle, title, bool(row["pending"]))
             else:
                 yield Notice(seq, label, subject, needs_justin="failed" in label)

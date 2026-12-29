@@ -32,7 +32,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Match, Route
 
-from . import agents, chief_events, chief_guidance, implementer_tools, project_context, research
+from . import agents, chief_events, chief_guidance, implementer_tools, inspection, project_context, research
 from .chief_pages import PAGED_READS, ChiefPages
 from .config import Config, load_for_server
 from .core import HANDLES, Caller, Core, HandleError, RoleError, available_handles
@@ -83,7 +83,7 @@ class RoleTokenVerifier:
             return Caller("research", f"research-thread:{row['subject']}", tool_grant=grant)
         if token.startswith(research.TOKEN_PREFIX):
             row = self.core.store.query_one("""
-                SELECT q.run_id, json_extract(e.payload, '$.read_tools') AS tools
+                SELECT q.run_id, q.message_id, json_extract(e.payload, '$.read_tools') AS tools
                 FROM research_questions q JOIN events e ON e.subject=q.id AND e.kind='research_started'
                 WHERE q.state='running' AND q.token_hash=? AND q.expires_at>?
                   AND json_extract(e.payload, '$.run_id')=q.run_id
@@ -93,8 +93,12 @@ class RoleTokenVerifier:
             # Assignments claimed before read grants were recorded have no diagnostics.
             reads = (json.loads(row["tools"]) if row["tools"] is not None else
                      [n for n in research.read_handles(self.cfg) if not n.startswith("diagnostic_")])
-            grant = research.recorded_reads(reads) | {"research_report"}
-            return Caller("research", f"research:{row['run_id']}", tool_grant=grant)
+            grant = research.recorded_reads(reads)
+            project = row["message_id"] is not None
+            if project:
+                grant &= research.PROJECT_READS
+            return Caller("research", f"research:{row['run_id']}", tool_grant=grant | {"research_report"},
+                          project_question=project)
         role = self.cfg.role_for_token(token)
         return Caller.for_role(role, run_id) if role else None
 
@@ -140,8 +144,8 @@ async def handin_arguments(ctx, call_next):
                 type="text", text="Supply only summary and body. sm identifies the source packet and run.")])
     if ctx.method == "tools/call" and (ctx.params or {}).get("name") == "project_send":
         args = ctx.params.get("arguments")
-        fields = {"request_id", "recipient", "reply_to", "summary", "body", "attachments"}
-        if not isinstance(args, dict) or set(args) - fields:
+        fields = {"request_id", "recipient", "reply_to", "summary", "body", "attachments", "question"}
+        if not isinstance(args, dict) or set(args) - fields or type(args.get("question", False)) is not bool:
             return CallToolResult(is_error=True, content=[TextContent(
                 type="text", text="Unexpected message fields. sm identifies the sending instance and thread.")])
     return await call_next(ctx)
@@ -166,7 +170,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         caller = caller_for(ctx)
         try:
             if name in PAGED_READS:
-                return await asyncio.to_thread(pages.read, core, caller, name, kwargs)
+                result = await asyncio.to_thread(pages.read, core, caller, name, kwargs)
+                return inspection.client_public(result, cfg) if caller.project_question else result
             return await asyncio.to_thread(agents.call_and_wake, core, cfg, caller, name, kwargs)
         except RoleError as exc:
             log.warning("refused %s for %s", name, caller.actor)
@@ -547,14 +552,16 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def project_send(ctx: Context, request_id: str, recipient: str | None = None,
                            reply_to: str | None = None, summary: str | None = None, body: str | None = None,
-                           attachments: list[str] | None = None) -> dict:
-        """Send a pending hand-in when Justin asks or his current intent clearly calls for it. No second approval.
+                           attachments: list[str] | None = None, question: bool = False) -> dict:
+        """Send a project message when Justin asks or his current intent clearly calls for it. No second approval.
         Never send on the strength of a record. Supply a fresh request_id (UUID), summary (one line, 280 chars),
         body (32 KiB), optional absolute Chief-readable paths (10 files, 10 MiB each, 32 MiB total) and either
         exact recipient or reply_to (received project hand-in ID). Retry with the same request_id alone.
+        For one researched answer use question=true on a new thread (16 KiB including summary and JSON).
+        Ordinary messages and replies wait for review. Answers appear in status and project_history.
         Tell Justin what went where and whether it arrived. [chief]"""
         return await call(ctx, "project_send", request_id=request_id, recipient=recipient, reply_to=reply_to,
-                          summary=summary, body=body, attachments=attachments)
+                          summary=summary, body=body, attachments=attachments, question=question)
 
     @registry.add_tool
     async def project_history(ctx: Context, id: str | None = None, after: int | str = 0,

@@ -9,13 +9,19 @@ import re
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import chief_copy, chief_reads, config, handin_files, handins, inspection, projector
-from .core import Caller, Core, HandleError, _handin_payload, _nonempty, _require, receive_handin
+from .core import (
+    Caller, Core, HandleError, _handin_payload, _nonempty, _require, queue_research, receive_handin, research_payload,
+)
 from .handin_files import Attachment
 from .ids import new_id
-from .store import Store, dumps
+from .store import Event, Store, dumps
+
+ANSWER_WINDOW = timedelta(days=1)
+WAITING = "Automatic answers are off. Your question is waiting for Justin in the receiving project's Inbox."
 
 
 @contextmanager
@@ -112,7 +118,7 @@ def projects(home: Path) -> list[str]:
         raise HandleError("Cannot list local sm instances") from None
 
 
-def _destination(core: Core, name: str) -> tuple[Path, Path]:
+def _destination(core: Core, name: str) -> tuple[Path, config.Config]:
     _require(name != core.instance_dir.name, "Cannot send a project message to itself")
     _require(name in projects(core.instance_dir), f"Unknown sm instance {name!r}. Use an exact name from project_list.")
     home = config.root().resolve() / name
@@ -126,7 +132,7 @@ def _destination(core: Core, name: str) -> tuple[Path, Path]:
     db = cfg.db_path
     _require(db.is_absolute() and not db.is_symlink() and db.is_file(), "Recipient database unavailable")
     _require(not db.samefile(core.store.path), "Cannot send a project message to itself")
-    return home, db
+    return home, cfg
 
 
 def received(store: Store, id: str, origin: dict) -> bool:
@@ -138,24 +144,42 @@ def received(store: Store, id: str, origin: dict) -> bool:
         FROM events WHERE subject=? AND kind IN ('handin_received','project_message_created')
     """, (id,))
     if not row:
+        if "answer" in origin:
+            # Don't disclose a result to a replacement instance with the same name.
+            parent = store.query_one("""
+                SELECT json_extract(e.payload,'$.project_message') AS origin
+                FROM project_messages m JOIN events e ON e.seq=m.created_seq
+                WHERE m.id=? AND m.request_id IS NOT NULL AND m.question_state IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM project_messages a WHERE a.answer_for=m.id)
+            """, (origin["reply_to"],))
+            _require(parent and json.loads(parent["origin"]) == {
+                "sender": origin["recipient"], "recipient": origin["sender"], "question": True,
+                "thread_id": origin["thread_id"], "reply_to": None,
+            }, "No matching project question at the destination")
         return False
     _require(row["actor"] == "system:project" and row["kind"] == "handin_received"
              and json.loads(row["origin"]) == origin, "Conflicting message receipt")
     return True
 
 
-def _deliver(core: Core, id: str, payload: dict) -> None:
+def _deliver(core: Core, id: str, payload: dict, *, check_only: bool = False) -> None:
     origin = payload["project_message"]
-    home, db = _destination(core, origin["recipient"])
+    _require(not core.store.in_transaction, "Project delivery cannot run inside another write")
+    _require(origin["sender"] == core.instance_dir.name, "The sending instance has changed")
+    home, cfg = _destination(core, origin["recipient"])
     # Opening a peer must never initialize it, upgrade it or run its workers.
-    with closing(Store(db, initialize=False)) as peer:
+    with closing(Store(cfg.db_path, initialize=False, timeout=0.25 if "answer" in origin else 5)) as peer:
         if received(peer, id, origin):
             return
+        _require(not check_only, "Answer delivery window expired")
         files = _copies(core.instance_dir, id, payload)
         refs = [f"Reply to {origin['reply_to']}"] if origin["reply_to"] else []
         receive_handin(peer, payload["summary"], handins.PROJECT_LABEL + origin["sender"],
                        payload["body"].encode(), refs, [], instance_dir=home, attachments=files,
-                       message_id=id, project_message=origin)
+                       message_id=id, project_message=origin, project_config=cfg)
+        if origin.get("question") and not cfg.policy["auto_answer_questions"]:
+            # The opt-out reply is ready now. The minute job covers a lost return trip.
+            deliver_answers(peer, home, question_id=id)
 
 
 def _saved(store: Store, request_id: str) -> sqlite3.Row | None:
@@ -185,7 +209,7 @@ def _reserve(core: Core, caller: Caller, id: str, payload: dict, files: list[Att
 
 
 def _prepare(core: Core, caller: Caller, request_id: str, recipient: str | None, reply_to: str | None,
-             summary: str | None, body: str | None, paths: list[str]) -> sqlite3.Row:
+             summary: str | None, body: str | None, paths: list[str], question: bool) -> sqlite3.Row:
     home = core.instance_dir
     sender = home.name
     _require(home.resolve() == config.root().resolve() / sender and sender in config.instances(include_unreadable=True),
@@ -193,11 +217,13 @@ def _prepare(core: Core, caller: Caller, request_id: str, recipient: str | None,
     _require(isinstance(request_id, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id)),
              "Use a fresh request_id of 1–128 letters, digits, underscores or hyphens")
     existing = _saved(core.store, request_id)
-    if not paths and all(v is None for v in (recipient, reply_to, summary, body)):
+    _require(type(question) is bool, "question must be true or false")
+    if not question and not paths and all(v is None for v in (recipient, reply_to, summary, body)):
         if existing is None:
             raise HandleError("Unknown request_id. Supply the message to start a new send.")
         return existing
     _require((recipient is None) != (reply_to is None), "Supply exactly one of recipient or reply_to")
+    _require(not (question and reply_to is not None), "Ask a question in a new thread with recipient")
     thread_id = None
     if reply_to is not None:
         parent = core.handin_get(caller, reply_to).get("project_message")
@@ -211,11 +237,17 @@ def _prepare(core: Core, caller: Caller, request_id: str, recipient: str | None,
                     _nonempty(body, "body").encode(), [], [])
     _require(isinstance(paths, list) and all(isinstance(p, str) for p in paths), "Expected a list of file paths")
     # Bind retries to the original arguments without storing the source paths.
-    fingerprint = hashlib.sha256(dumps([recipient, reply_to, summary, body, paths]).encode()).hexdigest()
+    args = [recipient, reply_to, summary, body, paths]
+    if question:
+        _question(summary, body)
+        args.append(True)  # Preserve the fingerprint of ordinary sends, including saved retries.
+    fingerprint = hashlib.sha256(dumps(args).encode()).hexdigest()
     if not existing:
         files = _attachments(core, caller, paths)
         id = new_id("hin")
         origin = {"sender": sender, "recipient": recipient, "reply_to": reply_to, "thread_id": thread_id or id}
+        if question:
+            origin["question"] = True
         payload = {"request_id": request_id, "project_message": origin, "summary": summary, "body": body,
                    "fingerprint": fingerprint}
         existing = _reserve(core, caller, id, payload, files)
@@ -225,10 +257,10 @@ def _prepare(core: Core, caller: Caller, request_id: str, recipient: str | None,
 
 
 def send(core: Core, caller: Caller, request_id: str, recipient: str | None, reply_to: str | None,
-         summary: str | None, body: str | None, attachments: list[str] | None) -> dict:
+         summary: str | None, body: str | None, attachments: list[str] | None, question: bool) -> dict:
     _require(not core.store.in_transaction, "Project delivery cannot run inside another write")
     try:
-        saved = _prepare(core, caller, request_id, recipient, reply_to, summary, body, attachments or [])
+        saved = _prepare(core, caller, request_id, recipient, reply_to, summary, body, attachments or [], question)
     except HandleError:
         raise
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -239,27 +271,106 @@ def send(core: Core, caller: Caller, request_id: str, recipient: str | None, rep
     origin = payload["project_message"]
     _require(origin["sender"] == core.instance_dir.name, "The sending instance has changed")
     if not saved["delivered"]:
-        error = None
-        try:
-            _deliver(core, id, payload)
-        except HandleError as exc:
-            error = str(exc)
-        except (OSError, ValueError, sqlite3.Error):
-            error = "Recipient or message files unavailable. Check access and the recipient database."
-        # Another caller may already have confirmed the same receipt. Never
-        # downgrade a confirmation, even when our own attempt failed.
-        try:
-            with core.store.transaction():
-                if not core.store.query_one("SELECT 1 FROM project_messages WHERE id=? AND delivered=1", (id,)):
-                    core.store.append("project_message_result", actor="system:project", subject=id,
-                                      payload={"delivered": error is None, "error": error})
-                else:
-                    error = None
-        except sqlite3.Error:
-            error = "Could not save the delivery result locally."
+        error = _attempt(core, id, payload)
         if error:
             raise HandleError(f"{error} Delivery unconfirmed for {id}. Retry with request_id={request_id}.")
     return {"id": id, "request_id": request_id, "delivered": True, **origin}
+
+
+def _attempt(core: Core, id: str, payload: dict, *, expired: bool = False) -> str | None:
+    error = None
+    try:
+        _deliver(core, id, payload, check_only=expired)
+    except HandleError as exc:
+        error = str(exc)
+    except (OSError, ValueError, sqlite3.Error):
+        error = "Recipient or message files unavailable. Check access and the recipient database."
+    # Another caller may already have confirmed the same receipt. Never
+    # downgrade a confirmation, even when our own attempt failed.
+    try:
+        with core.store.transaction():
+            row = core.store.query_one("SELECT delivered, error FROM project_messages WHERE id=?", (id,))
+            if row["delivered"]:
+                return None
+            result = {"delivered": error is None, "error": error}
+            if error and expired:
+                result.update(exhausted=True, error="Answer delivery unconfirmed after 24 hours. Automatic retries stopped.")
+            elif error and error == row["error"]:
+                return error
+            core.store.append("project_message_result", actor="system:project", subject=id, payload=result)
+    except sqlite3.Error:
+        return "Could not save the delivery result locally."
+    return error
+
+
+def _question(summary: str, body: str) -> dict:
+    return research_payload(body if summary == body else f"{summary}\n\n{body}")
+
+
+def receive_question(store: Store, receipt: Event, cfg: config.Config) -> None:
+    """Part of accepting a new receipt. Admission never launches an agent or contacts the sender."""
+    origin = receipt.payload["project_message"]
+    _require(receipt.actor == "system:project" and origin["reply_to"] is None and "answer" not in origin
+             and origin["thread_id"] == receipt.subject and origin["recipient"] == cfg.instance_dir.name,
+             "Expected a new question for this project")
+    if not cfg.policy["auto_answer_questions"]:
+        save_answer(store, receipt.subject, "waiting", WAITING)
+        return
+    question = _question(receipt.payload["summary"], receipt.payload["body"])
+    question.update(message_id=receipt.subject, agent=cfg.policy["research_agent"])
+    queue_research(store, "system:project", question)
+
+
+def save_answer(store: Store, question_id: str, state: str, body: str) -> None:
+    """Freeze the only return message in the transaction deciding the question's outcome."""
+    row = store.query_one(f"""
+        SELECT project_message, pinned, referenced_by, attachments FROM {handins.WITH_SOURCE} WHERE id=?
+    """, (question_id,))
+    parent = json.loads(row["project_message"])
+    _require(parent.get("question") is True and parent["thread_id"] == question_id and not parent["reply_to"],
+             "Expected a received project question")
+    origin = {"sender": parent["recipient"], "recipient": parent["sender"], "thread_id": question_id,
+              "reply_to": question_id, "answer": state}
+    # The colon keeps this key outside the Chief's request_id namespace.
+    payload = {"request_id": "answer:" + question_id, "project_message": origin,
+               "summary": handins.ANSWER_LABELS[state], "body": body}
+    if state == "answered" and row["attachments"]:
+        files = {"attachments": json.loads(row["attachments"]), "referenced_by": json.loads(row["referenced_by"])}
+        if deadline := handin_files.cleanup_deadline(datetime.now(UTC), state, row["pinned"], files):
+            payload["attachment_cleanup_at"] = deadline
+    store.append("project_message_created", actor="system:project", subject=new_id("hin"), payload=payload)
+
+
+def deliver_answers(store: Store, home: Path, *, question_id: str | None = None) -> None:
+    """Retry frozen replies only. At expiry check for a lost confirmation without sending again."""
+    core = Core(store, instance_dir=home)
+    for row in store.query("""
+        SELECT m.id, e.payload, e.ts FROM project_messages m JOIN events e ON e.seq=m.created_seq
+        WHERE m.answer_for IS NOT NULL AND m.delivered=0 AND m.exhausted_seq IS NULL
+          AND (? IS NULL OR m.answer_for=?) ORDER BY m.created_seq
+    """, (question_id, question_id)):
+        expired = datetime.now(UTC) >= datetime.fromisoformat(row["ts"]) + ANSWER_WINDOW
+        _attempt(core, row["id"], json.loads(row["payload"]), expired=expired)
+
+
+def question_status(store: Store, last_look: int, *, all_answers: bool = False) -> list[dict]:
+    """Keep waiting questions and delivery problems visible across research cursor advances."""
+    rows = store.query("""
+        SELECT q.id, q.question_state AS state, json_extract(e.payload,'$.project_message.sender') AS sender,
+               json_extract(e.payload,'$.project_message.recipient') AS recipient,
+               json_extract(e.payload,'$.summary') AS summary, json_extract(e.payload,'$.body') AS question,
+               r.id AS research_id, a.id AS answer_id, json_extract(reply.payload,'$.body') AS answer,
+               CASE WHEN a.exhausted_seq IS NOT NULL THEN 'failed' WHEN a.delivered THEN 'delivered'
+                    WHEN a.id IS NOT NULL THEN 'retrying' WHEN q.delivered THEN 'waiting' ELSE 'unconfirmed' END AS delivery,
+               coalesce(a.error, q.error) AS error,
+               coalesce(a.exhausted_seq, a.created_seq, q.created_seq)>? AS new_since_last_look
+        FROM project_messages q JOIN events e ON e.seq=q.created_seq
+        LEFT JOIN research_questions r ON r.message_id=q.id
+        LEFT JOIN project_messages a ON a.answer_for=q.id LEFT JOIN events reply ON reply.seq=a.created_seq
+        WHERE q.question_state IS NOT NULL AND (? OR q.question_state='waiting' OR a.delivered=0 OR a.created_seq>?)
+        ORDER BY coalesce(a.exhausted_seq, a.created_seq, q.created_seq) DESC
+    """, (last_look, all_answers, last_look))
+    return [dict(row, new_since_last_look=bool(row["new_since_last_look"])) for row in rows]
 
 
 def history(core: Core, id: str | None) -> list[dict]:
@@ -278,8 +389,14 @@ def history(core: Core, id: str | None) -> list[dict]:
     results = []
     for row in rows:
         entry = {"id": row["id"], "ts": row["ts"], "summary": row["summary"], **json.loads(row["origin"])}
+        if row["question_state"]:
+            entry["question_state"] = row["question_state"]
         if row["request_id"]:
-            entry.update(request_id=row["request_id"], delivered=bool(row["delivered"]), error=row["error"])
+            entry.update(delivered=bool(row["delivered"]), error=row["error"])
+            if row["answer_for"]:
+                entry["retries_stopped"] = bool(row["exhausted_seq"])
+            else:
+                entry["request_id"] = row["request_id"]
         else:
             entry["state"] = row["state"]
         if id is not None:
