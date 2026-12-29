@@ -1159,7 +1159,18 @@ to separate private files beside the catalog. Use those paths for the two
 overrides and remove the files with the catalog. Verify all five effective
 values with `config/read` on each start. Refuse any mismatch before starting a
 thread and name only the setting. Send the role's own guidance through
-`thread/start` or `thread/resume` for the run. Leave personal config and login intact.
+`thread/start` or `thread/resume` for the run.
+
+Keep the normal Codex home for provider settings, sign-in, token refresh and
+saved conversations. Codex 0.179.0 reads global instructions independently
+of `project_doc_max_bytes` and can refresh them during a turn. On the mini,
+launch the thread-owning app-server through macOS `sandbox-exec` for every
+background preflight, start and resume. Deny reads of `AGENTS.md` and
+`AGENTS.override.md` in `CODEX_HOME` (default `~/.codex`) and of their existing
+symlink targets for the lifetime of the worker. Leave the files in place.
+Never retry a failed sandbox launch without the restriction. Catalog discovery
+opens no thread. Keep normal instruction loading for unattended and attached
+implementers, including post-merge questions, and for interactive research.
 
 Disable model-supplied tools including code mode, patching and delegation.
 Disable the shell, project instructions, skills, environment access, hooks, apps,
@@ -1169,6 +1180,9 @@ threads for preflight, research, wiki compaction and one-shot completion. Only
 the tool-free Codex completion writer can start and resume a saved thread.
 Verify the requested model, effort, empty cwd, permission profile, approval policy,
 network denial, empty instruction sources and persistence on each start and resume.
+Refuse the thread before sending work if any check fails. Name every failed
+check together and show the paths of unexpected instruction sources. Keep
+file contents and other configuration values out of the error.
 Disable environments on the turn itself, including after resume.
 Verify the MCP inventory against the exact grant before the turn. Decline client
 requests except the role's registered dynamic tools for that thread and turn.
@@ -3684,7 +3698,8 @@ The latest completed record alone identifies the thread, last completed turn, mo
 instruction version, token totals and snapshot sequence. Require the same thread
 and latest completed turn before resuming. A missing or different instruction
 version, model change, missing thread, uncommitted extra turn or completion
-without `concerns` starts a new conversation from the recent seed. This keeps
+without `concerns` starts a new conversation from the recent seed. Only
+resume conversations created with global instruction reads blocked. This keeps
 the next turn from inheriting stale instructions. Limit resume to eight seconds
 and saved-thread attempts together to 60 seconds or half the completion budget,
 whichever is less. If memory fails or stalls, use the remaining time for a

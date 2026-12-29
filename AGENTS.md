@@ -2239,7 +2239,7 @@ Claude Code `2.1.353` and Python Agent SDK `0.2.194` (chief permissions)
 
 Codex app-server (the default implementer):
 
-- **Headless Codex (0.178.0).** Use `headless_codex.Policy` for role-specific tools,
+- **Headless Codex (0.179.0).** Use `headless_codex.Policy` for role-specific tools,
   web search, response limits and output schema. Verify the account and provider
   catalog. Start the worker with a private one-model catalog and an empty cwd.
   Model metadata can enable native tools even when the feature flags are off.
@@ -2255,6 +2255,16 @@ Codex app-server (the default implementer):
   context summary prompt beside the temporary catalog. Check all five values
   with `config/read` on each start. On a mismatch report only the key. Keep
   the normal Codex home and login. Send role guidance in `thread/start` and `thread/resume`.
+- For completion, wiki compaction and background research, run the thread-owning
+  app-server under macOS `sandbox-exec`, including settings checks and resumes.
+  Deny reads of `AGENTS.md` and `AGENTS.override.md` in `CODEX_HOME` (default
+  `~/.codex`) and their symlink targets. Codex can refresh these during a turn.
+  `project_doc_max_bytes=0` only disables project docs. Keep sign-in, refresh
+  and saved threads in the same home. Leave implementers, post-merge questions
+  and interactive research alone. Require empty `instructionSources` and report
+  unexpected paths and all failed checks without file contents or other values.
+  Run `uv run --frozen pytest tests/test_headless_codex.py` outside an agent
+  sandbox on the mini to verify Seatbelt and the model requests together.
 - Background research uses two scoped MCP servers. Enable live web search
   only for local questions. Repeat disabled entries in `thread/start`
   because its MCP table replaces the command-line override.
@@ -2266,7 +2276,8 @@ Codex app-server (the default implementer):
   Completion has no tools. Send the closed JSON schema in [`turn/start`](https://learn.chatgpt.com/docs/app-server#start-a-turn)
   and validate the final assistant message before cleaning the record.
   Both roles have web search off. Never retry with the other agent.
-- **Saved completion (0.179.0).** Confirm the empty cwd, model, effort, sandbox,
+- **Saved completion (0.179.0).** Only resume conversations created with global
+  instruction reads blocked. Confirm the empty cwd, model, effort, sandbox,
   instruction sources, MCP inventory and latest committed turn on resume.
   Disable environments again on `turn/start`. Send the packet as non-retained
   `toolOutput` so compaction can drop diffs. Use the completion compaction

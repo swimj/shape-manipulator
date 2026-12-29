@@ -238,7 +238,8 @@ def merged(handoffs, monkeypatch, archive_codex):
     server.events = []
 
     @contextmanager
-    def worker(policy, selection, deadline, pass_fds):
+    def worker(policy, selection, deadline, pass_fds, *, implementer):
+        assert implementer
         assert policy.servers == ("merged_files",) and not policy.web_search
         assert len(pass_fds) == 3 and all(os.fstat(fd) for fd in pass_fds)
         yield server, home, {"inherited": {"enabled": False}}

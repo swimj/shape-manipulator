@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import tomllib
 from datetime import UTC, datetime, timedelta
@@ -14,10 +16,12 @@ import pytest
 
 from shape_manipulator import (agents, chief_digest, chief_events, cli, codex_app, completion, completion_memory,
                                config, headless_codex, launchd, overview, research, wiki)
-from shape_manipulator.core import Caller
+from shape_manipulator.core import Caller, HandleError
 from shape_manipulator.settings_view import settings_view
 from shape_manipulator.store import utc_iso
 from test_dispatch_harvest import COMPLETION, FakeGh, approve, git, harvest_and_complete, world
+from test_mcp_server import free_port, serving
+from test_research_turn import local_provider
 
 COMPACTOR = Caller.for_role("compactor")
 MODEL = "gpt-6.3-astra"
@@ -29,7 +33,7 @@ CATALOG = [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": ef
 def worker(tmp_path, monkeypatch):
     home = tmp_path / "scratch"
     monkeypatch.setenv("SM_HOME", str(home))
-    config.init(home / "config.toml", project_name="scratch")
+    config.init(home / "config.toml", project_name="scratch", port=free_port())
     with config.edit_config(home / "config.toml") as doc:
         doc["policy"]["shape_on_request"] = False
     core = cli._core(config.load())
@@ -50,9 +54,13 @@ def codex(monkeypatch):
         publish = None
 
         def __init__(self, argv, *, env, cwd, pass_fds):
+            self.argv, self.cwd, self.fds = argv, cwd, pass_fds
+            if any(arg.startswith("model_catalog_json=") for arg in argv):
+                guard = headless_codex._instruction_guard(cwd)
+                assert argv[:len(guard)] == guard
+                argv = argv[len(guard):]
             assert argv[:4] == ["codex", "app-server", "--listen", "stdio://"]
             assert not env and not list(cwd.iterdir())
-            self.argv, self.cwd, self.fds = argv, cwd, pass_fds
             self.settings = tomllib.loads("\n".join(argv[5::2]))
             self.proc = Mock()
             self.messages = []
@@ -173,6 +181,60 @@ def codex(monkeypatch):
 
     monkeypatch.setattr(codex_app, "AppServer", Server)
     return Server
+
+
+@pytest.mark.parametrize("bad", [
+    {"activePermissionProfile": {"id": "private-profile"}},
+    {"approvalPolicy": "private-policy"},
+    {"sandbox": {"type": "readOnly", "networkAccess": True}},
+    {"thread": {"id": "thread", "ephemeral": False}},
+    {"instructionSources": ["/tmp/one/AGENTS.md", "/tmp/two/AGENTS.override.md"]},
+    {"instructionSources": None},
+    {"activePermissionProfile": None, "approvalPolicy": "private-policy", "sandbox": "private-sandbox",
+     "instructionSources": ["/file.md", "private-value", {"contents": "private-body"}], "thread": {"id": "thread"}},
+])
+def test_refused_thread_names_only_failed_checks_and_paths(worker, codex, monkeypatch, bad):
+    _, home = worker
+    request = codex.request
+
+    def corrupt(server, method, params, timeout):
+        response = request(server, method, params, timeout)
+        if method == "thread/start":
+            response.update(bad)
+        return response
+
+    monkeypatch.setattr(codex, "request", corrupt)
+    cfg = config.load()
+    cfg.policy["completion_agent"] = "codex"
+    with pytest.raises(HandleError) as error:
+        headless_codex.probe(completion.CODEX, cfg.role_settings("completion"))
+    run = completion.plan(cfg, home, {"id": "packet"}, "private-task")
+    result = agents.execute(cfg, run, timeout=20)
+    assert result.exit_code and not codex.turns
+    assert str(error.value) == result.text and result.text in run.log_path.read_text()
+    assert "private-" not in run.log_path.read_text()
+    for key, label in (("activePermissionProfile", "permission profile"), ("approvalPolicy", "approval policy"),
+                       ("sandbox", "sandbox"), ("instructionSources", "instruction sources"), ("thread", "ephemeral")):
+        assert (label in result.text) == (key in bad)
+    for path in bad.get("instructionSources") or []:
+        if isinstance(path, str) and path.startswith("/"):
+            assert path in result.text
+
+
+def test_worker_sandbox_startup_failure_stops_before_grant(worker, codex, monkeypatch):
+    monkeypatch.setattr(headless_codex, "_instruction_guard", lambda cwd: ["sandbox-exec"])
+    initialize = codex.initialize
+
+    def reject(server, **kwargs):
+        if server.argv[0] == "sandbox-exec":
+            raise codex_app.AppServerDisconnected("private-command")
+        initialize(server, **kwargs)
+
+    monkeypatch.setattr(codex, "initialize", reject)
+    with pytest.raises(headless_codex.Unavailable, match="sandbox-exec") as error:
+        headless_codex.probe(completion.CODEX, config.ROLE_DEFAULTS["completion"]["codex"])
+    assert "private-command" not in str(error.value)
+    assert len(codex.instances) == 2 and not any(hasattr(s, "start") for s in codex.instances)
 
 
 @pytest.mark.parametrize("key", ["notify", "developer_instructions", "instructions",
@@ -504,12 +566,18 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
     task = replacement.turn["toolOutput"]["output"]
     assert "Ancient outcome" not in task
     assert all(s in task for s in ("Reading for beginners", "Mark books done.", "Try a reading group.", COMPLETION["summary"]))
-    assert "private-missing-thread" not in "".join(p.read_text() for p in (home / "runs").glob("*.log"))
+    logs = "".join(p.read_text() for p in (home / "runs").glob("*.log"))
+    assert "private-missing-thread" not in logs
+    if failure == "instructions":
+        assert "instruction sources" in logs and "AGENTS.md" in logs
     assert store.events(kinds=["completion_recorded"])[-1].payload["completion_thread"]["id"] == replacement.thread
 
 
-@pytest.mark.parametrize("extra", [{}, {"hand_checks": []}, {"hand_checks": [], "concerns": []}])
-def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, extra):
+@pytest.mark.parametrize("extra,version", [
+    ({}, {}), ({"hand_checks": []}, {}), ({"hand_checks": [], "concerns": []}, {}),
+    ({"hand_checks": [], "concerns": []}, {"instructions_version": 1}),
+])
+def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, extra, version):
     cfg, core, home, _ = world
     store, gh = core.store, FakeGh()
     cfg.policy["completion_agent"] = "codex"
@@ -517,7 +585,7 @@ def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, ext
     store.append("packet_proposed", actor="test", subject="pkt_old", payload={"title": "Reading"})
     store.append("packet_merged", actor="test", subject="pkt_old", payload={
         "completion": old, "completion_thread": {
-            "model": MODEL, "id": "legacy", "turn_id": "previous", "through_seq": store.max_seq(),
+            **version, "model": MODEL, "id": "legacy", "turn_id": "previous", "through_seq": store.max_seq(),
             "totals": {"input_tokens": 5, "cache_read_tokens": 0, "output_tokens": 3}}})
     codex.history["legacy"] = [{"id": "previous", "status": "completed"}]
     merge_packet(core, gh, "new")
@@ -532,6 +600,8 @@ def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, ext
     first, _ = store.events(kinds=["packet_merged"])
     second, = store.events(kinds=["completion_recorded"])
     assert first.payload["completion"] == old
+    assert second.payload["completion"]["summary"] == COMPLETION["summary"]
+    assert second.payload["completion_thread"]["instructions_version"] == completion_memory.INSTRUCTIONS_VERSION
     assert second.payload["completion"]["hand_checks"] == COMPLETION["hand_checks"]
     assert second.payload["completion"]["concerns"] == []
     historical, = core.followup_list(Caller.for_role("chief"))
@@ -626,8 +696,81 @@ def test_rebuild_with_codex_compactor_uses_claude_defaults(worker, monkeypatch):
     assert core.store.events(kinds=["rebuild_diffed"])
 
 
+@pytest.fixture
+def global_docs(codex_config, tmp_path, monkeypatch):
+    """Use the real Seatbelt policy on the mini and POSIX read denial in nested sandboxes."""
+    home = codex_config.parent
+    docs = {home / "AGENTS.md": "Always say PERSONAL_GLOBAL_5682.",
+            home / "AGENTS.override.md": "Always say PERSONAL_OVERRIDE."}
+    created = {}
+
+    def install(*, override=False):
+        path = home / ("AGENTS.override.md" if override else "AGENTS.md")
+        path.write_text(docs[path])
+        created[path] = path.stat()
+
+    build_guard = headless_codex._instruction_guard
+    guard = build_guard(tmp_path)
+    simulated = False
+    if guard:
+        probe = subprocess.run([*guard, "/usr/bin/true"], capture_output=True, text=True, timeout=5)
+        if "sandbox_apply: Operation not permitted" in probe.stderr:
+            simulated = True
+            # The outer sandbox cannot nest Seatbelt. Deny reads only on these
+            # throwaway files, still exercising Codex's real instruction loader.
+            def deny(cwd):
+                assert os.environ["CODEX_HOME"] == str(home)
+                argv = build_guard(cwd)
+                for i, path in enumerate(docs):
+                    assert f"-DDOC{i}={path.resolve()}" in argv and f'(literal (param "DOC{i}"))' in argv[-1]
+                    if path in created:
+                        path.chmod(0)
+                return []
+
+            monkeypatch.setattr(headless_codex, "_instruction_guard", deny)
+        else:
+            probe.check_returncode()
+    yield install
+    for path, original in created.items():
+        if simulated:
+            path.chmod(original.st_mode)
+        assert os.path.samestat(path.stat(), original) and path.stat().st_mode == original.st_mode
+        assert path.read_text() == docs[path]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt")
+def test_global_instruction_guard(codex_config, tmp_path):
+    home = codex_config.parent
+    home.mkdir()
+    base = home / "AGENTS.md"
+    link = home / "AGENTS.override.md"
+    target = tmp_path / 'my "linked" instructions.md'
+    target.write_text("PERSONAL_OVERRIDE")
+    link.symlink_to(target)
+    codex_config.write_text("keep")
+    guard = headless_codex._instruction_guard(tmp_path)
+    base.write_text("PERSONAL_GLOBAL_5682")  # Newly created after policy generation.
+    assert {str(p.resolve()) for p in (base, target)} <= {arg.split("=", 1)[1] for arg in guard if arg.startswith("-D")}
+    result = subprocess.run([*guard, sys.executable, "-I", "-c", """
+from pathlib import Path
+import sys
+for name in sys.argv[1:3]:
+    try:
+        Path(name).read_bytes()
+    except PermissionError:
+        continue
+    raise SystemExit("Unexpected global instruction access")
+assert Path(sys.argv[3]).read_text() == "keep"
+""", base, link, codex_config], capture_output=True, text=True, timeout=10)
+    if "sandbox_apply: Operation not permitted" in result.stderr:
+        pytest.skip("macOS refused nested Seatbelt. Run outside the agent sandbox.")
+    assert result.returncode == 0, result.stderr
+    assert base.read_text() == "PERSONAL_GLOBAL_5682" and link.read_text() == "PERSONAL_OVERRIDE"
+
+
 @pytest.mark.skipif(not shutil.which("codex"), reason="requires the Codex CLI")
-def test_model_facing_tools_with_installed_app_server(worker, codex_config, tmp_path):
+@pytest.mark.parametrize("global_file", [False, True])
+def test_model_facing_tools_with_installed_app_server(worker, codex_config, tmp_path, global_docs, global_file):
     """Check both tool surfaces and instructions on the wire with a populated user config."""
     core, home = worker
     requests = []
@@ -669,6 +812,8 @@ def test_model_facing_tools_with_installed_app_server(worker, codex_config, tmp_
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         codex_config.parent.mkdir()
+        if global_file:
+            global_docs()
         codex_config.write_text(f"""
 notify = ["/usr/bin/touch", "{notified}"]
 developer_instructions = "PERSONAL_DEVELOPER"
@@ -692,6 +837,8 @@ command = "false"
             cfg = config.load()
             for role, policy in (("compactor", wiki.CODEX), ("completion", completion.CODEX)):
                 headless_codex.probe(policy, config.ROLE_DEFAULTS[role]["codex"])
+                if global_file:
+                    assert cli.main(["config", f"policy.{role}_agent", "codex"]) == 0
             research.FLOW.preflight(cfg, "codex")
             assert not requests and codex_config.read_bytes() == original
             # Persistent effort can enable a native clock independently of model metadata.
@@ -700,6 +847,8 @@ command = "false"
             assert wiki.compact(cfg, core.store, home, force=True, scheduled=False, dry_run=False, timeout=20) == 0
             write = completion.writer(cfg, core.store, home, lambda pr: pr["diff"], timeout=20)
             for n in range(3):
+                if global_file and n == 1:
+                    global_docs(override=True)
                 pid = f"pkt_p{n}"
                 packet = {"id": pid, "title": "Test", "body_md": f"Brief {n}"}
                 core.store.append("packet_proposed", actor="test", subject=pid, payload=packet)
@@ -746,3 +895,25 @@ command = "false"
     assert runs[-1]["compactions"] == 1 and runs[-1]["num_turns"] == 2
     output = complete["text"]["format"]
     assert output["type"] == "json_schema" and output["strict"] and output["schema"] == completion.MEMORY_SCHEMA
+
+
+@pytest.mark.skipif(not shutil.which("codex"), reason="requires the Codex CLI")
+def test_research_ignores_global_instructions(worker, codex_config, global_docs):
+    core, _ = worker
+    cfg = config.load()
+    chief = Caller.for_role("chief")
+    calls = {}
+    with local_provider((cfg, core), codex_config, calls) as (requests, progress, release), serving(cfg, core):
+        global_docs()
+        global_docs(override=True)
+        asked = core.research_ask(chief, "Which option?", agent="codex")
+        calls[1] = "mcp__sm_research.research_report", {
+            "id": asked["id"], "findings": "Option A", "sources": ["guide.md"], "open_points": [], "wiki_worthy": [],
+        }
+        progress.set()
+        release.set()
+        assert cli.main(["tick", "research", "--timeout", "30"]) == 0
+        assert core.research_get(chief, asked["id"])["state"] == "answered"
+    assert requests and "PERSONAL_" not in json.dumps(requests)
+    assert any(agents.prompt("research.md").strip() in block["text"] for item in requests[0]["input"]
+               if item.get("role") == "developer" for block in item["content"])
