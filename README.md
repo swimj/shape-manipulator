@@ -946,7 +946,18 @@ open parents once each and tells you about failed checks, waits and any PR
 it couldn't queue. For `k7 → m2 → q9`, approving `m2` lands `k7` then `m2`.
 Harvest rebases `q9` and leaves it open.
 
-In Mac Work, click **Land PR** and confirm once. In Terminal, run
+In Mac Work, click **Land PR**. You can confirm as soon as the sheet opens
+if sm has recorded the PR and each open parent’s commit. The sheet shows
+those commits and known failed checks while it looks up live details.
+If the PR list or a commit changes, review the updated list before confirming.
+A missing commit or an older mini requires the lookup first.
+
+The mini can save your approval even when GitHub is down. Work shows
+**Waiting to land** while sm retries. Before changing any branch, sm checks
+the reviewed PRs and commits on GitHub. A closed, replaced or retargeted PR
+or an extra open parent stops the landing for review.
+
+In Terminal, run
 `sm -i <project> land k7 42 51` and confirm the list once. You can mix packet
 handles, PR numbers and PR links. Quote a number like `'#42'` to distinguish it
 from a numeric handle. You can close the terminal. Landing is available for
@@ -1420,7 +1431,10 @@ these actions offline. Update sm on the mini and refresh once to give saved
 copies a project history. Once the Mac saves your choice, **Go** moves
 the packet from **Needs you** to **Queued**. You can keep deciding while
 **Confirming…** is visible. Defer and Undefer move the packet right away.
-No-go and Dismiss take it out of Work. Reviewing a hand-in clears its Inbox
+No-go and Dismiss take it out of Work. Land PR shows **Waiting to land** and
+Cancel landing clears that status. If GitHub already has the merge request,
+Work restores the mini’s status and tells you the request can still finish.
+Reviewing a hand-in clears its Inbox
 request and shows the outcome in the sheet and on linked merges. The mini
 reports when a worker starts and how a rebase or landing turns out.
 
@@ -1432,8 +1446,9 @@ After **five minutes**, including sleep and time with the app closed, the
 app pauses. Choose **Send now** for another five minutes or **Discard**.
 If delivery is uncertain, choose **Check receipt** first. Check unknown
 outcomes on the mini. Requests stay with the original sign-in and project
-history. The app never switches connections on its own. With **SSH**, the
-app tries once and reports an uncertain result without resending.
+history. The app never switches connections on its own. With **SSH**, Work
+shows the expected landing or cancellation while the command runs. The app
+tries once and reports an uncertain result without resending.
 
 **Project Settings** still needs a current read before you can confirm a save.
 Choose **Reload settings** to read again. The
