@@ -12,11 +12,10 @@ from shape_manipulator import chief_events, cli, codex_app, completion, feedback
 from shape_manipulator.codex_app import AppServer
 from shape_manipulator.core import HandleError, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet
-from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import heartbeat, snapshot
 from shape_manipulator.store import Store
 
-from test_dispatch_harvest import CHIEF, Writer, approve, git, propose, world
+from test_dispatch_harvest import CHIEF, Writer, approve, git, harvest_and_complete, propose, world
 from test_restack import commit_file, handoffs, merge_number, open_handoff, outside_rebase, stack, tick
 
 
@@ -183,7 +182,7 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
             gh.squash(gh.prs[0])
             git("switch", "--detach", cwd=wt)
             git("branch", "-D", packet["branch"], cwd=wt)
-        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
         assert not core.store.events(kinds=["packet_merged"])
 
     server = FeedbackServer(packet, archive_codex, on_start, last_message, disconnect)
@@ -227,9 +226,9 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
             raise CommandError("offline")
         return gh(argv, **kwargs)
 
-    harvest_once(cfg, core.store, home, cmd=unavailable, write_completion=write)
+    harvest_and_complete(cfg, core.store, home, cmd=unavailable, write_completion=write)
     assert core._packet(pid)["restack_job"]["stage"] == "verify" and not texts
-    harvest = partial(harvest_once, cfg, core.store, home, cmd=gh, write_completion=write)
+    harvest = partial(harvest_and_complete, cfg, core.store, home, cmd=gh, write_completion=write)
     harvest()
     p = core.packet_get(CHIEF, pid)
     assert not p["restack_job"] and not p["joined"]
@@ -343,7 +342,7 @@ def test_undelivered_feedback(handoffs, interruption):
         assert not p["pr_feedback"]
         return Writer()(p, prs)
 
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=write)
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=write)
     assert core._packet(pid)["restack_job"] is None
     assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
     assert not core.store.events(kinds=["pr_feedback_delivered"])
@@ -412,7 +411,7 @@ def test_feedback_push_on_review_parent_uses_existing_child_sync(stack, monkeypa
     server = FeedbackServer(p, archive_codex, push, report("fixed", "Pushed."), None)
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
     dispatch_once(cfg, core.store, home, cmd=gh)
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core._packet(child)["base_commit"] == core._packet(root)["pr_head"] == gh.head(p["branch"])
     assert len(gh.prs[1]["comments"]) == 1 and not gh.prs[0]["comments"]
     assert core.store.verify() == []
@@ -565,7 +564,7 @@ def test_answer_then_rebase_and_send_more_feedback(handoffs, archive_codex, monk
     assert server.methods.count("turn/start") == 1
     assert len(core.store.events(kinds=["pr_feedback_delivered"])) == 1
     core.store.rebuild_index()
-    harvest = partial(harvest_once, cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest = partial(harvest_and_complete, cfg, core.store, home, cmd=gh, write_completion=Writer())
     harvest()
     packet = core.packet_get(CHIEF, pid)
     assert not packet["joined"] and packet["state"] == p["state"]
@@ -628,7 +627,7 @@ def test_answer_then_rebase_and_send_more_feedback(handoffs, archive_codex, monk
         assert "What does the test check?" not in task
         return Writer()(packet, prs)
 
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=write)
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=write)
     merged = core.packet_get(CHIEF, pid)
     assert merged["state"] == "merged" and not merged["joined"]
     assert [turn["outcome"] for turn in merged["pr_feedback"]][:2] == ["answered", "fixed"]
@@ -693,7 +692,7 @@ def test_unverified_reply_needs_justin(handoffs, monkeypatch, archive_codex, cas
     dispatch_once(cfg, core.store, home, cmd=gh)
     if case == "dirty after dispatch":
         (wt / "verify").write_text("uncommitted")
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
     packet = core.packet_get(CHIEF, pid)
     assert packet["feedback_outcome"] is None and packet["pr_head"] == p["pr_head"]
     assert reason in packet["feedback_question"] and packet["feedback_reply"] == reply

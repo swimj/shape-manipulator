@@ -80,15 +80,16 @@ def review_history(store: Store, after: int, through: int) -> dict:
     for ev in events[:25]:
         payload = ev.payload
         if ev.kind == "packet_merged":
-            completion = payload.get("completion")
-            payload = {"summary": completion.get("summary") if isinstance(completion, dict) else None,
-                       "pr_url": payload.get("pr_url")}
+            row = store.query_one("""
+                SELECT json_extract(e.payload,'$.completion.summary') FROM merge_records r
+                JOIN events e ON e.seq=r.completion_seq WHERE r.seq=? AND e.seq<=?""", (ev.seq, through))
+            payload = {"pr_url": payload.get("pr_url"), **({"summary": row[0]} if row else {"completion_pending": True})}
         entries.append({"seq": ev.seq, "kind": ev.kind, "subject": ev.subject, "payload": payload})
     return {"events": entries, "next_after": entries[-1]["seq"] if len(events) > 25 else None}
 
 
 def close_merged_lessons(store: Store, packet_id: str, pr_url: str, actor: str, *, item_id: str | None = None) -> None:
-    """Harvest completes whole items. An explicit completion covers only the named split."""
+    """A merge completes whole items. An explicit completion covers only the named split."""
     for row in store.query(f"""
         SELECT i.seq, i.packet_id {PROPOSALS}
         JOIN item_packets l ON l.item_id = p.item_id

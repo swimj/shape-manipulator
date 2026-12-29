@@ -13,12 +13,11 @@ from shape_manipulator import (
 )
 from shape_manipulator.core import HandleError, holds_handoff_lane
 from shape_manipulator.dispatch import dispatch_once
-from shape_manipulator.harvest import harvest_once
 from shape_manipulator.inspection import GitHubHTTPError
 from shape_manipulator.overview import heartbeat, snapshot
 from shape_manipulator.store import Store
 
-from test_dispatch_harvest import CHIEF, Writer, approve, git, world
+from test_dispatch_harvest import CHIEF, Writer, approve, git, harvest_and_complete, world
 from test_pr_feedback import FeedbackServer, report
 from test_restack import advance, approve_landing, commit_file, handoffs, merge_number, open_handoff, open_layer, stack, tick
 
@@ -71,7 +70,7 @@ def live(handoffs, monkeypatch):
 
 def harvest(env):
     cfg, core, home, gh = env
-    return harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    return harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=Writer())
 
 
 def push(gh, packet, text):
@@ -714,7 +713,7 @@ def test_required_fix_during_landing(live, archive_codex, monkeypatch, case):
     assert len(core.store.events(kinds=["pr_check_fix_sending"])) == 1
     if case in ("fixed", "lost ack", "mid-turn"):
         assert after["state"] == "merged"
-        summary = core.store.events(kinds=["packet_merged"])[-1].payload["completion"]["summary"]
+        summary = core.store.events(kinds=["completion_recorded"])[-1].payload["completion"]["summary"]
         assert "required checks (mac)" in summary and diagnosis in summary
         assert [n for a in gh.calls if (n := merge_number(a))] == [2, 1]
     elif case in ("feedback", "cancel"):

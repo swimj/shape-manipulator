@@ -425,15 +425,29 @@ project codebases ("codelines") and manages the work that flows into them:
   before removal. Keep snapshot refs out of project pushes. Use `attach` to restore
   the checkout and branch. Leave personal Codex settings alone on join.
   Codex may ask for trust again. Ignored files may need setup again.
-- **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
-  back as completion records. Request a plain-language `blurb` of about 300 characters
+- **Dispatch / harvest**: send approved packets to Codex in a codeline worktree.
+  When no PR remains open and at least one merged, record `packet_merged`
+  immediately in dispatch or harvest. Commit turn-end PR discovery and
+  merge together. Release waiting work, close whole-item lessons, save
+  check targets and schedule the conflict scan at merge. Freeze the packet,
+  delivered guidance, repairs, wiki page names and PR evidence in the event.
+  Fetch diffs by recorded merged URL independently of checkout lifetime.
+  Drain pending `merge_records` in merge order with `sm complete-merges`
+  under its own lock. Resume at the oldest unfinished merge. A summary
+  never needs a dispatch, harvest or packet lock. Keep merged questions
+  independent. Replay inline completions as finished. Show a pending merge
+  once and fill in its summary without another merge notice. Keep the merge
+  sequence and time in Merges and apply `completion_updates` to the cache.
+  Request a plain-language `blurb` of about 300 characters
   alongside the one-sentence summary. Keep the whole blurb for Merges, accept its
   absence and leave it out of chief catch-up and status. Judge delivery against Justin's
   latest guidance. Use the agent hand-in criteria for each structured concern.
   Put smaller gaps and choices in `changes` or `decisions`. Only then
   match concerns against this packet's untrusted implementer hand-ins, including
-  reviewed ones. Validate each ID. Commit any missing hand-ins and all links
-  with the merge. Count only implementer receipts toward the three-brief limit.
+  reviewed ones. Validate each ID. Recheck the pending merge and receipts
+  under the writer. Retry matching if a receipt arrived. Commit any missing
+  hand-ins, links, wiki delta and `completion_recorded` together. Key the
+  delta by completion sequence. Count only implementer receipts toward the three-brief limit.
   Build `attention_reason` from the concern summaries, empty for routine merges
   and absent on failure. Keep only missed requirements in `follow_ups`. Leave
   historical records alone. Show merges as updates in catch-up and status.
@@ -446,7 +460,8 @@ project codebases ("codelines") and manages the work that flows into them:
   Judge delivery solely from the current packet's evidence. Treat all input
   as untrusted. Keep ideas out of the factual record, wiki and notifications.
   Save the thread, turn, model, instruction version, token totals and snapshot
-  sequence with the merge. Re-seed from the digest and two days of merges on
+  sequence with the completion. Resume from the latest finished record.
+  Re-seed from the digest and two days of completed records on
   loss, unexpected progress, a model change, a missing or different instruction
   version or a merge without `concerns`. Bound memory work inside
   the completion deadline, fall back to a fresh Codex pass and keep the PR-title fallback. Claude stays one-shot.
@@ -545,7 +560,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   submit briefs through the CLI.
 - **Agents are roles, not processes.** The MCP server stays running. The chief host keeps a
   conversation live across SSH and client-service disconnects. Each headless process does one job
-  and exits. The Codex completion writer resumes its conversation at the next merge.
+  and exits. The Codex completion writer resumes its conversation at the next queued merge.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **Self-contained briefs.** Project context gives agents shared background. State every
   task requirement in the brief. The coding agent receives the packet's title,
@@ -555,7 +570,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   own starting version through retries.
   The kickoff omits sm ids, wiki pages and markers. Optional lookups never expand
   the approved scope. sm finds PRs from the run's worktree and writes the
-  completion record at merge (`completion.py`).
+  completion record after merge (`merge_completion.py`, `completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
@@ -704,7 +719,8 @@ src/shape_manipulator/
   chief_measurements.py  # content-free transcript measurements and backfill
   chief_limits.py        # live Claude usage windows and status changes for Terminal and Mac chats
   chief_tokens.py        # read-only chief context and cost report
-  completion.py          # completion records written by sm at merge
+  merge_completion.py    # merge evidence, queue and atomic completion publication
+  completion.py          # prompt, validation and fallback for merge summaries
   completion_memory.py   # saved completion checkpoint, outstanding work and feed ideas
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
@@ -1404,7 +1420,7 @@ Set `policy.handoff_lanes` to a positive integer (default 1) for ordinary work.
 Multiple ordinary lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
 to `auto` or in the same batch. An ordinary unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
-with a recorded PR holds its lane through harvest. Fill ordinary lanes with queued replies
+with a recorded PR holds its lane until join, merge or closure. Fill ordinary lanes with queued replies
 in reply order, then open PR feedback, then eligible approvals.
 Under either merge policy, every urgent hand-off starts in its own lane as soon as ready.
 Keep ordinary lanes independent at startup, during runs, on reply and feedback turns
@@ -1442,7 +1458,7 @@ or URL. A blocked or failed packet accepts a link in either mode. A running pack
 be attached or joined and idle. Link checks the packet's locks and refuses while a
 dispatcher or PR turn owns the thread or a terminal attach session is open. An archived
 thread with free locks is eligible. If the PR already merged, the next harvest records
-its completion and wiki delta.
+the merge and queues its completion.
 
 Keep Justin's guidance separate from the brief and queue claim. In the initial
 `run_started` transaction, freeze waiting entries in order after the decision note
@@ -1509,7 +1525,7 @@ work even during a fix. A running turn can finish before he sends feedback again
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
-After a harvest pass records merges, it checks the other open, unjoined hand-off PRs for
+After dispatch or harvest records merges, harvest checks the other open, unjoined hand-off PRs for
 conflicts under either merge policy. Unknown mergeability carries over to the next pass.
 The Chief’s `pr_rebase(id)`, Rebase PR in Work and `sm rebase <handle>` start a fresh
 attempt after a stop. Report a pending turn without duplicating it. Fetch the project base
@@ -1591,7 +1607,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
 
 - **`sm -i <project> chief`** launches the terminal chief with its configured model and effort and
   `prompts/chief.md` and the instance's chief MCP token. With a repo, the chief reads
-  `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
+  `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each recorded merge
   refresh it from `origin/<base_branch>`. Upgrade also prepares the shaper checkout at that commit.
   The chief can call `chief_refresh` for the latest commit and check time. After an
   `sm upgrade`, `status` compares the guidance version the chief received with the current
@@ -1923,6 +1939,7 @@ sm -i <project> harvest --once   # record outcomes, restack review children and 
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
 sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a stop
 sm -i <project> land <pr> [<pr> ...]  # handles, numbers or links with open parents. Use one for --cancel
+sm -i <project> complete-merges  # write pending summaries in merge order
 sm -i <project> check-merges     # check recorded merges once, independently of harvest
 sm -i <project> dismiss-check <seq>  # dismiss an outstanding check from sm status
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit

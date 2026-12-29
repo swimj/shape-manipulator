@@ -175,7 +175,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(ordered_packets(store.query, f"p.*, {replies.stage_sql()} AS reply_stage", OPEN_PACKET))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
-    merged = _rows(store.query("SELECT * FROM packets WHERE state = 'merged' ORDER BY updated_seq DESC LIMIT 5"))
+    merged = _rows(store.query("""
+        SELECT p.*,r.completion_seq,json_extract(e.payload,'$.completion.summary') AS summary
+        FROM merge_records r JOIN packets p ON p.id=r.packet_id LEFT JOIN events e ON e.seq=r.completion_seq
+        WHERE p.state='merged' ORDER BY r.seq DESC LIMIT 5"""))
     gaps = store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0]
     items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
     cost = store.query_one(
@@ -500,6 +503,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("Recently merged")
         for p in merged:
             out.append(f"  {p['handle']:<4}  {packet_title(p)}  {p['pr_url'] or ''}")
+            if p["completion_seq"] is None:
+                out.append("      Summary pending")
+            elif p["summary"]:
+                out.append("      " + " ".join(p["summary"].split()))
             show_feedback(p)
         out.append("")
     if cost and cost[0]:
@@ -1086,6 +1093,18 @@ def cmd_collect(args: argparse.Namespace) -> int:
             collector.run_once(cfg, store)
     except config.LockBusy:
         pass
+    return 0
+
+
+def cmd_complete_merges(args: argparse.Namespace) -> int:
+    from . import merge_completion
+
+    cfg = config.load()
+    with closing(_store(cfg)) as store:
+        try:
+            merge_completion.run_once(cfg, store, cfg.instance_dir)
+        except config.LockBusy:
+            pass  # Another worker owns the completion conversation.
     return 0
 
 
@@ -2465,6 +2484,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("harvest", "one instance", "record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
+    command("complete-merges", "one instance", "write pending merge summaries in order").set_defaults(func=cmd_complete_merges)
     command("check-merges", "one instance", "follow checks on merged PRs and base commits").set_defaults(func=cmd_check_merges)
     command("collect", "one instance", "collect approved app entries into the Inbox").set_defaults(func=cmd_collect)
 
@@ -2511,7 +2531,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("link", "one instance", "link a PR to a blocked, failed, or idle running attached or joined packet",
                 description="Record a missed PR for a blocked or failed packet, or a running packet that is attached "
                             "or joined. For a running packet, wait for its dispatcher or PR turn to finish and close "
-                            "any sm attach session. If the PR already merged, the next harvest records its completion.")
+                            "any sm attach session. If the PR already merged, the next harvest queues its summary.")
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("pr", help="pull request number or URL")
     p.set_defaults(func=cmd_link)

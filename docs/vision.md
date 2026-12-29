@@ -143,7 +143,8 @@ flowchart LR
   Shaper -->|packet| Go{"Go / no-go<br/>your judgment"}
   Go -->|go| Coding["Coding system<br/>reads approved work"]
   Go -->|no-go on the last live part| Intake
-  Coding -->|merged PR| Completion["Completion packet<br/>you read it"]
+  Coding -->|merged PR| Merge["Record merge<br/>release waiting work"]
+  Merge -->|in merge order| Completion["Completion packet<br/>you read it"]
   Completion -->|"delta (compaction 2)"| Wiki["Project wiki<br/>current state view"]
   Wiki -->|current state| Shaper
 ```

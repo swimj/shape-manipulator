@@ -341,11 +341,17 @@ CREATE TABLE IF NOT EXISTS merge_failures (
     UNIQUE(sha, check_key)
 );
 CREATE INDEX IF NOT EXISTS open_merge_failures ON merge_failures(pr_url) WHERE cleared_seq IS NULL;
+CREATE TABLE IF NOT EXISTS merge_records (
+    seq            INTEGER PRIMARY KEY,  -- packet_merged, also the stable feed identity
+    packet_id      TEXT NOT NULL,
+    completion_seq INTEGER UNIQUE        -- NULL while pending, seq for inline records
+);
+CREATE INDEX IF NOT EXISTS packet_merges ON merge_records(packet_id, seq);
 CREATE TABLE IF NOT EXISTS pending_deltas (
-    seq        INTEGER PRIMARY KEY,      -- the packet_merged event
+    seq        INTEGER PRIMARY KEY,      -- event supplying the completion
     packet_id  TEXT NOT NULL,
     pr_url     TEXT,
-    completion TEXT NOT NULL,            -- JSON: the completion record sm wrote at merge
+    completion TEXT NOT NULL,            -- JSON: the completion record for a merged packet
     wiki_delta TEXT NOT NULL             -- JSON list of page/change pairs
 );
 CREATE TABLE IF NOT EXISTS wiki_diffs (
@@ -420,7 +426,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 60
+INDEX_VERSION = 61
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -446,6 +452,7 @@ INDEX_TABLES: dict[str, str] = {
     "wiki_diffs": "seq",
     "merge_watches": "id",
     "merge_failures": "seq",
+    "merge_records": "seq",
     "pending_deltas": "seq",
     "wiki_gaps": "seq",
     "runs": "run_id",
@@ -1675,13 +1682,33 @@ def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
         conn.execute("UPDATE project_arc SET side_since=0, side_count=0")
     if pr_url:
         _set_packet(conn, e, pr_url=pr_url)
+    # An explicit job distinguishes a pending merge from historical merges
+    # with partial or absent records. Never enqueue old work on upgrade.
+    pending = isinstance(p.get("completion_input"), dict)
+    conn.execute("INSERT INTO merge_records VALUES (?, ?, ?)", (e.seq, e.subject, None if pending else e.seq))
+    if not pending:
+        _wiki_delta(conn, e)
+
+
+@_on("completion_recorded")
+def _completion_recorded(conn: sqlite3.Connection, e: Event) -> None:
+    merge = _seq(e.payload.get("merge_seq"))
+    if merge and conn.execute(
+        "UPDATE merge_records SET completion_seq=? WHERE seq=? AND packet_id=? AND completion_seq IS NULL",
+        (e.seq, merge, e.subject),
+    ).rowcount:
+        _wiki_delta(conn, e)
+
+
+def _wiki_delta(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
     conn.execute(
         "INSERT OR IGNORE INTO pending_deltas (seq, packet_id, pr_url, completion, wiki_delta)"
         " VALUES (?, ?, ?, ?, ?)",
         (
             e.seq,
             e.subject,
-            pr_url,
+            _str(p.get("pr_url")) or None,
             _json(p.get("completion") if isinstance(p.get("completion"), dict) else {}),
             _json(_list(p.get("wiki_delta"))),
         ),

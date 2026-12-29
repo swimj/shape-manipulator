@@ -31,11 +31,11 @@ from threading import Lock
 from typing import Any, Callable
 from uuid import uuid4
 
-from . import agents, config, conflicts, implementer, launchd, project_context, upgrade_pending
+from . import agents, config, conflicts, implementer, launchd, merge_completion, project_context, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import Config
-from .core import HOLDS_HANDOFF_LANE, NEEDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
+from .core import HOLDS_HANDOFF_LANE, NEEDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row, holds_handoff_lane
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets
 from .ids import new_id
 from .steering import STEERS_WITH_ACTOR, Kickoff, Steering
@@ -316,9 +316,9 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     repo_args = ["--repo", proj.github] if proj.github else []
     queries = [["--head", b] for b in branches] or ([["--search", f"{packet_id} in:body"]] if not worktree else [])
     found: dict[int, dict[str, Any]] = {}
-    fields = "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable"
+    fields = "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable,baseRefName,baseRefOid,mergeCommit"
     if checks:
-        fields += ",baseRefName,baseRefOid,mergeCommit,isCrossRepository,statusCheckRollup"
+        fields += ",isCrossRepository,statusCheckRollup"
     if auto_merge:
         fields += ",autoMergeRequest"
     for query in queries:
@@ -334,7 +334,7 @@ def pr_fields(pr: dict) -> dict:
 
 
 def open_pr_outcome(pr: dict, merge_policy: str | None, last_message: str = "") -> tuple[str, dict]:
-    """Classify the PR found after a hand-off, including a merge already awaiting harvest."""
+    """Classify a PR that still needs tracking after a hand-off."""
     payload = pr_fields(pr)
     if merge_policy != "auto" or payload["pr_state"] != "OPEN":
         return "pr_opened", payload
@@ -353,9 +353,30 @@ def open_pr_outcome(pr: dict, merge_policy: str | None, last_message: str = "") 
     return "pr_merge_blocked", {**payload, "reason": reason}
 
 
-def _first_pr_outcome(prs: list[dict], merge_policy: str | None, last_message: str = "") -> tuple[str, dict]:
-    pr = next((p for p in prs if p["state"].upper() == "OPEN"), prs[-1])
-    return open_pr_outcome(pr, merge_policy, last_message)
+def _record_turn_pr(cfg: Config, store: Store, pid: str, actor: str, prs: list[dict], policy: str | None,
+                    where: dict, message: str = "") -> tuple[str, dict, bool]:
+    """Settle a dispatcher-owned turn in its existing outcome transaction."""
+    opened = next((p for p in prs if p["state"].upper() == "OPEN"), None)
+    merged = [p for p in prs if p["state"].upper() == "MERGED"]
+    if opened or not merged:
+        kind, payload = open_pr_outcome(opened or prs[-1], policy, message)
+        store.append(kind, actor=actor, subject=pid, payload={**payload, **where})
+        return kind, payload, False
+
+    held = holds_handoff_lane(store, pid)
+    # Preserve the discovery (including thread and worktree) and its time
+    # without ever exposing an intermediate PR awaiting harvest.
+    store.append("pr_opened", actor=actor, subject=pid, payload={**pr_fields(merged[-1]), **where, "merged_in_turn": True})
+    payload = merge_completion.capture(cfg, store, pid, prs)
+    merge_completion.record(store, pid, actor, payload)
+    return "packet_merged", payload, dispatch_waiting(store, lane_freed=held, parent=pid, lanes=cfg.handoff_lanes)
+
+
+def _wake_after_merge(home: Path, wake_dispatcher: bool) -> None:
+    if wake_dispatcher:
+        launchd.kick_dispatcher(home)
+    launchd.kick_worker(home, merge_completion.WORKER)
+    launchd.kick_worker(home, "harvester")  # conflict sweep, stacks and Chief copy
 
 
 def notify_merge_blocked(cfg: Config, packet: dict, payload: dict) -> None:
@@ -421,13 +442,7 @@ def _orphaned_kickoffs(store: Store, instance_dir: Path) -> Iterator[tuple[Row, 
                 yield packet, trace
 
 
-def _recover_outcome(cfg: Config, instance_dir: Path, packet: Row, wt: str | None,
-                     cmd: Cmd) -> tuple[str, dict] | None:
-    proj = Project.from_config(cfg, instance_dir)
-    proj = replace(proj, base=packet["base_branch"] or proj.base)
-    prs = find_prs(proj, packet["id"], wt, [], cmd, base_commit=packet["base_commit"]) if wt else []
-    if prs:
-        return _first_pr_outcome(prs, packet["merge_policy"])
+def _recover_outcome(cfg: Config, instance_dir: Path, packet: Row) -> tuple[str, dict] | None:
     reason = "Dispatcher exited before recording the hand-off outcome."
     if packet["thread_id"]:
         with closing(AppServer(implementer.app_server_argv(cfg), env={}, cwd=instance_dir)) as server:
@@ -455,18 +470,28 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
         with agents.locked(instance_dir, f"implementer-{pid}", wait=wait):
             if not store.query_one(same_run, identity):
                 return f"{pid}: hand-off already settled or joined"
+            proj = Project.from_config(cfg, instance_dir)
             wt = packet["worktree"]
             if not wt:
-                wt = find_run_worktree(Project.from_config(cfg, instance_dir), trace, pid, cmd, exclusive=False)
-            outcome = _recover_outcome(cfg, instance_dir, packet, wt, cmd)
-            if not outcome:
+                wt = find_run_worktree(proj, trace, pid, cmd, exclusive=False)
+            target = replace(proj, base=packet["base_branch"] or proj.base)
+            prs = find_prs(target, pid, wt, [], cmd, base_commit=packet["base_commit"]) if wt else []
+            outcome = None if prs else _recover_outcome(cfg, instance_dir, packet)
+            if not prs and not outcome:
                 return f"{pid}: Codex turn still in progress"
-            kind, payload = outcome
             with store.transaction():
                 if not store.query_one(same_run, identity):
                     return f"{pid}: hand-off already settled or joined"
-                store.append(kind, actor=actor, subject=pid, payload={**payload, "worktree": wt})
+                if outcome:
+                    kind, payload = outcome
+                    wake = False
+                    store.append(kind, actor=actor, subject=pid, payload={**payload, "worktree": wt})
+                else:
+                    kind, payload, wake = _record_turn_pr(cfg, store, pid, actor, prs, packet["merge_policy"],
+                                                          {"worktree": wt})
             trace.unlink(missing_ok=True)
+        if kind == "packet_merged":
+            _wake_after_merge(instance_dir, wake)
         if kind == "pr_merge_blocked":
             notify_merge_blocked(cfg, packet, payload)
         if kind == "run_blocked":
@@ -725,9 +750,10 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
             return resolve(cfg, stack, packet["id"])
         result = stack.resolve(cfg, packet["id"])
-        reconnecting = store.query_one("SELECT 1 FROM packets WHERE id=? AND json_extract(restack_job,'$.stage')='agent'",
-                                       (packet["id"],))
-        if not reconnecting:
+        stage = store.query_one("SELECT json_extract(restack_job,'$.stage') FROM packets WHERE id=?", (packet["id"],))[0]
+        if stage != "agent":
+            if stage == "verify":
+                launchd.kick_worker(instance_dir, "harvester")
             implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
         return result
     before = None  # only harnesses that make their own worktree need a before/after comparison
@@ -912,7 +938,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         # Harvest can still discover an auto PR after a temporary gh outage.
         unverified = current["merge_policy"] == "auto" and lookup_error is not None
         if prs:
-            kind, payload = _first_pr_outcome(prs, current["merge_policy"], result.text)
+            kind, payload, wake_dispatcher = _record_turn_pr(
+                cfg, store, packet["id"], actor, prs, current["merge_policy"], where, result.text)
         elif result.exit_code != 0 and (planning or not result.asked) and not unverified:
             reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
             kind, payload = "run_failed", {"reason": reason}
@@ -925,12 +952,17 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             kind, payload = "run_blocked", {"question": question, "turn_id": result.turn_id}
             if planning:
                 where["stop_reason"] = "plan_ready"
-        store.append(kind, actor=actor, subject=packet["id"], payload={**payload, **where})
-        wake_dispatcher = kind == "run_blocked" and not planning and dispatch_waiting(store, lane_freed=True, lanes=cfg.handoff_lanes)
+        if not prs:
+            store.append(kind, actor=actor, subject=packet["id"], payload={**payload, **where})
+            wake_dispatcher = kind == "run_blocked" and not planning and dispatch_waiting(store, lane_freed=True, lanes=cfg.handoff_lanes)
+    if kind == "packet_merged":
+        _wake_after_merge(instance_dir, wake_dispatcher)
     if before is not None:
         trace.unlink(missing_ok=True)
     if kind != "run_blocked":
         implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
+        if kind == "packet_merged":
+            return f"{packet['id']}: merged {payload['pr_url']}"
         if kind == "pr_opened":
             return f"{packet['id']}: PR opened {payload['pr_url']}"
         if kind == "run_failed":

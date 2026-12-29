@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from shape_manipulator import codex_app, completion, completion_memory, config
+from shape_manipulator import codex_app, completion, completion_memory, config, merge_completion
 from shape_manipulator.store import Store
 
 
@@ -16,7 +16,8 @@ def measure(home: Path, store: Store, gap: int) -> None:
     cfg.policy["completion_agent"] = "codex"
     # A small importer fixture alongside each feature gives the cache a shared prefix.
     fixture = "".join(f"+book-{i},Shelf {i % 7},{i % 5},2026-11-{i % 28 + 1:02d}\n" for i in range(120))
-    write = completion.writer(cfg, store, home, lambda pr: pr["diff"])
+    diffs = {}
+    write = completion.writer(cfg, store, home, lambda pr: diffs[pr["url"]])
     thread = None
     for number, (label, title, code) in enumerate((
         ("seed", "Show book ratings", "row.add(Stars(book.rating))"),
@@ -33,16 +34,20 @@ def measure(home: Path, store: Store, gap: int) -> None:
         packet = {"id": f"pkt_p{number}", "title": title, "body_md": title + " in the library."}
         store.append("packet_proposed", actor="test", subject=packet["id"], payload=packet)
         url = f"https://example.org/pull/{number}"
-        pr = {"title": title, "url": url, "body": "Library tests passed.",
-              "diff": f"+++ library.py\n+{code}\n+++ tests/sample-{number}.csv\n{fixture}"}
-        record = write(packet, [pr])
+        pr = {"title": title, "url": url, "body": "Library tests passed.", "state": "MERGED", "number": number}
+        diffs[url] = f"+++ library.py\n+{code}\n+++ tests/sample-{number}.csv\n{fixture}"
+        with store.transaction():
+            payload = merge_completion.capture(cfg, store, packet["id"], [pr])
+            merge_completion.record(store, packet["id"], "test", payload)
+        merge_completion.run_once(cfg, store, home, write_completion=write)
+        record = store.events(kinds=["completion_recorded"])[-1].payload
         runs = store.events(kinds=["run_recorded"])
         run = runs[-1].payload
         counts = {k: run.get(k, 0) for k in ("input_tokens", "cache_read_tokens", "output_tokens", "compactions")}
         print(label, run["model"], run["effort"], counts, flush=True)
         if len(runs) != number or "completion_thread" not in record or run["exit_code"]:
             raise SystemExit("Completion failed or used a fallback. No valid measurement.")
-        checkpoint = record.pop("completion_thread")
+        checkpoint = record["completion_thread"]
         if thread and checkpoint["id"] != thread:
             raise SystemExit("Thread changed during the check.")
         thread = checkpoint["id"]
@@ -50,10 +55,7 @@ def measure(home: Path, store: Store, gap: int) -> None:
             raise SystemExit("No compaction observed.")
         if number == 3 and counts["cache_read_tokens"]:
             print("The gap still had cache hits. Retry with a larger --gap-seconds for a cold sample.")
-        print(json.dumps({"blurb": record.get("blurb"), "idea": record.get("idea")}), flush=True)
-        store.append("packet_merged", actor="test", subject=packet["id"],
-                     payload={"completion_thread": checkpoint, "pr_url": url,
-                              "idea": record.pop("idea", None), "completion": record})
+        print(json.dumps({"blurb": record["completion"].get("blurb"), "idea": record.get("idea")}), flush=True)
 
 
 if __name__ == "__main__":

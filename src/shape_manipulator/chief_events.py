@@ -155,7 +155,8 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
     params = (after, through)
     if inbox:
         kinds = (*FEED_LABELS, *SERVICE_FAILURES)
-        extra = f"OR e.kind IN ({','.join('?' for _ in kinds)})"
+        extra = f"""OR (e.kind IN ({','.join('?' for _ in kinds)})
+                        AND (e.kind!='pr_opened' OR json_extract(e.payload,'$.merged_in_turn') IS NOT 1))"""
         params += kinds
         # Joining a hand-off later must not erase feedback from a missed page.
         unjoined = """(SELECT j.kind FROM events j WHERE j.subject=e.subject AND j.seq<e.seq

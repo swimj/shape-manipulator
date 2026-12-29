@@ -20,7 +20,7 @@ from shape_manipulator.core import HandleError, holds_handoff_lane
 from shape_manipulator.dispatch import Project, dispatch_once, next_packet
 from shape_manipulator.harvest import harvest_once
 
-from test_dispatch_harvest import CHIEF, Writer, approve, git, propose, world
+from test_dispatch_harvest import CHIEF, COMPLETION, approve, git, propose, world
 from test_restack import handoffs, open_handoff
 
 
@@ -121,7 +121,7 @@ stream_max_retries = 0
             pid = approve(core)
             dispatch_once(cfg, core.store, home, cmd=gh, run_agent=kickoff)
             gh.squash(gh.prs[0])
-            harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+            harvest_once(cfg, core.store, home, cmd=gh)
             packet = core._packet(pid)
             from shape_manipulator.worktree_cleanup import cleanup
             notes = cleanup(cfg, core.store)
@@ -221,7 +221,7 @@ def merged(handoffs, monkeypatch, archive_codex):
     cfg.project["merge_policy"] = "auto"
     pid = open_handoff(handoffs, "topic")
     gh.squash(gh.prs[0])
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     packet = core._packet(pid)
     assert packet["state"] == "merged"
     with config.edit_config(home / "config.toml") as doc:
@@ -301,6 +301,31 @@ def merged(handoffs, monkeypatch, archive_codex):
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
     monkeypatch.setattr(headless_codex, "_server", worker)
     return packet, server
+
+
+def test_completion_during_a_merged_question(handoffs, merged):
+    from shape_manipulator import merge_completion
+
+    cfg, core, home, gh = handoffs
+    packet, server = merged
+    pid = packet["id"]
+    core.pr_feedback(CHIEF, pid, "Why this design?")
+
+    def write(p, prs):
+        assert p["id"] == pid and p["pr_feedback"] == []
+        assert core._packet(pid)["restack_job"]["stage"] == "agent"
+        return COMPLETION
+
+    def publish():
+        assert core.packet_get(CHIEF, pid, view="current")["completion_pending"]
+        merge_completion.run_once(cfg, core.store, home, write_completion=write)
+        assert core._packet(pid)["restack_job"]["stage"] == "agent"
+
+    server.on_start.side_effect = publish
+    assert dispatch_once(cfg, core.store, home, cmd=gh) == "PR feedback found a gap"
+    assert core.packet_get(CHIEF, pid, view="current")["completion"]["summary"] == COMPLETION["summary"]
+    assert core.packet_get(CHIEF, pid)["pr_feedback"][0]["reply"] == server.reply
+    assert core.store.verify() == []
 
 
 @pytest.mark.parametrize("mode", ["ok", "lost ack", "disconnect", "archive"])
@@ -451,7 +476,7 @@ def test_merged_without_thread_refuses_before_queue(handoffs):
     cfg, core, home, gh = handoffs
     pid = open_handoff(handoffs, "topic", thread=False)
     gh.squash(gh.prs[0])
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     assert core._packet(pid)["state"] == "merged"
     with pytest.raises(HandleError, match="no resumable Codex thread"):
         core.pr_feedback(CHIEF, pid, "Question")

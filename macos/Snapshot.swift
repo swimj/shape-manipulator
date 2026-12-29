@@ -118,6 +118,7 @@ struct MergePage: Decodable {
     let has_more: Bool
     let entries: [MergeEntry]
     var handin_reviews: [String: HandinState]?
+    var completion_updates: [MergeEntry]?
 }
 
 struct CheckFix: Codable {
@@ -208,6 +209,8 @@ struct Packet: Codable, Identifiable {
     let model, reasoning_effort, service_tier, route: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
+    var completion_pending: Bool?
+    var merged_prs: [String]?
     var app_actions: [String]?
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var canDiscuss: Bool { ["proposed", "discuss", "deferred"].contains(state) }

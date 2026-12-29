@@ -12,11 +12,10 @@ import pytest
 
 from shape_manipulator import agents, cli, codex_app, config, dispatch, restack, upgrade, upgrade_pending
 from shape_manipulator.core import holds_handoff_lane
-from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import snapshot
 
 from test_dispatch_harvest import (
-    CHIEF, SHAPER, FakeGh, Writer, app_world, approve, ask_format, git, propose, queue_answer, work_on, world,
+    CHIEF, SHAPER, FakeGh, Writer, app_world, approve, ask_format, git, harvest_and_complete, propose, queue_answer, work_on, world,
 )
 from test_restack import StackGitHub, commit_file, open_handoff
 
@@ -200,7 +199,7 @@ def test_auto_independent_start_and_two_squash_merges(world, urgent_first):
     for pr in reversed(gh.prs):
         gh.squash(pr)
     writer = Writer()
-    harvest_once(cfg, store, home, cmd=gh, write_completion=writer)
+    harvest_and_complete(cfg, store, home, cmd=gh, write_completion=writer)
     assert writer.calls == [(first, [gh.prs[0]["url"]]), (second, [gh.prs[1]["url"]])]
     assert all(core._packet(pid)["state"] == "merged" for pid in (first, second))
     assert dispatch.next_packet(store)["id"] == waiting and store.verify() == []

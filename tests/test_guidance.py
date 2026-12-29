@@ -10,12 +10,11 @@ import pytest
 
 from shape_manipulator import codex_app, completion, config, dispatch
 from shape_manipulator.core import Core, HandleError
-from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import snapshot
 from shape_manipulator.steering import Steering
 from shape_manipulator.store import Store
 
-from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, app_world, approve, propose, work_on, world
+from test_dispatch_harvest import CHIEF, COMPLETION, SHAPER, FakeGh, app_world, approve, harvest_and_complete, propose, work_on, world
 
 
 @pytest.fixture
@@ -403,7 +402,7 @@ def test_harvest_includes_only_received_guidance_once(worker):
         tasks.append(completion.task_text(packet, prs, {}, []))
         return COMPLETION
 
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=write)
+    harvest_and_complete(cfg, core.store, home, cmd=gh, write_completion=write)
     task, = tasks
     assert task.count("Opening") == task.count("During turn") == 1
     assert task.index("Opening") < task.index("During turn") < task.index("Merged pull requests")

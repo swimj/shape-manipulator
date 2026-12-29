@@ -26,7 +26,9 @@ until the first turn ends. Finish with a short agenda and ask
   UTC offset, independent of notices and including work Justin already saw.
   Look across decisions, merges, failures, interventions and lessons for
   patterns. Filter by event kinds, for example `packet_go`, `packet_deferred`, `packet_shelved`,
-  `packet_merged`, `run_failed`, `premature_delegation` and `lesson_integrated`.
+  `packet_merged`, `completion_recorded`, `run_failed`, `premature_delegation` and `lesson_integrated`.
+  Read `packet_get(view="current")` for each merge outcome. Count the merge once
+  even if its summary arrived later.
   Follow `next_after` as `after` with the same filters. Read the
   actual cases via `packet_get`, `tension_get` and `item_get`. Look for patterns
   in missed requirements across merges. Leave individual merge concerns to

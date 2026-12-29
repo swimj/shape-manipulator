@@ -19,7 +19,7 @@ from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet,
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import heartbeat, snapshot
 
-from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, Writer, app_world, approve, git, propose, world
+from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, app_world, approve, git, propose, world
 
 
 def merge_number(argv):
@@ -161,7 +161,7 @@ def approve_landing(env, pid):
 
 def tick(stack):
     cfg, core, home, gh, _, _ = stack
-    return harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    return harvest_once(cfg, core.store, home, cmd=gh)
 
 
 @pytest.mark.parametrize("when", ["parent open", "parent landed", "stopped plan"])
@@ -465,7 +465,7 @@ def test_branch_moves_during_outside_rebase_check(stack, moving, when):
             raced = True
         return gh(argv, **kwargs)
 
-    harvest_once(cfg, core.store, home, cmd=race, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=race)
     after = core._packet(child)
     assert raced and not after["restack_attention"]
     job = after["restack_job"]
@@ -655,7 +655,7 @@ def resume_rebase(monkeypatch, env, pid, work):
     monkeypatch.setattr(agents, "execute_app_thread", resume)
     assert "waiting to verify" in dispatch_once(cfg, core.store, home, cmd=gh)
     assert calls == [queued["run_id"]]
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     assert core.store.verify() == []
     return core._packet(pid)
 
@@ -668,7 +668,7 @@ def test_auto_merge_rebases_conflicting_urgent_pr_in_its_own_checkout(handoffs, 
     ordinary_pr, urgent_pr = gh.prs
     gh.squash(ordinary_pr)
     urgent_pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     assert core._packet(first)["state"] == "merged"
     busy = approve(core)
     assert next_packet(core.store)["id"] == busy
@@ -720,7 +720,7 @@ def test_recover_checkout_with_original_agent(handoffs, case, monkeypatch):
         core.store.append("pr_restack_pending", actor="harvester", subject=pid, payload={
             "attention": True, "job": None, "note": "Restack pending · Packet worktree is dirty"})
         core.store.rebuild_index()
-        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        harvest_once(cfg, core.store, home, cmd=gh)
     else:
         note = restack.request_rebase(cfg, core.store, home, pid, CHIEF.actor, cmd=command)
         assert "agent about to start" in note
@@ -771,7 +771,7 @@ def test_agent_stop_is_stable_until_new_request(handoffs, caller, monkeypatch):
     assert not note.strip().endswith("failed:")
     core.store.rebuild_index()
     for _ in range(2):
-        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        harvest_once(cfg, core.store, home, cmd=gh)
         assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
         assert core._packet(pid)["restack_note"] == note
     assert snapshot(cfg)["packets"][0]["app_actions"] == ["rebase"]
@@ -814,7 +814,7 @@ def test_auto_rebase_shows_progress_until_the_agent_stops(handoffs, monkeypatch)
     monkeypatch.setattr(agents, "execute_app_thread", stop)
     dispatch_once(cfg, core.store, home, cmd=gh)
     assert snapshot(cfg)["packets"][0]["rebase_stage"] == "verify"
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     packet, = snapshot(cfg)["packets"]
     assert "rebase_stage" not in packet and packet["app_actions"] == ["rebase"]
     assert heartbeat(cfg)["needs_you"] != baseline
@@ -839,7 +839,7 @@ def test_remote_outage_retries_without_a_turn(handoffs, fail):
     p = core._packet(pid)
     assert not p["restack_attention"] and p["restack_job"]["stage"] in ("requested", "ready")
     core.store.rebuild_index()
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     assert "(mechanical)" in core._packet(pid)["restack_note"]
     assert not core._packet(pid)["restack_job"] and core.store.verify() == []
 
@@ -904,7 +904,7 @@ def test_old_manual_stop_respects_send_history(pending_conflict, progress, monke
     core.store.append("pr_restack_pending", actor="dispatcher", subject=pid, payload={
         "job": {**original, "stage": "manual"}, "attention": True, "note": "Restack needs you"})
     core.store.rebuild_index()
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     after = core._packet(pid)
     if progress:
         assert after["restack_attention"] and after["restack_job"]["stage"] == "manual"
@@ -956,7 +956,7 @@ def test_conflict_uses_original_thread_without_taking_a_lane(case, request, hand
         p = core._packet(child)
         old = gh.head(p["branch"])
         advance(core, root, conflict=True)
-        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        harvest_once(cfg, core.store, home, cmd=gh)
     else:
         cfg, core, home, gh = handoffs
         cfg.project["merge_policy"] = "auto" if case == "auto" else "review"
@@ -1025,7 +1025,7 @@ def test_conflict_uses_original_thread_without_taking_a_lane(case, request, hand
             git("switch", "--detach", cwd=wt)
             git("branch", "-D", p["branch"], cwd=wt)
             # Harvest during the active turn waits for the result.
-            harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+            harvest_once(cfg, core.store, home, cmd=gh)
             assert core._packet(child)["state"] == "merge_blocked"
         return {"turn": {"id": "resolution"}}
 
@@ -1040,13 +1040,13 @@ def test_conflict_uses_original_thread_without_taking_a_lane(case, request, hand
             if argv[:3] == ["gh", "pr", "view"]:
                 raise CommandError("GitHub temporarily unavailable")
             return gh(argv, **kwargs)
-        harvest_once(cfg, core.store, home, cmd=delayed, write_completion=Writer())
+        harvest_once(cfg, core.store, home, cmd=delayed)
         assert core._packet(child)["restack_job"]["stage"] == "verify"
         assert not core.store.events(kinds=["packet_merged"])
     if case == "join before harvest":
         subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", child], check=True, timeout=10)
         assert not holds_handoff_lane(core.store, child)
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     pr = next(pr for pr in gh.prs if pr["url"] == p["pr_url"])
     if case == "join before harvest":
         assert core._packet(child)["joined"] and not pr["comments"]
@@ -1297,7 +1297,7 @@ def test_lease_rejects_racing_push_without_replacing_it(stack, outside, monkeypa
             raced = True
         return gh(argv, **kwargs)
 
-    harvest_once(cfg, core.store, home, cmd=race, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=race)
     tick(stack)
     assert raced and gh.head(p["branch"]) == contributor
     assert "lease" in core._packet(child)["restack_note"]
@@ -1338,7 +1338,7 @@ def test_legacy_child_branch_never_force_pushed(stack):
     assert Core(legacy)._packet(child)["pr_head"] is None
     advance(core, root)
     old_head = gh.head(original["branch"])
-    harvest_once(cfg, legacy, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, legacy, home, cmd=gh)
     p = Core(legacy)._packet(child)
     assert not p["owned_branch"] and "manual restack" in p["restack_note"]
     assert gh.head(p["branch"]) == old_head and not gh.prs[1]["comments"]
@@ -1393,7 +1393,7 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, caller, c
     commit_file(gh.repo, "base", "update")
     git("push", "origin", "main", cwd=gh.repo)
     gh.prs[0]["mergeStateStatus"] = "BEHIND"
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     if policy == "review":
         assert snapshot(cfg)["packets"][0]["app_actions"] == ["land"]
     if caller == "chief":
@@ -1419,7 +1419,7 @@ def test_decide_can_request_a_rebase_even_when_the_app_hides_it(handoffs, capsys
     commit_file(gh.repo, "base", "update")
     git("push", "origin", "main", cwd=gh.repo)
     gh.prs[0]["mergeStateStatus"] = "BEHIND"
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     snap = snapshot(cfg)
     packet, = snap["packets"]
     assert packet["app_actions"] == ["land"]
@@ -1446,7 +1446,7 @@ def test_merge_batch_checks_only_outstanding_prs_and_retries_unknown(handoffs):
 
     def harvest():
         gh.calls.clear()
-        harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+        harvest_once(cfg, core.store, home, cmd=gh)
     harvest()
     assert checks() == []
     gh.squash(gh.prs[0])
@@ -1496,7 +1496,7 @@ def test_request_refusals_and_automatic_attention(handoffs):
         core.pr_rebase(CHIEF, missing)
     for pr in gh.prs[1:]:
         pr.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
-    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    harvest_once(cfg, core.store, home, cmd=gh)
     assert core._packet(moved)["restack_job"]["lease"] == gh.head(new["branch"])
     assert core._packet(moved)["restack_job"]["stage"] == "conflict" and not core._packet(moved)["restack_attention"]
     for pid in (missing, joined):

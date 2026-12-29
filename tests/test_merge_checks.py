@@ -11,7 +11,7 @@ from shape_manipulator.core import HandleError, RoleError
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.inspection import GitHubHTTPError
 from shape_manipulator.store import Store
-from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, Writer, approve, world
+from test_dispatch_harvest import CHIEF, SHAPER, FakeGh, approve, world
 from test_mcp_server import TOKENS, call, free_port, payload, serving
 
 URL = "https://github.com/o/demo/pull/"
@@ -99,7 +99,7 @@ def test_harvest_pins_heads_and_job_survives_restart(gh, execution, policy, caps
     pr.update(state="MERGED", url=URL+"1", baseRefName="main", baseRefOid=BEFORE,
               headRefOid=HEAD, mergeCommit={"oid": BASE}, statusCheckRollup=[run(None)])
     with agents.locked(gh.home, "check-merges"):
-        harvest_once(gh.cfg, gh.db, gh.home, cmd=repo, write_completion=Writer())
+        harvest_once(gh.cfg, gh.db, gh.home, cmd=repo)
     packet = gh.core._packet(pid)
     assert packet["state"] == "merged" and not gh.calls
     assert gh.db.events(kinds=["packet_merged"])[0].payload["check_targets"] == [target()]
