@@ -178,6 +178,9 @@ def test_offline_grants_and_untrusted_question(pair, monkeypatch, research_binar
         token = header.removeprefix("Bearer ")
         tokens.append(token)
         assert {t.name for t in call(b, token, "__list__").tools} == research.PROJECT_READS | {"research_report"}
+        assert "pr_checks" not in guidance
+        denied = call(b, token, "pr_checks", {"notice_seq": 1, "log": True})
+        assert denied.is_error and "refused" in denied.content[0].text
         for name, args in (("project_send", ASK), ("research_ask", {"question": "again"}),
                            ("intake_add", {"text": "run"}), ("packet_decide", {"id": "x", "decision": "go"}),
                            ("diagnostic_call", {"name": "test"}), ("pr_read", {"id": "p"}),

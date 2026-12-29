@@ -92,11 +92,12 @@ def _excerpt(stream: BinaryIO, secrets: list[bytes], budget: int) -> tuple[str, 
         return text, size > budget or stream.tell() - start > budget
 
 
-class _GitHub:
-    def __init__(self, cfg: config.Config, url: str):
-        host, owner, repo, number = project_pr(cfg, url)
-        self.url = url
-        self.number = number
+class ProjectReader:
+    """Only construct API paths relative to the verified project repository."""
+
+    def __init__(self, cfg: config.Config, repository: tuple[str, str, str]):
+        host, owner, repo = repository
+        self.url = f"https://{host}/{owner}/{repo}"
         self.api = ["api", "--hostname", host]
         self.root = f"repos/{owner}/{repo}/"
         self.secrets = pr_secrets(cfg)
@@ -108,11 +109,16 @@ class _GitHub:
         with gh_output([*self.api, self.root + path], include_status=True) as output:
             return json.loads(output.read(16 * 1024 * 1024))
 
-    def head(self) -> str:
-        pr = self.get(f"pulls/{self.number}")
-        if not isinstance(pr["html_url"], str) or pr["html_url"].casefold() != self.url.casefold():
-            raise PRReadError("GitHub returned a different PR from the one recorded")
-        return _sha(pr["head"]["sha"])
+    def tip(self, branch: str) -> str:
+        ref = self.get("git/ref/heads/" + quote(branch, safe="/"))
+        if ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit":
+            raise PRReadError(STALE)
+        return commit_sha(ref["object"]["sha"])
+
+    def later(self, base: str, tip: str) -> bool:
+        result = self.get(f"compare/{commit_sha(base)}...{commit_sha(tip)}?per_page=1")
+        return (result["status"] == "ahead" and result["base_commit"]["sha"] == base
+                and result["merge_base_commit"]["sha"] == base)
 
     def pages(self, sha: str, key: str):
         path = "check-runs?filter=latest&" if key == "check_runs" else "status?"
@@ -152,29 +158,14 @@ class _GitHub:
             text, truncated = _excerpt(output, self.secrets, budget)
         return {"log": text, "log_truncated": truncated}
 
-    def failure(self, sha: str, check: dict, run: dict, *, limit: int = ARTIFACT_BYTES) -> dict:
-        if not check["actions"]:
-            return {"message": "This check is outside GitHub Actions. See its link for details."}
-        if check["status"] != "completed":
-            return {"message": RUNNING}
-        if check["conclusion"] in ("success", "neutral", "skipped"):
-            return {"message": "This job has no failed steps."}
+    def failed_steps(self, steps: list[dict]) -> list[dict]:
+        return [{"name": self.clean(s["name"]), "number": int(s["number"])}
+                for s in steps if s["conclusion"] in ("failure", "timed_out")]
 
-        # Derive only a number from the link. The job must point back to this
-        # specific check run in the project, even when several jobs share a name.
-        match = re.search(r"/actions/runs/[0-9]+/job/([1-9][0-9]*)$", run["details_url"])
-        if not match:
-            raise PRReadError("GitHub returned no Actions job for this check.")
-        path = f"actions/jobs/{match[1]}"
-        job = self.get(path)
-        if (str(job["id"]) != match[1] or job["head_sha"] != sha or job["check_run_url"] != run["url"]):
-            raise PRReadError(STALE)
-        if job["status"] != "completed":
-            return {"message": RUNNING}
-        steps = [{"name": self.clean(s["name"]), "number": int(s["number"])}
-                 for s in job["steps"] if s["conclusion"] in ("failure", "timed_out")]
+    def job_failure(self, job: dict, steps: list[dict], limit: int, *, max_steps: int | None = None) -> dict:
+        path = f"actions/jobs/{job['id']}"
         result = {"job_id": job["id"], "attempt": job["run_attempt"], "failed_steps": steps}
-        if steps and (budget := limit // len(steps)):
+        if steps and (max_steps is None or len(steps) <= max_steps) and (budget := limit // len(steps)):
             try:
                 logs = [self.log(f"{path}/steps/{step['number']}/logs", budget)
                         for step in steps]
@@ -194,6 +185,40 @@ class _GitHub:
         return result
 
 
+class _GitHub(ProjectReader):
+    def __init__(self, cfg: config.Config, url: str):
+        host, owner, repo, self.number = project_pr(cfg, url)
+        super().__init__(cfg, (host, owner, repo))
+        self.url = url
+
+    def head(self) -> str:
+        pr = self.get(f"pulls/{self.number}")
+        if not isinstance(pr["html_url"], str) or pr["html_url"].casefold() != self.url.casefold():
+            raise PRReadError("GitHub returned a different PR from the one recorded")
+        return commit_sha(pr["head"]["sha"])
+
+    def failure(self, sha: str, check: dict, run: dict, *, limit: int = ARTIFACT_BYTES) -> dict:
+        if not check["actions"]:
+            return {"message": "This check is outside GitHub Actions. See its link for details."}
+        if check["status"] != "completed":
+            return {"message": RUNNING}
+        if check["conclusion"] in ("success", "neutral", "skipped"):
+            return {"message": "This job has no failed steps."}
+
+        # Derive only a number from the link. The job must point back to this
+        # specific check run in the project, even when several jobs share a name.
+        match = re.search(r"/actions/runs/[0-9]+/job/([1-9][0-9]*)$", run["details_url"])
+        if not match:
+            raise PRReadError("GitHub returned no Actions job for this check.")
+        path = f"actions/jobs/{match[1]}"
+        job = self.get(path)
+        if (str(job["id"]) != match[1] or job["head_sha"] != sha or job["check_run_url"] != run["url"]):
+            raise PRReadError(STALE)
+        if job["status"] != "completed":
+            return {"message": RUNNING}
+        return self.job_failure(job, self.failed_steps(job["steps"]), limit)
+
+
 FAILURES = {"failure", "error", "timed_out", "action_required", "startup_failure"}
 
 
@@ -206,10 +231,19 @@ def _result(check: dict) -> str | None:
     return None if result in ("", "pending", "expected") else result
 
 
-def _sha(value: str) -> str:
+def commit_sha(value: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
         raise PRReadError("Expected a GitHub commit SHA")
     return value
+
+
+def check_key(kind: str, app: dict, name: str) -> str:
+    identity = [kind, app.get("id") or app.get("slug"), name]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def notice_name(name: str) -> str:
+    return "".join(c if c.isprintable() else " " for c in name).strip()[:256] or "Unnamed check"
 
 
 @dataclass
@@ -248,7 +282,7 @@ class CommitReader(_GitHub):
         if not targets.get("before") or (targets["target"] != targets["branch"] and not targets.get("parent_checked")):
             # A stacked PR can still name its old target. Use the actual parent
             # of its landing, never the tip of that other branch.
-            base = _sha(targets["base"])
+            base = commit_sha(targets["base"])
             commit = self.get(f"git/commits/{base}")
             if commit["sha"] != base:
                 raise PRReadError(STALE)
@@ -256,38 +290,24 @@ class CommitReader(_GitHub):
             targets["parent_checked"] = True
         return targets
 
-    def tip(self, branch: str) -> str:
-        ref = self.get("git/ref/heads/" + quote(branch, safe="/"))
-        if ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit":
-            raise PRReadError(STALE)
-        return _sha(ref["object"]["sha"])
-
-    def later(self, base: str, tip: str) -> bool:
-        result = self.get(f"compare/{_sha(base)}...{_sha(tip)}?per_page=1")
-        return (result["status"] == "ahead" and result["base_commit"]["sha"] == base
-                and result["merge_base_commit"]["sha"] == base)
-
     def commit(self, sha: str) -> CommitChecks:
         results = CommitChecks()
-        for check, raw in self.checks(_sha(sha)):
+        for check, raw in self.checks(commit_sha(sha)):
             # Reruns get new IDs. Keep status contexts distinct from check runs
             # and never let a passing namesake mask a failure or a pending job.
-            app = raw.get("app") or {}
-            identity = [check["id"].split(":")[0], app.get("id") or app.get("slug"), check["name"]]
-            key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            key = check_key(check["id"].split(":")[0], raw.get("app") or {}, check["name"])
             result = _result(check)
             if result is None:
                 results.pending.add(key)
             elif result == "success":
                 results.passed.add(key)
             elif result in FAILURES:
-                name = "".join(c if c.isprintable() else " " for c in check["name"]).strip()
                 link = check["link"]
                 if (len(link) > 2048 or not link.isprintable() or "[redacted]" in link
                         or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:/[^\s\\<>\"\x60]*)?", link)
                         or link == self.url + "/checks"):
                     link = self.url.split("/pull/")[0] + "/commit/" + sha
-                results.failed[key] = {"name": name[:256] or "Unnamed check", "link": link, "conclusion": result}
+                results.failed[key] = {"name": notice_name(check["name"]), "link": link, "conclusion": result}
             else:
                 results.other.add(key)
         results.passed.difference_update(results.failed, results.pending, results.other)

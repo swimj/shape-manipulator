@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import (
-    arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
+    actions, arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
     merge_checks, pr_checks, project_context, release_visions, replies, upgrade_pending,
 )
 from .chief_events import APP_ACTION_BY_EVENT
@@ -1085,17 +1085,37 @@ class Core:
         return self._read_pr(id, inspection.pr_read, path=path, diff=diff, paged=caller.paged)
 
     @handle("chief", "research")
-    def pr_checks(self, caller: Caller, id: str, check_id: str | None = None) -> dict[str, Any]:
-        return self._read_pr(id, pr_checks.read, check_id=check_id)
+    def pr_checks(self, caller: Caller, id: str | None = None, check_id: str | None = None, *,
+                  notice_seq: int | None = None, url: str | None = None, sha: str | None = None,
+                  attempt: int | None = None, history: bool = False, log: bool = False,
+                  search: str | None = None, after: int | str = 0) -> dict[str, Any]:
+        _require(sum(x is not None for x in (id, notice_seq, url, sha)) == 1,
+                 "Supply exactly one of id, notice_seq, url or sha.")
+        if id is not None:
+            _require(attempt is None and not history and not log and search is None and not after,
+                     "Use the job link for Actions history and logs, or the run link for another attempt.")
+            return self._read_pr(id, pr_checks.read, check_id=check_id)
+        _require(check_id is None, "check_id requires a packet id.")
+        notice = None
+        if notice_seq is not None:
+            _require(type(notice_seq) is int and 0 < notice_seq < 2**63, "Expected a positive notice_seq.")
+            events = self.store.events(after=notice_seq - 1, through=notice_seq, kinds=["merge_check_failed"])
+            _require(bool(events), "No merge_check_failed event at that notice_seq.")
+            notice = events[0].payload
+        return self._read_github(actions.read, notice=notice, url=url, sha=sha, attempt=attempt, history=history,
+                                 log=log, search=search, after=after)
 
     def _read_pr(self, id: str, reader: Callable, **kwargs: Any) -> dict:
         packet = self._packet(id)
         _require(packet["pr_url"], "This packet has no recorded PR")
+        return self._read_github(reader, packet["pr_url"], **kwargs)
+
+    def _read_github(self, reader: Callable, *args: Any, **kwargs: Any) -> dict:
         try:
-            return reader(self.instance_dir, packet["pr_url"], **kwargs)
+            return reader(self.instance_dir, *args, **kwargs)
         except inspection.PRReadError as exc:
             raise HandleError(str(exc)) from None
-        except (OSError, KeyError, TypeError, ValueError, SystemExit):
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, SystemExit):
             # Config, JSON and command errors can quote credentials or repository contents.
             raise HandleError("Could not read the project configuration or GitHub response") from None
 

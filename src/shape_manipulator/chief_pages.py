@@ -173,8 +173,12 @@ class ChiefPages:
 
     def read(self, core: Core, caller: Caller, name: str, args: dict) -> Any:
         args = args.copy()
+        actions = name == "pr_checks" and args.get("id") is None
+        if actions and (args.get("log") or args.get("search") is not None):
+            # Completed logs have their own byte cursor over the redacted stream.
+            return core.call(caller, name, **args)
         after = args.pop("after", 0)
-        if caller.role != "chief":
+        if caller.role != "chief" and not actions:
             if name in SEQUENCED:
                 args["after"] = after
             elif after:
