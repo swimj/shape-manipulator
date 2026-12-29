@@ -2414,7 +2414,7 @@ and `shelved_from` alongside the packet. Keep the brief, approval, thread,
 checkout, branch, uncommitted work, last PR observation and original stop.
 A shelved packet holds no hands-on place. Pause open questions linked to
 the packet. Skip dispatch, PR outcomes, merges, rebases and PR turns.
-Keep the checkout under the joined and attached worktree exemption.
+Keep the checkout for as long as the packet is shelved, regardless of idle time.
 
 List `shelved` separately in status, `sm work` and Mac Work. Include the time
 and reason in packet lists and reads along with `shelf_place`. With an arc
@@ -4904,27 +4904,41 @@ show the hand-off count, sums and outcome counts for each group.
 The minute `sm check-shaper` job and `sm -i <project> worktree-cleanup` use the same
 per-instance lock and process up to three removals or failures per pass. Add
 `--preview` to the cleanup command to list the next batch with estimated bytes
-without changing the store, checkouts, snapshots or trust. Oldest eligible packets
-go first. Failures retry behind fresh candidates. Cleanup takes neither the harvest
-nor the dispatch lock.
+without changing the store, checkouts, snapshots or trust. Explain inclusion,
+protection or deferral to another batch for each finished joined or attached
+checkout. Oldest eligible packets go first. Failures retry behind fresh
+candidates. Cleanup takes neither the harvest nor the dispatch lock.
 
-`policy.worktree_limit` defaults to 15. Set it with `sm config policy.worktree_limit N`
-to keep the N most recently updated eligible unarchived worktrees by packet update
-sequence, including failed packets. Zero retains none of that pool. The string
-`off` disables removal for all packets, including archives. An archived thread
-becomes eligible upon merge, failure, dismissal or abandonment. An archive at PR
-open alone cannot release the checkout.
+`policy.worktree_limit` defaults to 15. For ordinary hand-offs, keep the N most
+recently updated eligible unarchived worktrees by packet update sequence,
+including failed packets. Zero retains none of that pool. An archived hand-off
+becomes eligible upon merge, failure, dismissal or abandonment. A resumed
+hand-back clears `joined` and follows these same rules. The string `off`
+disables removal for all packets, including archives and joined or attached work.
+
+Finished attached packets and hand-offs still marked joined form a separate
+pool regardless of archive status. Include existing checkouts on every pass.
+Set `policy.worktree_idle_days` to a positive whole number (default 14) or
+`off` to keep this pool indefinitely. Require at least that many 24-hour periods
+since both the latest thread activity and the latest local change. A separate
+app-server cannot see every desktop session after `/app`. Require a valid
+Codex `thread/list` update timestamp and honor any later recency or latest turn
+start or completion time. Check modification and metadata change times on
+the checkout, Git link, HEAD, index, available HEAD reflog, tracked files,
+non-ignored untracked files and their directories. For deleted files check
+the surviving parent. Avoid following symlinks or scanning ignored dependency
+trees. Keep the checkout if either activity check is inconclusive. Recheck
+activity under the packet locks before removal.
 
 Only the exact recorded `<worktree_root>/<packet id>/<repo>` linked checkout of
 the configured repository qualifies. Exclude Codex-managed and research checkouts,
 unfinished packets, open PRs, pending restacks, check fixes or feedback, parents with outstanding
 children and Git operations in progress. Leave nested repositories, submodules, sparse or hidden index entries
 and Git content filters in place when a Git tree cannot ensure recovery.
-Check for newly opened PRs on failed work. Take the attach, thread, join and implementer locks without waiting and
+Check for newly opened PRs on failed work and on joined and attached branches.
+Take the attach, thread, join and implementer locks without waiting and
 recheck eligibility before removal. Query the Codex archive and latest turn, skip
-pins and in-progress or unknown thread states. A separate app-server cannot
-establish whether a desktop client still has a joined or attached thread open
-after `/app`. Keep those worktrees while that uncertainty remains.
+pins and in-progress or unknown thread states.
 
 Save HEAD, branch or detached state, the index and the working tree including
 non-ignored untracked files. **Ignored files such as `.venv`, `node_modules`,
@@ -4942,12 +4956,13 @@ estimated bytes freed from `du -sk`. A retry can finish the bookkeeping after
 Git removal. On snapshot failure keep the checkout. Report errors in the job or
 CLI output and record packet failures as `worktree_cleanup_failed`.
 
-`sm attach` restores a missing checkout at its original path with the saved
-branch or detached HEAD and records `worktree_restored` before resuming the
-thread. Leave personal Codex trust settings alone, including when finishing
+`sm -i <project> attach <handle>` restores a missing checkout at its original
+path with the saved branch or detached HEAD and records `worktree_restored`
+before unarchiving if necessary and resuming the thread. Leave personal Codex
+trust settings alone, including when finishing
 an interrupted removal. Codex can ask for trust if cleanup removed the entry.
 Refuse to reset a moved branch or overwrite an occupied
-checkout. Unarchiving in the Codex app does not restore a worktree sm removed.
+checkout. Opening or unarchiving a thread in the Codex app does not restore its checkout.
 Read-only questions after merge continue to use their independent checkout.
 
 ### Joining implementation work

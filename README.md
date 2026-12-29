@@ -804,22 +804,39 @@ covers stay with it. You keep the branch and decide what to do with any open PR.
 
 ### Packet worktree cleanup
 
-Every minute sm checks finished and failed packets and removes up to three eligible
-worktrees. Archived threads are first eligible when their work is finished. For
-unarchived threads sm keeps the 15 most recently updated eligible packets per project.
-Queued or active work, open PRs, restacks, stacked dependencies, pinned chats and busy
-sessions are protected. sm keeps joined and attached worktrees because a desktop
-session can outlive the terminal lock.
+**Run `sm -i <project> attach <handle>` on the mini to restore a removed
+checkout at its original path and resume the thread.** Opening or unarchiving
+an old thread in the Codex app leaves its files missing. Codex may ask you to
+trust the restored checkout again. If the branch has moved or is checked out
+elsewhere, sm stops so you can resolve the conflict without losing either version.
+
+Every minute sm checks finished and failed packets and removes up to three
+worktrees per project. Open PRs, active or shelved work, restacks, stacked
+dependencies, pinned chats and busy sessions keep their checkouts.
+
+- For ordinary hand-offs, including those Codex resumed after hand-back, sm
+  can remove archived worktrees and keeps the 15 most recently updated
+  unarchived ones. Set `policy.worktree_limit` to zero to retain none of those,
+  or to `off` to **disable all worktree cleanup**.
+- For attached work and hand-offs you still control, sm waits until **both the
+  Codex thread and the checkout have been idle for 14 days**, including on
+  older packets. This applies even to archives and is independent of the count
+  above. sm checks thread and turn times, Git metadata, tracked files and
+  non-ignored untracked files. If it can't establish inactivity, it keeps the
+  checkout. Pin the chat to keep a particular worktree, or set
+  `policy.worktree_idle_days` to `off` to keep all joined and attached worktrees.
 
 ```sh
-sm -i <project> worktree-cleanup --preview    # show the next batch and its sizes
+sm -i <project> worktree-cleanup --preview    # next batch, sizes and reasons
 sm -i <project> worktree-cleanup              # run one batch now
+sm -i <project> config policy.worktree_idle_days 30
+sm -i <project> config policy.worktree_idle_days off
+sm -i <project> config policy.worktree_idle_days --clear  # restore 14 days
 sm -i <project> config policy.worktree_limit 25
 sm -i <project> config policy.worktree_limit off
-sm -i <project> config policy.worktree_limit --clear  # restore the default of 15
+sm -i <project> config policy.worktree_limit --clear      # restore 15 worktrees
 ```
 
-`off` protects archived worktrees too. Zero keeps no extra eligible worktrees.
 sm keeps branches and saves a local Git snapshot of the commit, staging area,
 working edits and untracked files. **Ignored files are excluded.** You may need
 to recreate `.venv`, `node_modules`, build output and `.env`. Snapshots stay in the
@@ -828,12 +845,6 @@ If a snapshot fails, sm keeps the checkout and reports the error in the command
 output and the minute job's log. This includes checkouts with submodules,
 nested repositories or Git content filters that sm cannot safely snapshot. Run `sm -i <project> events --payload` to see
 removal sizes and failure reasons.
-
-Use **`sm -i <project> attach <handle>`** to restore the checkout at the same path
-and resume its thread. Codex may ask you to trust the restored checkout again.
-Unarchiving in the Codex app alone cannot restore a worktree
-sm removed. If the branch has moved or is checked out elsewhere, sm stops so you
-can resolve the conflict without losing either version.
 
 ### Joining a packet from the Codex desktop or phone app
 

@@ -868,7 +868,8 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     assert sorted(key for group in keys for key in group) == sorted(expected)
     assert keys == [
         ["routes.default", "routes.light", "routes.complex", "routes.small", "implementer.service_tier",
-         "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit", "timer_seconds.dispatcher"],
+         "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit",
+         "policy.worktree_idle_days", "timer_seconds.dispatcher"],
         ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_permission_mode",
          "policy.chief_shell", "policy.chief_live_notices", "policy.chief_idle_seconds", "policy.sync_interval_days",
          "policy.hold_revisit_days", "policy.hold_safety_net_days", "timer_seconds.chief-usage"],
@@ -901,7 +902,8 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     assert done.value.code == 0
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
-    expected = {"project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit", "policy.chief_shell", "policy.chief_idle_seconds",
+    expected = {"project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit",
+                "policy.worktree_idle_days", "policy.chief_shell", "policy.chief_idle_seconds",
                 "policy.chief_permission_mode", "policy.chief_live_notices", "policy.research_thread_timeout_seconds",
                 "policy.auto_answer_questions",
                 *SHAPER_EDITS, *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.default", "routes.light", "routes.complex",
@@ -921,6 +923,8 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     assert not rows["policy.auto_answer_questions"]["restart"]
     assert rows["policy.research_agent"]["choices"] == ["claude", "codex"]
     assert rows["policy.worktree_limit"]["value"] == "15"
+    assert rows["policy.worktree_idle_days"]["value"] == "14"
+    assert not rows["policy.worktree_idle_days"]["restart"]
     assert rows["policy.sync_interval_days"]["value"] == "7"
     assert rows["policy.hold_revisit_days"]["value"] == "10"
     assert rows["policy.hold_safety_net_days"]["value"] == "30"

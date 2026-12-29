@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,7 +35,44 @@ def common_dir(repo: Path) -> Path:
     return Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
 
 
-def check_checkout(project: Project, path: Path) -> Path:
+class KeepCheckout(Exception):
+    """Skip the checkout without spending a cleanup batch slot."""
+
+
+def _check_activity(path: Path, admin: Path, names: list[str], cutoff: float) -> None:
+    """Reuse the snapshot inventory. Never descend into symlinks or ignored build trees."""
+    def check(entry: Path) -> int:
+        info = entry.lstat()
+        if max(info.st_mtime, info.st_ctime) > cutoff:
+            raise KeepCheckout("recent worktree activity")
+        return info.st_mode
+
+    for entry in (path, path / ".git", admin / "index", admin / "HEAD"):
+        check(entry)
+    try:
+        check(admin / "logs/HEAD")
+    except FileNotFoundError:
+        pass  # Reflogs can be disabled.
+
+    directories = {path}
+    for name in names:
+        parent = path
+        try:
+            for part in Path(name).parts[:-1]:
+                parent = parent / part
+                if parent in directories:
+                    continue
+                if not stat.S_ISDIR(check(parent)):
+                    raise KeepCheckout("cannot verify worktree activity through a replaced directory")
+                directories.add(parent)
+            check(path / name)
+        except FileNotFoundError:
+            # An unstaged deletion has no file timestamp. Its nearest
+            # surviving directory records the removal.
+            continue
+
+
+def check_checkout(project: Project, path: Path, *, cutoff: float | None = None) -> Path:
     registered = worktrees(project.repo, run_cmd)
     if any(other.startswith(str(path) + os.sep) for other in registered):
         raise ValueError("Another project worktree is nested in this checkout")
@@ -61,6 +99,11 @@ def check_checkout(project: Project, path: Path) -> Path:
             raise ValueError("Cannot snapshot a nested repository or special file")
         if name:
             names.append(name)
+    if cutoff is not None:
+        try:
+            _check_activity(path, admin, names, cutoff)
+        except OSError as exc:
+            raise KeepCheckout("cannot read worktree activity") from exc
     # An external clean filter (including LFS) can store a pointer or omit
     # local edits. A Git tree alone cannot guarantee recovery in that case.
     if names:
@@ -120,10 +163,10 @@ def save(project: Project, path: Path, admin: Path, pid: str) -> dict:
     return {**state, "commit": commit, "ref": ref}
 
 
-def verify(project: Project, path: Path, saved: dict) -> None:
+def verify(project: Project, path: Path, saved: dict, *, cutoff: float | None = None) -> None:
     if git(_store(project.repo), "rev-parse", "--verify", saved["ref"]) != saved["commit"]:
         raise ValueError("Snapshot verification failed")
-    state = _trees(path, check_checkout(project, path))
+    state = _trees(path, check_checkout(project, path, cutoff=cutoff))
     if any(saved[k] != value for k, value in state.items()):
         raise ValueError("Checkout changed since the snapshot. Keeping both for inspection.")
 

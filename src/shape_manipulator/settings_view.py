@@ -32,7 +32,8 @@ EDITABLE = {
     "service.runbook": ("Path from the repository root. The server reads it on next use. "
                         "Hosted Chief reloads the tools when idle. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
-    "policy.worktree_limit": "Keep this many recent unarchived worktrees. Enter off to disable all automatic removal.",
+    "policy.worktree_limit": "Keep this many recent unarchived, unjoined hand-offs. Enter off to disable all worktree removal.",
+    "policy.worktree_idle_days": "Positive whole days without thread or worktree activity. Enter off to keep joined and attached worktrees.",
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_permission_mode": CHIEF_LAUNCH + " If auto is unavailable, Claude Code starts in manual.",
     "policy.chief_shell": CHIEF_LAUNCH,
@@ -189,7 +190,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             result["editable"] = True
             result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
                                  and key not in ("service.runbook", "project.context_path", "policy.worktree_limit",
-                                                 "policy.auto_answer_questions")
+                                                 "policy.worktree_idle_days", "policy.auto_answer_questions")
                                  and not key.startswith("policy.chief_"))
         return result
 
@@ -227,7 +228,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             row("agents.implementer", "Implementer tool"),
             row("project.merge_policy", "Merge policy", choices=["review", "auto"]),
             row("policy.handoff_lanes", "Hand-off lanes"),
-            row("policy.worktree_limit", "Recent packet worktrees to keep"),
+            row("policy.worktree_limit", "Recent hand-off worktrees to keep"),
+            row("policy.worktree_idle_days", "Idle days before removing joined and attached worktrees"),
             row("timer_seconds.dispatcher", "Dispatch interval (seconds)", LAUNCHD),
         ),
         group(

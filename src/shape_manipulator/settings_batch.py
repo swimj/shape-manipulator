@@ -196,7 +196,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
         else:
             if key in SHAPER_RULES:
                 value = config.parse_shaper_rule(key, value)
-            elif name in ("worktree_limit", "chief_idle_seconds") and value.isdecimal():
+            elif name in ("worktree_limit", "worktree_idle_days", "chief_idle_seconds") and value.isdecimal():
                 value = int(value)
             elif name in ("chief_shell", "chief_live_notices", "auto_answer_questions"):
                 if value not in ("true", "false"):

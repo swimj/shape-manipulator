@@ -1,8 +1,10 @@
 """Packet retirement against real linked checkouts, private Git storage and terminal attach."""
 
 import json
+import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -34,10 +36,36 @@ def packet(world, archive_codex):
     return create
 
 
-@pytest.mark.parametrize("detached", [False, True])
-def test_attach_after_cleanup(world, packet, detached, codex_config, archive_codex, capsys):
+DAY = 86400
+
+
+@pytest.fixture
+def activity(monkeypatch):
+    """A listing with per-thread overrides. Only advance sm's cleanup clock."""
+    now = int(time.time())
+    threads = {}
+    request = cleanup.codex_app.AppServer.request
+
+    def read(server, method, *args, **kwargs):
+        result = request(server, method, *args, **kwargs)
+        if method == "thread/list":
+            for thread in result["data"]:
+                thread["updatedAt"] = now
+                thread.update(threads.get(thread["id"], {}))
+        return result
+
+    monkeypatch.setattr(cleanup.codex_app.AppServer, "request", read)
+    monkeypatch.setattr(cleanup, "time", lambda: now + 15 * DAY)
+    monkeypatch.setattr(cleanup, "run_cmd", FakeGh())
+    return threads
+
+
+@pytest.mark.parametrize("detached, options", [
+    (False, {}), (True, {}), (False, {"execution": "attached"}), (True, {"joined": True, "archived": False}),
+])
+def test_attach_after_cleanup(world, packet, detached, options, activity, codex_config, archive_codex, capsys):
     cfg, core, home, repo = world
-    pid, wt = packet()
+    pid, wt = packet(**options)
     work_on(wt, "topic")
     if detached:
         git("checkout", "--detach", cwd=wt)
@@ -159,9 +187,10 @@ def test_unregistered_and_outside(world, packet, tmp_path):
 
 
 @pytest.mark.parametrize("restore", [False, True])
-def test_snapshot_failure_and_retry_after_git_remove(world, packet, monkeypatch, codex_config, restore):
+@pytest.mark.parametrize("joined", [False, True])
+def test_snapshot_failure_and_retry_after_git_remove(world, packet, monkeypatch, codex_config, restore, joined, activity):
     cfg, core, home, repo = world
-    pid, wt = packet()
+    pid, wt = packet(joined=joined)
     (wt / "keep").write_text("unfinished")
     with monkeypatch.context() as patch:
         def fail(*args):
@@ -285,3 +314,140 @@ def test_moved_branch_protected_on_attach(world, packet):
     assert cli.main(["attach", pid]) == 2
     assert git("rev-parse", "topic", cwd=repo) == git("rev-parse", "main", cwd=repo)
     assert not wt.exists() and not core._packet(pid)["joined"]
+
+
+def test_handed_back_is_ordinary(world, packet):
+    cfg, core, home, repo = world
+    cfg.policy["worktree_idle_days"] = "off"
+    pid, wt = packet(None, joined=True)
+    core.store.append("run_handback_requested", actor="codex:review", subject=pid,
+                      payload={"turn_id": "done", "run_id": "run_" + pid})
+    core.store.append("run_resumed", actor="dispatcher", subject=pid,
+                      payload={"handback": True, "run_id": "again"})
+    core.store.append("packet_merged", actor="harvester", subject=pid)
+    assert not core._packet(pid)["joined"]
+    assert "removed" in cleanup.cleanup(cfg, core.store)[0] and not wt.exists()
+    assert core.store.verify() == []
+
+
+def test_idle_period_policy_and_backlog(world, packet, activity, monkeypatch):
+    cfg, core, home, repo = world
+    ordinary = packet(archived=False)[1]
+    paths = [packet(execution="attached", archived=False)[1] for _ in range(cleanup.BATCH + 1)]
+    key = "policy.worktree_idle_days"
+    for value in ("0", "-1", "1.5", "never"):
+        assert cli.main(["config", key, value]) != 0
+    for value in ("off", "16"):
+        assert cli.main(["config", key, value]) == 0
+        assert cleanup.cleanup(config.load(), core.store) == []
+        if value == "off":
+            assert "is off" in cleanup.cleanup(config.load(), core.store, preview=True)[0]
+    assert cli.main(["config", key, "--clear"]) == 0
+    assert config.load().policy["worktree_idle_days"] == 14
+    cfg.policy["worktree_limit"] = "off"
+    assert "disabled" in cleanup.cleanup(cfg, core.store, preview=True)[0]
+    assert not cleanup.cleanup(cfg, core.store)
+    cfg.policy["worktree_limit"] = 1
+    seq = core.store.max_seq()
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup, "time", lambda: time.time() + 13 * DAY)
+        assert "recent thread activity" in cleanup.cleanup(cfg, core.store, preview=True)[0]
+        assert not cleanup.cleanup(cfg, core.store)
+    with agents.locked(home, "dispatcher"), agents.locked(home, "harvester"):
+        preview = cleanup.cleanup(cfg, core.store, preview=True)
+        assert len(preview) == len(paths) and "batch full" in preview[-1]
+        assert all("idle for at least 14 days" in line for line in preview[:-1])
+        assert core.store.max_seq() == seq and all(path.exists() for path in paths)
+        assert cleanup.cleanup(cfg, core.store) == [n.replace("would remove", "removed") for n in preview[:-1]]
+        assert paths[-1].exists() and all(not path.exists() for path in paths[:-1])
+        assert len(cleanup.cleanup(cfg, core.store)) == 1
+    assert ordinary.exists() and not paths[-1].exists()
+
+
+def test_joined_protections_and_preview(world, packet, activity, codex_config):
+    cfg, core, home, repo = world
+    cases = {}
+    for reason, fields in [
+        ("recent thread activity", {"updatedAt": cleanup.time() - DAY}),
+        ("timestamp unavailable", {"updatedAt": None}),
+        ("busy", {"status": {"type": "active"}}),
+        ("pinned chat", {}),
+        ("busy session", {}),
+        ("outstanding child", {}),
+        ("open or unverifiable PR", {}),
+    ]:
+        pid, wt = packet(joined=True)
+        cases[reason] = wt
+        activity[pid] = fields
+        if reason == "pinned chat":
+            (codex_config.parent / ".codex-global-state.json").write_text(json.dumps({"pinned-thread-ids": [pid]}))
+        if reason == "busy session":
+            terminal = agents.locked(home, f"attach-{pid}", shared=True)
+        if reason == "outstanding child":
+            propose(core, builds_on=pid)
+        if reason == "open or unverifiable PR":
+            work_on(wt, "follow-up")
+            cleanup.run_cmd.open("follow-up")
+    with terminal:
+        preview = cleanup.cleanup(cfg, core.store, preview=True)
+        for reason, wt in cases.items():
+            assert any(str(wt) in line and reason in line and "keep" in line for line in preview)
+        assert not cleanup.cleanup(cfg, core.store)
+        assert all(wt.exists() for wt in cases.values())
+
+
+@pytest.mark.parametrize("name", ["README.md", "nested/untracked"])
+def test_recent_worktree_edit(world, packet, activity, name):
+    cfg, core, home, repo = world
+    pid, wt = packet(execution="attached")
+    file = wt / name
+    file.parent.mkdir(exist_ok=True)
+    file.write_text("work in progress")
+    os.utime(file, (cleanup.time(), cleanup.time()))
+    assert "recent worktree activity" in cleanup.cleanup(cfg, core.store, preview=True)[0]
+    assert not cleanup.cleanup(cfg, core.store)
+    assert file.read_text() == "work in progress"
+
+
+def test_activity_during_snapshot(world, packet, activity, monkeypatch):
+    cfg, core, home, repo = world
+    pid, wt = packet(joined=True)
+    save = snapshot.save
+
+    def message(*args):
+        saved = save(*args)
+        activity[pid] = {"updatedAt": cleanup.time()}
+        return saved
+
+    monkeypatch.setattr(snapshot, "save", message)
+    assert not cleanup.cleanup(cfg, core.store)
+    assert wt.exists() and not core.store.events(kinds=["worktree_snapshot"])
+
+
+@pytest.mark.parametrize("source, reason", [
+    ("turn", "recent thread activity"),
+    ("missing", "cannot read thread activity"),
+    ("worktree", "cannot read worktree activity"),
+])
+def test_inconclusive_or_newer_activity(world, packet, activity, monkeypatch, source, reason):
+    cfg, core, home, repo = world
+    pid, wt = packet(execution="attached")
+    request = cleanup.codex_app.AppServer.request
+
+    def read(server, method, *args, **kwargs):
+        if method == "thread/turns/list":
+            if source == "turn":
+                return {"data": [{"status": "completed", "completedAt": cleanup.time()}]}
+            if source == "missing":
+                raise cleanup.codex_app.AppServerError("unavailable")
+        return request(server, method, *args, **kwargs)
+
+    def denied(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(cleanup.codex_app.AppServer, "request", read)
+    if source == "worktree":
+        monkeypatch.setattr(snapshot, "_check_activity", denied)
+    assert reason in cleanup.cleanup(cfg, core.store, preview=True)[0]
+    assert not cleanup.cleanup(cfg, core.store)
+    assert wt.exists() and not core.store.events(kinds=["worktree_snapshot"])

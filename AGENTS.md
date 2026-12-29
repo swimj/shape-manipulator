@@ -443,12 +443,16 @@ project codebases ("codelines") and manages the work that flows into them:
   removing the private checkout and scratch directory. Closed threads appear in the
   list and cannot be joined again.
 - **Packet worktrees** follow [the cleanup policy](docs/spec.md#packet-worktree-cleanup).
-  Run `sm -i <project> worktree-cleanup --preview` for the next batch. Keep joined
-  and attached checkouts while desktop activity is uncertain. Respect the attach,
-  thread, join and implementer locks. Save a private Git snapshot and branch list
-  before removal. Keep snapshot refs out of project pushes. Use `attach` to restore
-  the checkout and branch. Leave personal Codex settings alone on join.
-  Codex may ask for trust again. Ignored files may need setup again.
+  Run `sm -i <project> worktree-cleanup --preview` for the next batch and reasons.
+  Finished attached and still-joined packets require `policy.worktree_idle_days`
+  (default 14, `off` keeps them indefinitely) of both thread and checkout inactivity.
+  Keep them on unknown activity. Resumed hand-backs follow ordinary hand-off rules.
+  `policy.worktree_limit=off` disables all removal. Respect pins, busy turns and
+  the attach, thread, join and implementer locks. Verify a private Git snapshot
+  and save the branch list before removal. Keep snapshot refs out of project pushes.
+  Only `sm -i <project> attach <handle>` restores the checkout and branch.
+  Opening the thread in Codex leaves files missing. Ignored files such as `.env`
+  are excluded. Leave personal settings alone on join. Codex may ask for trust again.
 - **Dispatch / harvest**: send approved packets to Codex in a codeline worktree.
   When no PR remains open and at least one merged, record `packet_merged`
   immediately in dispatch or harvest. Commit turn-end PR discovery and
