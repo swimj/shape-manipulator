@@ -85,6 +85,14 @@ def stopped_rebase(p: dict) -> bool:
             and (job.get("stage") == "manual" or bool(p.get("restack_attention"))))
 
 
+def rebase_advice(note: str, *, can_land: bool) -> str:
+    review = "Land again or ask Chief for a rebase."
+    auto = "Ask Chief for a rebase."
+    # A saved stop can outlive a change to the project's merge policy.
+    reason = note.removesuffix(review).removesuffix(auto).rstrip()
+    return f"{reason} {review if can_land else auto}"
+
+
 def _existing_request(p: dict) -> str | None:
     if p.get("landing") and p["landing"]["stage"] != "needs_you":
         raise CommandError("A landing is pending. Cancel it before requesting a rebase.")
@@ -225,9 +233,9 @@ class Restack:
                 reason += f" · {job['reply']}"
         if not reason.endswith((".", "?", "!")):
             reason += "."
-        action = (f"Check the PR and checkout, then retry with sm rebase {p['handle']}."
-                  if p["thread_id"] and p["harness"] == "codex" else "Finish the rebase manually in the packet checkout.")
-        note = f"{tried} · {reason} {action}"
+        action = ("Check the PR and checkout." if p["thread_id"] and p["harness"] == "codex"
+                  else "Resolve any conflicts manually in the packet checkout.")
+        note = rebase_advice(f"{tried} · {reason} {action}", can_land=p["merge_policy"] == "review")
         stopped = {**job, "stage": "manual", "reason": reason} if job else None
         return pending(self.store, p, self.actor, stopped, note, attention=True)
 
@@ -395,7 +403,7 @@ class Restack:
             return None
         if (expected_head and pr["headRefOid"] != expected_head
                 and not (job and job["stage"] == "ready" and job.get("result") == pr["headRefOid"])):
-            raise CommandError("Child head changed after approval · review the push and retry")
+            raise CommandError("PR head changed after approval. Review the new head and approve again.")
         if pr.get("isCrossRepository") is not False:
             raise CommandError("The recorded PR is not in the project repository · check the PR and its origin")
         try:

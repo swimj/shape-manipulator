@@ -346,7 +346,7 @@ struct Packet: Codable, Identifiable {
 
 enum PacketAction: String, Codable {
     case land, cancelLanding = "cancel-landing"
-    case go, noGo = "no-go", `defer`, undefer, dismiss, rebase
+    case go, noGo = "no-go", `defer`, undefer, dismiss
     // Snapshot v1 and offline decisions use "urgent" for the Run next button.
     case runNext = "urgent", notUrgent = "not-urgent"
 
@@ -359,7 +359,6 @@ enum PacketAction: String, Codable {
         case .dismiss: return "Dismiss"
         case .land: return "Land PR"
         case .cancelLanding: return "Cancel landing"
-        case .rebase: return "Rebase PR"
         case .runNext: return "Run next"
         case .notUrgent: return "Clear urgent"
         }
@@ -374,9 +373,8 @@ enum PacketAction: String, Codable {
         case .defer: return "Park this packet for later with its brief and items together."
         case .undefer: return "Return this packet to the proposals awaiting your decision."
         case .dismiss: return "Confirm the PR was closed deliberately. This permanently dismisses the failed packet and keeps its items with it."
-        case .land: return "sm waits for current work and squashes when GitHub allows. Optional checks can fail. Verified rebases and agent pushes keep approval. Outside pushes stop it. New feedback cancels it."
+        case .land: return "sm waits for current work, rebases conflicts and retries a stopped rebase once. It squashes when GitHub allows. Optional checks can fail. Verified rebases and agent pushes keep approval. Outside pushes stop it. New feedback cancels it."
         case .cancelLanding: return "Withdraw approval for all remaining PRs below. A merge already submitted to GitHub can still finish."
-        case .rebase: return "Request a rebase of the open hand-off PR onto its current target branch."
         case .runNext:
             return "Move to the front of the ordinary queue. Hand-offs still wait for a free lane. For a separate lane, ask the Chief to mark the hand-off urgent."
         case .notUrgent:
@@ -590,7 +588,7 @@ struct Snapshot: Codable {
                     view.packets.insert(packet, at: front)
                 }
                 continue
-            case .rebase, .land, .cancelLanding: continue
+            case .land, .cancelLanding: continue
             }
             packet.decision_note = effect.note
             packet.discussion_owner = nil
@@ -1283,9 +1281,8 @@ struct Connection: Hashable, Codable {
         var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
         if let revision { arguments.append("--revision=" + revision) }
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
-        // Rebasing can wait for harvest, fetch and push before returning the result.
         try await command("decide", arguments: arguments, sshConfig: sshConfig,
-                          timeout: action == .rebase || action == .land ? nil : 30, write: true) { _ in () }
+                          timeout: action == .land ? nil : 30, write: true) { _ in () }
     }
 
     func settings() async throws -> InstanceSettings {

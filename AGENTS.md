@@ -938,7 +938,7 @@ Stop clients and master on quit or host change. Each command has its own SSH
 process. Keep startup and any direct read retry within one 30-second wall deadline.
 Send the verb for decisions, hand-in reviews and saves once on stdin. OpenSSH
 can reconnect after passing the command to the master. Keep the shared file
-offset and require the verb before invoking sm. Rebase PR has no timeout. Snapshot log
+offset and require the verb before invoking sm. Land PR has no SSH timeout. Snapshot log
 entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
@@ -1075,10 +1075,11 @@ snapshot. Older minis ignore the environment variable and supply the wiki inline
 All snapshot reads skip the CLI command log.
 
 Work packet pages accept confirmed go, no-go and defer on proposals and discussions, undefer on
-deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
-PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
-harvest observed a conflict. Hide the button during pending PR work. Show it again for a stopped
-rebase. Use the optional `rebase_stage` to show active rebases in In progress even under `auto`.
+deferred packets and dismiss with a reason on failed packets. Offer Land PR on eligible
+review hand-offs even for conflicts and stopped rebases. Omit `rebase` from `app_actions`
+under both policies. Honor saved Mac requests and their receipts. Show the stop reason.
+Under `review`, offer to land again or ask Chief for a rebase. Under `auto`, point to Chief.
+Use the optional `rebase_stage` to show active rebases in In progress even under `auto`.
 Work hides Run next on the first ordinary approval in queue order if it is ready.
 When it waits on a parent or route, Run next stays available behind it.
 Mark urgent packets and offer Clear urgent on unclaimed approvals.
@@ -1088,7 +1089,7 @@ and SSH with `--seen-through`, including offline decisions. A plain terminal
 The optional snapshot field `app_actions` lists the available buttons. For Land PR
 show the live PRs, waits and failed checks. Send the identity revision on
 confirmation. Preserve queued request receipts. Reject stale decisions after
-cancellation or new feedback. Head, check and job progress can change.
+cancellation, new feedback or a rebase stop. Head, check and job progress can change.
 Show the optional `landing` stage and reason on the row and packet page.
 Snapshot v1 carries shelved packets in the deferred group with `shelved_at`,
 `shelve_reason` and no decision actions. Decode them into Work's own Shelved
@@ -1519,9 +1520,15 @@ refusal. Never infer approval from PRs, events, comments or agent replies.
 Mac Work confirms Land PR once. Terminal confirms `sm land <pr> ...` once.
 Exclude phone turns, joined and attached work and auto PRs.
 
-Queue open parents first and only once. Keep independently named and shared
-parents separate. Run the durable queue outside the harvest lock and hand-off
-lanes. Wait for busy checkouts, rebases, check fixes and earlier feedback.
+Keep previews read-only. Queue open parents first and only once. Keep independently
+named and shared parents separate. If a rebase stopped before approval, use
+`Restack.request` to retry it once with the approved head. Apply this to each
+PR on the path. Preserve the identity and idle-thread checks. Stop the path on
+a new failure, even after a restart. Unanswered feedback and check fixes that
+need Justin still prevent approval.
+
+Run the durable queue outside the harvest lock and hand-off lanes.
+Wait for busy checkouts, rebases, check fixes and earlier feedback.
 Verify those turns while ordinary harvest skips the packet. Give each independent
 approval a pass even when another is waiting for GitHub or the user. Supersede
 unsent ordinary fixes. For a failed required check use the original thread's
@@ -1547,8 +1554,8 @@ The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
 After dispatch or harvest records merges, harvest checks the other open, unjoined hand-off PRs for
 conflicts under either merge policy. Unknown mergeability carries over to the next pass.
-The Chief’s `pr_rebase(id)`, Rebase PR in Work and `sm rebase <handle>` start a fresh
-attempt after a stop. Report a pending turn without duplicating it. Fetch the project base
+The Chief’s `pr_rebase(id)` and `sm rebase <handle>` start a fresh attempt after
+a stop under either policy. Report a pending turn without duplicating it. Fetch the project base
 unless the parent is still open, in which case use the parent branch. Recalculate saved
 plans and recover existing attention notes. Try Git first. Retry unavailable remote evidence
 without a turn. Abort only sm's own conflicting rebase. Use the same `conflict` queue for

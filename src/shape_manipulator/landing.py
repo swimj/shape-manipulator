@@ -13,7 +13,7 @@ from . import agents, check_fix, implementer, inspection, launchd, pr_checks, pr
 from .config import Config
 from .core import Core, HandleError, PacketChanged, _rows
 from .dispatch import Cmd, CommandError, Project, run_cmd
-from .restack import Restack, RetryLater
+from .restack import Restack, RetryLater, stopped_rebase
 from .store import Store, dumps
 
 COMMAND_TIMEOUT = 180
@@ -63,32 +63,39 @@ def resolve(core: Core, ref: str | int) -> dict:
     return core._packet(rows[0]["id"])
 
 
-def _question(p: dict) -> str | None:
+def _question(p: dict, *, retry_rebase: bool = False) -> str | None:
     if p["feedback_question"]:
         return "PR feedback · " + p["feedback_question"]
-    if p["restack_attention"]:
-        return p["restack_note"] or "Rebase needs attention"
     checks = p["check_fix"] or {}
     if checks.get("attention") and not checks.get("limited"):
         reason = checks["attention"]
         if checks.get("diagnosis") and checks["diagnosis"] != reason:
             reason += " · " + checks["diagnosis"]
         return "Check fix · " + reason + " Send feedback or check the original thread before landing again."
+    stopped = stopped_rebase(p)
+    if retry_rebase and stopped:
+        return None
+    if p["restack_attention"] or stopped:
+        return p["restack_note"] or "Rebase needs attention"
     return None
 
 
-def _available(p: dict) -> None:
+def approval_refusal(p: dict) -> str | None:
+    """Packet eligibility shared by Work, preview and confirmation."""
     name = p["handle"]
     if p["state"] == "merged" or (p["landing"] or {}).get("stage") == "confirmed":
-        raise HandleError(f"{name} already merged · {p['pr_url']}")
+        return f"{name} already merged · {p['pr_url']}"
     if (p["execution"] != "handoff" or p["merge_policy"] != "review" or p["joined"]
             or p["state"] != "pr_open" or not p["pr_url"] or p["pr_state"] not in ("OPEN", None)):
-        raise HandleError(f"{name} needs an open, unjoined review hand-off PR")
-    if question := _question(p):
-        raise HandleError(f"{name} needs you · {question}")
+        return f"{name} needs an open, unjoined review hand-off PR"
+    if question := _question(p, retry_rebase=True):
+        return f"{name} needs you · {question}"
+    return None
 
 
 def _wait(home: Path, p: dict) -> str:
+    if stopped_rebase(p):
+        return "Will retry the stopped rebase"
     job = p["restack_job"]
     if job:
         if job.get("kind") == "feedback":
@@ -121,6 +128,8 @@ def _decision_seq(store: Store, p: dict) -> int:
     return store.query_one("""
         SELECT coalesce(max(seq),0) FROM events WHERE
           (subject=? AND (kind IN ('pr_opened','pr_feedback_requested','run_joined')
+             OR (kind='pr_restack_pending' AND (json_extract(payload,'$.attention')=1
+                                                OR json_extract(payload,'$.job.stage')='manual'))
              OR (kind='pr_landing_progress' AND json_extract(payload,'$.stage')='needs_you')))
           OR (kind='pr_landing_approved' AND EXISTS (
               SELECT 1 FROM json_each(payload,'$.prs') WHERE json_extract(value,'$.id')=?))
@@ -130,7 +139,8 @@ def _decision_seq(store: Store, p: dict) -> int:
 
 
 def _inspect(cfg: Config, stack: Restack, p: dict) -> dict | None:
-    _available(p)
+    if reason := approval_refusal(p):
+        raise HandleError(reason)
     pr = stack.view(p, ",statusCheckRollup")
     if pr["state"] == "MERGED":
         return None
@@ -208,7 +218,8 @@ def _validate(core: Core, plan: dict, revision: str, seen_through: int | None) -
     for member in plan["prs"]:
         pr = member.copy()
         p = core._packet(pr["id"])
-        _available(p)
+        if reason := approval_refusal(p):
+            raise HandleError(reason)
         decision = _decision_seq(core.store, p)
         if (decision > seen or decision != pr["decision_seq"]
                 or p["pr_url"] != pr["pr_url"] or p["branch"] != pr["branch"]):
@@ -374,6 +385,16 @@ def _stop(store: Store, seq: int, handle: str, reason: str) -> None:
 def _settled(stack: Restack, p: dict, seq: int, *, rebase: bool = False) -> bool:
     """A landing owns verification while ordinary harvest skips this packet."""
     pid = p["id"]
+    if stopped_rebase(p):
+        # Only the stop Justin approved can be retried. A later stop, even
+        # across a worker restart, belongs to this attempt and ends the path.
+        with stack.store.transaction():
+            p = _active(stack.store, pid, seq)
+            if stopped_rebase(p) and _decision_seq(stack.store, p) == seq:
+                if reason := approval_refusal(p):
+                    raise CommandError(reason)
+                stack.request(p, p["landing"]["head"])
+                p = _active(stack.store, pid, seq)
     job = p["restack_job"] or {}
     if question := _question(p):
         raise CommandError(question)
@@ -447,17 +468,23 @@ def _reconcile(stack: Restack, member: dict, seq: int) -> None:
     member["landing"] = _active(store, pid, seq)["landing"]
 
 
-def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
-    """Take one runnable step. Never sleep for mergeability, checks or a turn."""
-    store = stack.store
-    p = _active(store, pid, seq)
+def _check_approval(cfg: Config, stack: Restack, p: dict) -> None:
     item = p["landing"]
     if cfg.merge_policy != "review" or item["base"] != stack.project.base:
         raise CommandError("The project merge policy or base changed. Review again.")
     if (p["joined"] or p["state"] != "pr_open" or p["execution"] != "handoff" or p["merge_policy"] != "review"
             or p["pr_url"] != item["pr_url"] or p["branch"] != item["branch"]):
         raise CommandError("This PR no longer matches the approved review hand-off. Review its branch and ownership.")
+
+
+def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
+    """Take one runnable step. Never sleep for mergeability, checks or a turn."""
+    store = stack.store
+    p = _active(store, pid, seq)
+    _check_approval(cfg, stack, p)
+    item = p["landing"]
     sent = item["stage"] == "submitted"
+    retried = stopped_rebase(p)
     if not sent:
         if not _settled(stack, p, seq):
             return False
@@ -479,10 +506,10 @@ def _advance(cfg: Config, stack: Restack, pid: str, seq: int) -> bool:
     if sent and pr["state"] == "OPEN" and pr["baseRefName"] == item["base"] and pr["isCrossRepository"] is False:
         return False  # Preserve the original submission time across polls.
     if not sent and pr["state"] == "OPEN":
-        # Restack a child after the parent's verified squash. An independent
-        # PR only needs Git work if GitHub requires it or reports a conflict.
+        # Restack a child after the parent's verified squash. A conflict
+        # observation can lag the retry we just verified in _settled.
         conflict = squash.conflicts(pr) or pr["mergeStateStatus"] == "BEHIND"
-        if stack.stacked(p) or conflict:
+        if stack.stacked(p) or (conflict and not retried):
             _progress(store, pid, seq, "landing", "Rebasing onto " + stack.project.base)
             if not stack.stacked(p):
                 with store.transaction():
@@ -554,6 +581,7 @@ def _advance_path(cfg: Config, stack: Restack, seq: int) -> None:
                 for child in reversed(members[1:]):
                     handle = child["handle"]
                     p = _active(store, child["id"], seq)
+                    _check_approval(cfg, stack, p)
                     if not _settled(stack, p, seq):
                         _progress(store, pid, seq, "waiting", f"Waiting for {p['handle']}'s PR work")
                         return

@@ -1895,6 +1895,7 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     assert reason in cli.board(cfg, store, instance)
     view = next(p for p in snapshot(cfg)["packets"] if p["id"] == first)
     assert view["state"] == "merge_blocked" and reason in view["failure"]
+    assert view["app_actions"] == [] and "Ask Chief for a rebase" in view["failure"]
     assert heartbeat(cfg)["needs_you"] != empty
     notes = harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert notes == publication_notes(instance)
@@ -1910,7 +1911,7 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
 def test_harvest_tracks_conflicts_without_starting_a_rebase(world):
     cfg, core, instance, _ = world
     pid = approve(core)
-    core.store.append("run_started", actor="dispatcher", subject=pid)
+    core.store.append("run_started", actor="dispatcher", subject=pid, payload={"merge_policy": "review"})
     gh = FakeGh()
     pr = gh.open("feature/topic", body=pid)
     pr.update(mergeStateStatus="DIRTY", mergeable="UNKNOWN", headRefOid="original")
@@ -1923,18 +1924,19 @@ def test_harvest_tracks_conflicts_without_starting_a_rebase(world):
         assert argv[:3] == ["gh", "pr", "list"]
         assert {"mergeable", "mergeStateStatus"} <= set(argv[argv.index("--json") + 1].split(","))
         packet, = snapshot(cfg)["packets"]
-        return packet["app_actions"]
+        assert packet["app_actions"] == ["land"]
+        return packet["pr_conflicting"]
 
-    assert harvest() == ["rebase"]  # first discovered by harvest
+    assert harvest()  # first discovered by harvest
     pr.update(mergeStateStatus="BEHIND", mergeable="MERGEABLE", headRefOid="outside-push")
-    assert snapshot(cfg)["packets"][0]["app_actions"] == ["rebase"]
-    assert harvest() == []
+    assert snapshot(cfg)["packets"][0]["pr_conflicting"]
+    assert not harvest()
     pr.update(mergeStateStatus="UNKNOWN", mergeable="CONFLICTING")
-    assert harvest() == ["rebase"]
+    assert harvest()
     seq = core._packet(pid)["updated_seq"]
-    assert harvest() == ["rebase"] and core._packet(pid)["updated_seq"] == seq
+    assert harvest() and core._packet(pid)["updated_seq"] == seq
     pr.update(mergeStateStatus="UNKNOWN", mergeable="UNKNOWN")
-    assert harvest() == []
+    assert not harvest()
     assert core._packet(pid)["pr_head"] == "original"
     assert not core.store.events(kinds=["pr_rebase_requested"])
     assert core.store.verify() == []

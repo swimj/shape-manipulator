@@ -7,13 +7,13 @@ from contextlib import closing
 from math import inf
 from typing import Literal
 
-from . import conflicts, replies, upgrade_pending
+from . import conflicts, landing, replies, upgrade_pending
 from .activity import recent_activity
 from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
 from .core import DECISIONS, LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks, queue_front_field
 from .projector import NEEDS_YOU, OPEN_PACKET
-from .restack import rebase_refusal, stopped_rebase
+from .restack import rebase_advice, rebase_refusal, stopped_rebase
 from .steering import PACKET_GUIDANCE, RECENT_STEERS
 from .store import open_reader
 
@@ -201,12 +201,6 @@ def _app_actions(packet: dict, *, is_queue_front: bool) -> list[str]:
         return ["undefer"]
     if state == "failed":
         return ["dismiss"]
-    if packet.get("landing") and packet["landing"]["stage"] != "needs_you":
-        return []
-    needs_rebase = state == "merge_blocked" or packet.get("restack_attention") or packet.get("pr_conflicting")
-    if (needs_rebase and "pr_state" in packet and (not packet.get("restack_job") or stopped_rebase(packet))
-            and rebase_refusal(packet) is None):
-        return ["rebase"]
     return [action.replace("_", "-") for action in ("go", "no_go", "defer") if state in DECISIONS[action][1]]
 
 
@@ -345,8 +339,9 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                 packet.update({k: choice[k] for k in PACKET_IMPLEMENTER_KEYS if isinstance(choice.get(k), str)})
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
             if index_version >= 54:
+                can_land = cfg.merge_policy == "review" and landing.approval_refusal(packet) is None
                 approval = packet.pop("landing")
-                policy = packet.pop("merge_policy")
+                packet.pop("merge_policy")
                 if approval:
                     packet["landing"] = {key: approval[key] for key in ("stage", "reason")}
                     packet["landing"]["prs"] = [
@@ -355,12 +350,15 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                         ORDER BY json_extract(landing,'$.position')""", (approval["seq"],))]
                     if approval["stage"] not in ("confirmed", "submitted"):
                         packet["app_actions"].append("cancel-landing")
-                checks = packet.get("check_fix") or {}
-                if (policy == cfg.merge_policy == "review" and packet["state"] == "pr_open"
-                        and rebase_refusal(packet) is None and not packet["feedback_question"]
-                        and not packet["restack_attention"] and (not approval or approval["stage"] == "needs_you")
-                        and (not checks.get("attention") or checks.get("limited"))):
+                if can_land and (not approval or approval["stage"] == "needs_you"):
                     packet["app_actions"].append("land")
+                if stopped_rebase(packet) and rebase_refusal(packet) is None:
+                    # Include a next step even for stops saved before the app upgrade.
+                    note = packet["restack_note"] or "Rebase needs attention."
+                    packet["restack_note"] = rebase_advice(note, can_land=can_land)
+                elif packet["state"] == "merge_blocked" and not packet["restack_job"] and rebase_refusal(packet) is None:
+                    reason = packet["failure"] or "The hand-off PR is still open."
+                    packet["failure"] = f"{reason} Ask Chief for a rebase if needed."
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
             if packet["state"] == "shelved":

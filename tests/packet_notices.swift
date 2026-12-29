@@ -25,8 +25,12 @@ let waiting = try view(5, child)
 assert(waiting.workProblems.map(\.key) == ["pkt_parent"])
 var restack = packet("pr_open")
 restack["restack_attention"] = 1
+restack["restack_note"] = "The agent needs your decision. Land again or ask Chief for a rebase."
+restack["app_actions"] = ["rebase", "land"]  // A cached snapshot from a released mini.
 let conflict = try view(6, restack)
 assert(conflict.workProblems.map(\.kind) == ["restack"])
+assert(conflict.packets[0].actions == [.land])
+assert(conflict.packets[0].attentionReason.contains("agent needs your decision"))
 restack["feedback_question"] = "Which target?"
 let feedback = try view(7, restack)
 assert(feedback.workProblems.isEmpty)

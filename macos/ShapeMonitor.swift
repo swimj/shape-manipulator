@@ -1828,7 +1828,8 @@ private struct PacketDetail: View {
         }
         if let stage = packet.feedback_stage {
             Text(verbatim: packet.restack_note ?? "PR feedback · " + stage)
-        } else if let restack = packet.restack_note, restack != packet.question {
+        } else if let restack = packet.restack_note, restack != packet.question,
+                  packet.landing?.reason.hasSuffix(restack) != true {
             note("Restack", restack)
         }
         if let label = packet.feedbackLabel {
