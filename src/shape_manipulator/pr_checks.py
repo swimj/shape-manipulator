@@ -113,10 +113,10 @@ class ProjectReader:
         ref = self.get("git/ref/heads/" + quote(branch, safe="/"))
         if ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit":
             raise PRReadError(STALE)
-        return _sha(ref["object"]["sha"])
+        return commit_sha(ref["object"]["sha"])
 
     def later(self, base: str, tip: str) -> bool:
-        result = self.get(f"compare/{_sha(base)}...{_sha(tip)}?per_page=1")
+        result = self.get(f"compare/{commit_sha(base)}...{commit_sha(tip)}?per_page=1")
         return (result["status"] == "ahead" and result["base_commit"]["sha"] == base
                 and result["merge_base_commit"]["sha"] == base)
 
@@ -158,13 +158,12 @@ class ProjectReader:
             text, truncated = _excerpt(output, self.secrets, budget)
         return {"log": text, "log_truncated": truncated}
 
-    def failed_steps(self, job: dict) -> list[dict]:
+    def failed_steps(self, steps: list[dict]) -> list[dict]:
         return [{"name": self.clean(s["name"]), "number": int(s["number"])}
-                for s in job["steps"] if s["conclusion"] in ("failure", "timed_out")]
+                for s in steps if s["conclusion"] in ("failure", "timed_out")]
 
-    def job_failure(self, job: dict, limit: int, *, max_steps: int | None = None) -> dict:
+    def job_failure(self, job: dict, steps: list[dict], limit: int, *, max_steps: int | None = None) -> dict:
         path = f"actions/jobs/{job['id']}"
-        steps = self.failed_steps(job)
         result = {"job_id": job["id"], "attempt": job["run_attempt"], "failed_steps": steps}
         if steps and (max_steps is None or len(steps) <= max_steps) and (budget := limit // len(steps)):
             try:
@@ -196,7 +195,7 @@ class _GitHub(ProjectReader):
         pr = self.get(f"pulls/{self.number}")
         if not isinstance(pr["html_url"], str) or pr["html_url"].casefold() != self.url.casefold():
             raise PRReadError("GitHub returned a different PR from the one recorded")
-        return _sha(pr["head"]["sha"])
+        return commit_sha(pr["head"]["sha"])
 
     def failure(self, sha: str, check: dict, run: dict, *, limit: int = ARTIFACT_BYTES) -> dict:
         if not check["actions"]:
@@ -217,7 +216,7 @@ class _GitHub(ProjectReader):
             raise PRReadError(STALE)
         if job["status"] != "completed":
             return {"message": RUNNING}
-        return self.job_failure(job, limit)
+        return self.job_failure(job, self.failed_steps(job["steps"]), limit)
 
 
 FAILURES = {"failure", "error", "timed_out", "action_required", "startup_failure"}
@@ -232,10 +231,19 @@ def _result(check: dict) -> str | None:
     return None if result in ("", "pending", "expected") else result
 
 
-def _sha(value: str) -> str:
+def commit_sha(value: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
         raise PRReadError("Expected a GitHub commit SHA")
     return value
+
+
+def check_key(kind: str, app: dict, name: str) -> str:
+    identity = [kind, app.get("id") or app.get("slug"), name]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def notice_name(name: str) -> str:
+    return "".join(c if c.isprintable() else " " for c in name).strip()[:256] or "Unnamed check"
 
 
 @dataclass
@@ -274,7 +282,7 @@ class CommitReader(_GitHub):
         if not targets.get("before") or (targets["target"] != targets["branch"] and not targets.get("parent_checked")):
             # A stacked PR can still name its old target. Use the actual parent
             # of its landing, never the tip of that other branch.
-            base = _sha(targets["base"])
+            base = commit_sha(targets["base"])
             commit = self.get(f"git/commits/{base}")
             if commit["sha"] != base:
                 raise PRReadError(STALE)
@@ -284,25 +292,22 @@ class CommitReader(_GitHub):
 
     def commit(self, sha: str) -> CommitChecks:
         results = CommitChecks()
-        for check, raw in self.checks(_sha(sha)):
+        for check, raw in self.checks(commit_sha(sha)):
             # Reruns get new IDs. Keep status contexts distinct from check runs
             # and never let a passing namesake mask a failure or a pending job.
-            app = raw.get("app") or {}
-            identity = [check["id"].split(":")[0], app.get("id") or app.get("slug"), check["name"]]
-            key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            key = check_key(check["id"].split(":")[0], raw.get("app") or {}, check["name"])
             result = _result(check)
             if result is None:
                 results.pending.add(key)
             elif result == "success":
                 results.passed.add(key)
             elif result in FAILURES:
-                name = "".join(c if c.isprintable() else " " for c in check["name"]).strip()
                 link = check["link"]
                 if (len(link) > 2048 or not link.isprintable() or "[redacted]" in link
                         or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:/[^\s\\<>\"\x60]*)?", link)
                         or link == self.url + "/checks"):
                     link = self.url.split("/pull/")[0] + "/commit/" + sha
-                results.failed[key] = {"name": name[:256] or "Unnamed check", "link": link, "conclusion": result}
+                results.failed[key] = {"name": notice_name(check["name"]), "link": link, "conclusion": result}
             else:
                 results.other.add(key)
         results.passed.difference_update(results.failed, results.pending, results.other)
