@@ -1,7 +1,9 @@
 """Release runner checks. Run explicitly, like mac_release.py."""
 
 import importlib.util
+import os
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -101,3 +103,45 @@ def test_build_identity_and_failure(tmp_path, monkeypatch):
         with pytest.raises(pytest.fail.Exception, match="client.swift:2: error: syntax"):
             swift_command(script, tmp_path, options)
     assert len(builds) == 5
+
+
+def test_ordinary_pytest_shares_builds_and_failures(tmp_path, monkeypatch):
+    tests = Path(__file__).parent
+    (tmp_path / "conftest.py").write_bytes((tests / "conftest.py").read_bytes())
+    (tmp_path / "test_clients.py").write_text("""
+import pytest
+from test_mac_client import ROOT, swift_client, swift_command
+
+@pytest.mark.parametrize("case", range(4))
+def test_client(case, tmp_path):
+    with swift_client(tmp_path, "client_delivery.swift") as (app, _, wait):
+        wait(f"{app.pid} {tmp_path} {tmp_path}")
+        assert app.wait(timeout=5) == 0
+    script = tmp_path / "client.swift"
+    script.write_text("invalid")
+    with pytest.raises(pytest.fail.Exception, match="compiler diagnostic"):
+        swift_command(script, ROOT, [])
+""")
+    compiler = tmp_path / "xcrun"
+    compiler.write_text(f"#!{sys.executable}\n" + r'''
+import os, sys
+from pathlib import Path
+source, flag, binary = sys.argv[-3:]
+assert sys.argv[1] == "swiftc" and flag == "-o"
+with (Path(__file__).parent / "builds").open("a") as log:
+    print(os.environ["SM_TEST_SWIFT_BUILD"], file=log)
+if Path(source).read_text() == "invalid":
+    sys.exit("compiler diagnostic")
+Path(binary).write_text('#!/bin/sh\necho "$$ $HOME $CFFIXED_USER_HOME"\n')
+Path(binary).chmod(0o700)
+''')
+    compiler.chmod(0o700)
+    for name in ("SM_TEST_SWIFT_BUILD", "SM_TEST_MODULE_CACHE", "PYTEST_ADDOPTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("PYTHONPATH", str(tests))
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "2"], cwd=tmp_path,
+                            text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    first, second = (tmp_path / "builds").read_text().splitlines()
+    assert first == second and not Path(first).exists()

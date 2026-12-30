@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import re
-import socket
 import sys
 import threading
 import time
@@ -20,6 +19,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
+from loopback import free_port
 from shape_manipulator import agents, chief_events, cli, config, launchd, mcp_server
 from shape_manipulator.config import Config
 from shape_manipulator.core import HANDLES, Caller, Core, receive_handin
@@ -27,12 +27,6 @@ from shape_manipulator.mcp_server import http_app
 from shape_manipulator.store import Store, utc_iso
 
 TOKENS = {"chief": "tok-chief", "shaper": "tok-shaper", "compactor": "tok-compactor"}
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @contextmanager

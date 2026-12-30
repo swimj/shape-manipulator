@@ -3,9 +3,48 @@
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    # Local xdist workers inherit these paths. Only the controller owns cleanup,
+    # after the last worker exits. The release runner supplies its own caches.
+    if hasattr(config, "workerinput"):
+        return
+    scratch = tempfile.TemporaryDirectory(prefix="sm-", dir="/tmp")
+    config.add_cleanup(scratch.cleanup)
+    root = Path(scratch.name).resolve()
+    if not config.option.basetemp:
+        # Leave room for popen-gwN and the test name in Darwin's sockaddr_un.
+        config.option.basetemp = str(root / "t")
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    env.setenv("SM_TEST_PORTS", str(root / "ports"))
+    if not os.getenv("SM_TEST_SWIFT_BUILD"):
+        env.setenv("SM_TEST_SWIFT_BUILD", str(root / "clients"))
+        env.setenv("SM_TEST_MODULE_CACHE", str(root / "modules"))
+
+
+def pytest_deselected(items):
+    # xdist sends only selected IDs to the controller. Report the release
+    # exclusions once, even if pytest applied several filters.
+    if items and hasattr(items[0].config, "workeroutput"):
+        output = items[0].config.workeroutput
+        output["sm_deselected"] = output.get("sm_deselected", 0) + len(items)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    if not error and node.workerinput["workerid"] == "gw0":
+        count = node.workeroutput.get("sm_deselected")
+        reporter = node.config.pluginmanager.getplugin("terminalreporter")
+        if count and reporter:
+            reporter.ensure_newline()
+            reporter.write_line(f"{count} deselected")
 
 
 @pytest.fixture(autouse=True)
