@@ -687,7 +687,6 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert out.splitlines()[0] == f"cd {copy}/.shell"
     argv = shlex.split(out.splitlines()[1])
     assert "--strict-mcp-config" in argv and "--add-dir" not in argv
-    assert "--dangerously-load-development-channels" not in argv
     builtins = {
         "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
         "TaskStop", "ScheduleWakeup", "Bash", "Monitor",
@@ -958,7 +957,7 @@ def test_chief_permission_mode_existing_instance_and_invalid_settings(sm_home, c
 
 
 @pytest.mark.parametrize(("key", "default", "changed"), [
-    ("policy.chief_shell", "true", "false"), ("policy.chief_live_notices", "false", "true"),
+    ("policy.chief_shell", "true", "false"),
 ])
 def test_chief_boolean_per_instance_and_bulk_config(monkeypatch, capsys, key, default, changed):
     monkeypatch.delenv("SM_HOME")

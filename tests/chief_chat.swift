@@ -565,29 +565,29 @@ rejected.reattach()
 try await eventually { !rejected.running }
 precondition(mismatch.isEmpty && rejected.screen.contains("Incompatible") && rejected.session == nil)
 
-// Reopening after idle expiry is an open, unlike a transport retry.
-var expiredSteps = [
+// Reopening after the host exits is an open, unlike a transport retry.
+var reopenedSteps = [
     (discoverArgs, oldChat + "read -r request || exit 0"),
     (oldCursor, #"echo '{"type":"absent","stream":"\#(old)","session":"\#(sid)"}'"#),
     (["--status"], #"echo '{"type":"status","running":false}'"#),
     (ordinaryResume, #"echo '{"type":"error","text":"Cannot open \#(sid)."}'"#),
     (["--attach"], oldChat + "read -r request || exit 0")
 ]
-let expired = ChiefChat(connection, defaults: defaults) { _, args in
-    let (expected, script) = expiredSteps.removeFirst()
+let reopened = ChiefChat(connection, defaults: defaults) { _, args in
+    let (expected, script) = reopenedSteps.removeFirst()
     precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
-expired.reattach()
-try await eventually { expired.ready }
-expired.detach()
-expired.reattach()
-try await eventually { !expired.running }
-precondition(expiredSteps.count == 1 && expired.screen.contains("Cannot open") && !expired.screen.contains(sid))
-expired.startNewConversation()
-try await eventually { expired.ready }
-precondition(expiredSteps.isEmpty)
-expired.detach()
+reopened.reattach()
+try await eventually { reopened.ready }
+reopened.detach()
+reopened.reattach()
+try await eventually { !reopened.running }
+precondition(reopenedSteps.count == 1 && reopened.screen.contains("Cannot open") && !reopened.screen.contains(sid))
+reopened.startNewConversation()
+try await eventually { reopened.ready }
+precondition(reopenedSteps.isEmpty)
+reopened.detach()
 
 defaults.removeObject(forKey: connection.chiefSessionKey)
 // Missing or malformed status is not evidence that a project has no history.
@@ -673,7 +673,7 @@ for asleep in [false, true] {
 
 // Only the upgrade marker for this exact stream and conversation permits a resume.
 for response in [
-    #"{"type":"absent","text":"Chief host timed out while detached.","stream":"\#(old)","session":"\#(sid)"}"#,
+    #"{"type":"absent","text":"Chief host stopped.","stream":"\#(old)","session":"\#(sid)"}"#,
     #"{"type":"absent","reason":"upgrade","stream":"\#(next)","session":"\#(sid)"}"#,
     #"{"type":"absent","reason":"upgrade","stream":"\#(old)","session":"\#(next)"}"#,
     #"{"type":"error","text":"Incompatible chief host protocol."}"#
@@ -1248,7 +1248,7 @@ func checkAutomaticResume() async throws {
     chat.draft = "unsent"
     chat.transcript.readingBlock = chat.transcript.blocks[0].id
     chat.detach()
-    chat.activate() // Back to the same pane after detached expiry.
+    chat.activate() // Back to the same pane after the host exits.
     try await eventually { chat.ready }
     precondition(chat.draft == "unsent" && chat.transcript.readingBlock == chat.transcript.blocks.first?.id)
     chat.deactivate()

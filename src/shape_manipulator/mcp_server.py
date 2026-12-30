@@ -18,21 +18,15 @@ from contextlib import asynccontextmanager
 from functools import cache
 from typing import Any
 
-from mcp import MCPError
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool, ToolManager
-from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
-from mcp_types import METHOD_NOT_FOUND, CallToolResult, TextContent
-from sse_starlette import EventSourceResponse
-from starlette.datastructures import Headers
-from starlette.requests import Request
-from starlette.responses import Response
-from starlette.routing import Match, Route
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import CallToolResult, TextContent
 
-from . import agents, chief_events, chief_guidance, implementer_tools, inspection, project_context, research
+from . import agents, chief_guidance, implementer_tools, inspection, project_context, research
 from .chief_pages import PAGED_READS, ChiefPages
 from .config import Config, load_for_server
 from .core import HANDLES, Caller, Core, HandleError, RoleError, available_handles
@@ -117,22 +111,6 @@ def _bearer(headers: Any) -> str | None:
     if not value or not value.lower().startswith("bearer "):
         return None
     return value[7:].strip()
-
-
-def _chief_channel(request: Request) -> bool:
-    return request.headers.get("x-sm-channel") == "chief" and "chief" in request.auth.scopes
-
-
-async def _channel_handshake(ctx, call_next):
-    if ctx.method in ("server/discover", "initialize") and ctx.request and _chief_channel(ctx.request):
-        # Claude Code cannot register channels on MCP 2026-07-28. The
-        # method-not-found response makes this client use its 2025 handshake.
-        if ctx.method == "server/discover":
-            raise MCPError(code=METHOD_NOT_FOUND, message="Use initialize for the sm chief channel")
-        result = await call_next(ctx)
-        result["capabilities"].setdefault("experimental", {})["claude/channel"] = {}
-        return result
-    return await call_next(ctx)
 
 
 async def handin_arguments(ctx, call_next):
@@ -221,7 +199,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         instructions=guidance.instructions,
         tools=registered_tools(),
         lifespan=lifespan,
-        middleware=[_channel_handshake, discovery, handin_arguments],
+        middleware=[discovery, handin_arguments],
         token_verifier=verifier,
         # The verifier checks configured credentials and temporary grants.
         auth=AuthSettings(issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=False),
@@ -1179,8 +1157,8 @@ def registered_tools() -> list[Tool]:
 
 
 def http_app(core: Core, cfg: Config):
-    """Stateless MCP tool requests and the interactive chief's standalone SSE stream."""
-    from . import chief_attach, chief_supervision, handoff_socket
+    """Stateless MCP tool requests."""
+    from . import chief_supervision, handoff_socket
 
     security = TransportSecuritySettings(
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
@@ -1189,29 +1167,6 @@ def http_app(core: Core, cfg: Config):
     app = build_server(core, cfg).streamable_http_app(
         stateless_http=True, json_response=True, host=cfg.host, transport_security=security)
     home = cfg.instance_dir or core.instance_dir
-    if core.store.chief_wake_pipe is None:  # in-memory instance
-        core.store.chief_wake_pipe = home / "chief-wake"
-    events = chief_events.ChiefEvents(core.store)
-
-    async def chief_stream(request: Request):
-        if error := await TransportSecurityMiddleware(security).validate_request(request):
-            return error
-        if not request.user.is_authenticated:
-            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        if not _chief_channel(request):
-            return Response(status_code=403)
-        session = request.headers.get("x-sm-conversation")
-        if session is not None and not chief_attach.is_uuid(session):
-            return Response(status_code=400)
-        return EventSourceResponse(events.stream(session), send_timeout=5)
-
-    class ChannelRoute(Route):
-        def matches(self, scope):
-            if scope["type"] != "http" or scope["method"] != "GET" or Headers(scope=scope).get("x-sm-channel") != "chief":
-                return Match.NONE, {}
-            return super().matches(scope)
-
-    app.router.routes.insert(0, ChannelRoute("/mcp", chief_stream, methods=["GET"]))
     mcp_lifespan = app.router.lifespan_context
 
     @asynccontextmanager

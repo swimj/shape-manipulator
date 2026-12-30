@@ -383,8 +383,6 @@ def test_gap_and_recovery(handoffs, merged, mode, monkeypatch):
     assert exchange["reply"] == result["feedback_reply"] == server.reply
     assert core.status(CHIEF)["pr_feedback_since_last_look"] == [exchange]
     assert core.status(CHIEF)["pr_feedback_since_last_look"] == []
-    notices = chief_events.notices(core.store, receipt["seq"], core.store.max_seq())
-    assert notices == [f"sm event. PR feedback found a gap: {packet['handle']}."]
     page = chief_events.notice_page(cfg, receipt["seq"], 20)
     assert page["notices"][0]["line"] == "PR feedback found a gap"
     assert "restart" not in json.dumps(page)

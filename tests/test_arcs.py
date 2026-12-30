@@ -343,7 +343,7 @@ def test_upgrade_without_arc_preserves_intake_and_holds(tmp_path):
         assert new.verify() == []
 
 
-def test_fresh_resumed_live_and_review_chats_have_current_arc(core, tmp_path):
+def test_fresh_resumed_and_review_chats_have_current_arc(core, tmp_path):
     db = core.store
     a, b = prompt(tmp_path), prompt(tmp_path)
     first = submit(db, a)
@@ -359,8 +359,6 @@ def test_fresh_resumed_live_and_review_chats_have_current_arc(core, tmp_path):
         text = submit(db, event)
         assert "Sharing" in text and "Choose photos" not in text and "Albums load" not in text
         receipt(event, text)
-    live = chief_catchup.hook(Path(db.path), a, actions_only=True)
-    assert "Sharing" in live
     change(core, "finish")
     end = submit(db, b)
     assert "Arc finished" in end
@@ -483,7 +481,7 @@ def test_part_and_section_change_reminder_across_chats(core, tmp_path):
     core.status(CHIEF)
     assert "Sign in once." in core.arc_get(SHAPER)["arc"]["vision_text"]
     db.rebuild_index()
-    cue = chief_catchup.hook(Path(db.path), terminal, actions_only=True)
+    cue = chief_catchup.hook(Path(db.path), terminal)
     assert "vision_changed" in cue
     assert "vision_changed" not in submit(db, hosted)
     retry = submit(db, terminal)

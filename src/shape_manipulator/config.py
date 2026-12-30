@@ -94,8 +94,6 @@ DEFAULT_POLICY: dict[str, Any] = {
     "research_thread_timeout_seconds": 1800,
     "chief_permission_mode": "auto",
     "chief_shell": True,
-    "chief_live_notices": False,
-    "chief_idle_seconds": "off",
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
     "max_hands_on": 1,
@@ -223,12 +221,6 @@ def validate_handoff_lanes(value: Any, merge_policy: str) -> int:
 def validate_chief_permission_mode(value: Any) -> str:
     if value not in CHIEF_PERMISSION_MODES:
         raise ValueError("policy.chief_permission_mode must be auto or manual")
-    return value
-
-
-def validate_chief_idle_seconds(value: Any) -> int | str:
-    if value != "off" and (type(value) is not int or value <= 0):
-        raise ValueError("policy.chief_idle_seconds must be a positive whole number or off")
     return value
 
 
@@ -693,10 +685,9 @@ def from_document(path: Path, data: dict) -> Config:
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     validate_chief_permission_mode(policy.get("chief_permission_mode", DEFAULT_POLICY["chief_permission_mode"]))
-    for key in ("chief_shell", "chief_live_notices", "auto_answer_questions"):
+    for key in ("chief_shell", "auto_answer_questions"):
         if not isinstance(policy.get(key, DEFAULT_POLICY[key]), bool):
             raise ValueError(f"policy.{key} must be true or false")
-    validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))
     for key in ("hold_revisit_days", "hold_safety_net_days", "research_thread_timeout_seconds"):
         value = policy.get(key, DEFAULT_POLICY[key])
         if type(value) is not int or value <= 0:

@@ -48,7 +48,7 @@ def assert_waiting(cfg, core, plan, error):
     seq = plan["blocked_seq"]
     page = chief_events.notice_page(cfg, seq, 10)
     assert page["waiting_seqs"] == [row["seq"] for row in page["needs_you"]] == [seq]
-    assert page["notices"] == [] and not chief_events.notices(core.store, seq, core.store.max_seq())
+    assert page["notices"] == []
     assert core.store.verify() == []
 
 

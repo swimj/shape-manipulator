@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator import chief_events, cli, codex_app, config, mcp_server, research_threads as rt, research_turn
+from shape_manipulator import cli, codex_app, config, mcp_server, research_threads as rt, research_turn
 from shape_manipulator.core import Caller, HandleError
 
 from test_mcp_server import call, payload, serving
@@ -286,9 +286,6 @@ def test_chief_opens_and_catches_up_once(instance, provider, capsys):
     wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
     outcome, = core.store.events(kinds=[rt.FINISHED])
     assert outcome.payload == {"state": "finished", "reason": None}
-    assert chief_events.wakes_chief(outcome.kind, outcome.payload)
-    notice, = chief_events.notices(core.store, 0, core.store.max_seq())
-    assert result["thread_id"] in notice and "finished" in notice
     for peek in (True, False):
         row, = core.status(CHIEF, peek=peek)["research_threads"]
         assert row["first_turn"] == "finished" and row["new_since_last_look"]
@@ -341,8 +338,6 @@ def test_interrupted_worker(instance, provider, monkeypatch, stop):
     assert row["first_turn"] == "failed"
     assert row["reason"] == {"death": rt.LOST, "close": research_turn.CANCELLED, "timeout": research_turn.TIMEOUT}[stop]
     assert core.status(CHIEF)["research_threads"][0]["reason"] == row["reason"]
-    notice, = chief_events.notices(core.store, 0, core.store.max_seq())
-    assert row["reason"] in notice
     if stop != "close":
         with rt.join(cfg, core.store, thread) as (argv, _):
             assert "--no-daemon" in argv and argv[-1] == thread

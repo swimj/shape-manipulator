@@ -1,4 +1,4 @@
-"""Catch-up and live chief notices over the same committed events."""
+"""Inbox notices and catch-up over committed events."""
 
 import json
 
@@ -19,7 +19,7 @@ def store(tmp_path, monkeypatch):
         db.close()
 
 
-def test_notice_selection_and_live_grouping(store):
+def test_notice_selection(store):
     def add(kind, subject="pkt_aa", **payload):
         return store.append(kind, subject=subject, actor="shaper:run_1", payload=payload)
 
@@ -62,16 +62,6 @@ def test_notice_selection_and_live_grouping(store):
                            packet_id="pkt_aa", handle="aa", title="Review", line="PR opened",
                            **{"class": "update"})
     assert rows[-1]["packet_id"] is None
-    assert not chief_events.wakes_chief("pr_opened", opened.payload)
-    assert chief_events.notices(store, 0, store.max_seq()) == [
-        "sm event. Sync due.",
-        "sm event. Hand-off blocked on a question: aa.",
-        "sm event. PR feedback needs you: aa.",
-        "sm event. Packet merged: aa.",
-        "sm event. Attached plan ready for you: bb.",
-        "sm event. Awaiting decision: cc, dd.",
-        "sm event. Research answered: q-1.",
-    ]
 
 
 def test_read_only_pages_cross_silent_events(store, capsys, tmp_path):
@@ -112,7 +102,6 @@ def test_feedback_catch_up_survives_later_join(store):
     add("pr_feedback_finished", reason="after join")
     page = chief_events.notice_page(config.load(), proposal.seq, 10)
     assert [row["seq"] for row in page["notices"]] == [addressed.seq]
-    assert chief_events.notices(store, addressed.seq - 1, store.max_seq()) == []
 
 
 def test_first_sync_pages_only_current_requests(store, capsys):
@@ -296,7 +285,6 @@ def test_inbox_snapshot_is_independent_of_arrivals_and_chief(store):
     assert rows[question]["detail"] == "What about mobile?"
     assert rows[brief]["title"] == "**Untrusted**" and rows[brief]["detail"] == "Outside"
     assert "private" not in json.dumps(rows)
-    assert not chief_events.notices(store, stop, store.max_seq())
     add("tension_resolved", "ten_new")
     add("tension_resolved", "ten_stop")
     add("item_added", "itm_1", handin_id="hin_1")

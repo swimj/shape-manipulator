@@ -155,7 +155,7 @@ def can_resume(home: Path, stream: str, session: str) -> bool:
 
 
 def supervised(home: Path, last: dict) -> bool:
-    return resumable(last) and last.get("reason") != "idle" and launchd.job_installed(home, "chief-host")
+    return resumable(last) and launchd.job_installed(home, "chief-host")
 
 
 def stopped_status(home: Path) -> dict:

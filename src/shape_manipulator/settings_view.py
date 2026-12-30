@@ -37,9 +37,6 @@ EDITABLE = {
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_permission_mode": CHIEF_LAUNCH + " If auto is unavailable, Claude Code starts in manual.",
     "policy.chief_shell": CHIEF_LAUNCH,
-    "policy.chief_live_notices": ("Default off. At the next terminal launch or resume, true lets project events "
-                                  "start turns. Mac Chief always catches up with your messages."),
-    "policy.chief_idle_seconds": "Enter off to stay running or positive seconds to stop while detached. " + CHIEF,
     **{key: (CHIEF_LAUNCH if role == "chief" else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_model": "At the next run. A model change uses its default unless you also set effort.",
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
@@ -226,8 +223,6 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             *role_rows("chief", "Chief"),
             row("policy.chief_permission_mode", "Starting permission mode", choices=list(config.CHIEF_PERMISSION_MODES)),
             row("policy.chief_shell", "Shell access", choices=["true", "false"]),
-            row("policy.chief_live_notices", "Live notices in the terminal", choices=["true", "false"]),
-            row("policy.chief_idle_seconds", "Idle timeout (seconds)"),
             row("policy.sync_interval_days", "Time between syncs (days)", "When a sync is next held or skipped."),
             row("policy.hold_revisit_days", "Time until hold review (days)"),
             row("policy.hold_safety_net_days", "Safety net for holds waiting on work (days)"),

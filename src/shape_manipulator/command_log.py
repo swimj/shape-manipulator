@@ -35,7 +35,6 @@ PUBLIC_SETTINGS = {
     "merge_policy": ("review", "auto"), "project.merge_policy": ("review", "auto"),
     "policy.chief_permission_mode": CHIEF_PERMISSION_MODES,
     "policy.chief_shell": ("true", "false"),
-    "policy.chief_live_notices": ("true", "false"),
     "policy.auto_answer_questions": ("true", "false"),
     "policy.shape_on_request": ("true", "false"),
     "policy.max_hands_on": ("none",),

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import sys
 import threading
 import time
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -20,7 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from loopback import free_port
-from shape_manipulator import agents, chief_events, cli, config, launchd, mcp_server
+from shape_manipulator import agents, cli, config, launchd, mcp_server
 from shape_manipulator.config import Config
 from shape_manipulator.core import HANDLES, Caller, Core, receive_handin
 from shape_manipulator.mcp_server import http_app
@@ -203,7 +202,7 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         sid = first["session_id"]
         assert sid == commands[-1][commands[-1].index("--session-id") + 1]
         assert first["launch_kind"] == "fresh" and first["publish"]["status"] == "not_attempted"
-        assert not first["channel_notices"] and first["allow_bash"] and not first["resume_selected"]
+        assert first["allow_bash"] and not first["resume_selected"]
         assert first["requested_permission_mode"] == "auto"
         assert first["previous_session_launch_id"] is None
         assert first["code_copy_at_launch"]["exists"] is False
@@ -218,20 +217,11 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         assert second["launch_kind"] == "continue" and second["resume_selected"] and second["session_id"] == sid
         assert second["previous_session_launch_id"] == first["launch_id"]
         assert str(transcript) == commands[-1][commands[-1].index("--resume") + 1]
-        assert "X-SM-Channel" not in (home / "mcp-chief.json").read_text()
-        assert cli.main(["config", "policy.chief_live_notices", "true"]) == 0
         assert cli.main(["config", "policy.chief_shell", "false"]) == 0
         assert cli.main(["config", "policy.chief_permission_mode", "manual"]) == 0
         policy = payload(call(cfg, "chief", "config_view"))["policy"]
         assert policy["chief_shell"] is False and policy["chief_permission_mode"] == "manual"
-        assert policy["chief_live_notices"] is True
         other = launch()
-        assert other["channel_notices"] and "--dangerously-load-development-channels" in commands[-1]
-        client = json.loads((home / "mcp-chief.json").read_text())
-        headers = client["mcpServers"]["sm"]["headers"]
-        assert headers["X-SM-Channel"] == "chief" and headers["X-SM-Conversation"] == other["session_id"]
-        hooks = json.loads(commands[-1][commands[-1].index("--settings") + 1])["hooks"]
-        assert hooks["UserPromptSubmit"][0]["hooks"][0]["command"].endswith(" --actions-only")
         assert other["allow_bash"] is False
         assert other["previous_session_launch_id"] is None and other["session_id"] != sid
         third = launch("--resume", sid, "--allow-bash")
@@ -244,164 +234,14 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         assert core.store.max_seq() == 0
 
 
-def test_only_the_interactive_chief_negotiates_a_channel(server):
-    cfg, _ = server
-
-    async def negotiate(headers):
-        transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
-        async with Client(transport) as client:
-            return client.protocol_version, client.server_capabilities.experimental or {}
-
-    for role, channel, expected in [("chief", True, True), ("chief", False, False), ("shaper", True, False)]:
-        headers = {"Authorization": f"Bearer {TOKENS[role]}"}
-        if channel:
-            headers["X-SM-Channel"] = "chief"
-        version, caps = asyncio.run(negotiate(headers))
-        assert version == ("2025-11-25" if expected else "2026-07-28")
-        assert ("claude/channel" in caps) == expected
-    for token, status in [("unknown", 401), (TOKENS["shaper"], 403)]:
-        headers = {"X-SM-Channel": "chief", "Authorization": f"Bearer {token}"}
-        assert httpx.get(cfg.mcp_url, headers=headers).status_code == status
-
-
-@contextmanager
-def connected_chief(cfg, session=None):
-    headers = cli.mcp_client_config(cfg, "chief", chief_channel=True)["mcpServers"]["sm"]["headers"]
-    if session:
-        headers["X-SM-Conversation"] = session
-    with httpx.stream("GET", cfg.mcp_url, headers=headers, timeout=3) as stream:
-        stream.raise_for_status()
-        lines = stream.iter_lines()
-        assert next(lines) == ": sm chief connected"
-        yield (json.loads(line[6:]) for line in lines if line.startswith("data: "))
-
-
-def test_switching_from_live_to_digest_skips_only_sent_notices(tmp_path):
-    from uuid import uuid4
-    from shape_manipulator.chief_catchup import hook
-
-    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
-    core = cli._core(cfg)
-    store = core.store
-    sid = str(uuid4())
-    store.append("research_finished", actor="test", subject="q-1", payload={"state": "answered"})
-    with serving(cfg, core), connected_chief(cfg, sid) as messages:
-        with store.transaction():
-            store.append("research_finished", actor="test", subject="q-2", payload={"state": "answered"})
-            store.append("tension_opened", actor="test", subject="ten_1")
-        assert next(messages)["params"]["content"] == "sm event. Research answered: q-2."
-        for _ in range(100):
-            if store.query("SELECT * FROM chief_notice_receipts"):
-                break
-            time.sleep(.01)
-    store.append("research_finished", actor="test", subject="q-3", payload={"state": "answered"})
-
-    def catchup(session):
-        return hook(cfg.db_path, {"session_id": session, "agent_type": "chief", "hook_event_name": "UserPromptSubmit",
-                                  "transcript_path": str(tmp_path / f"{session}.jsonl"), "prompt": "hello"})
-
-    text = catchup(sid)
-    assert "q-1" in text and "q-2" not in text and "q-3" in text and "ten_1" in text
-    assert "q-2" in catchup(str(uuid4()))
-    assert not store.query("SELECT * FROM cursors")
-    store.close()
-
-
-def test_shaper_pass_spanning_switch_to_live(tmp_path):
-    with closing(Store(tmp_path / "state.db")) as store:
-        actor = "shaper:run_1"
-        connected = store.append("packet_proposed", actor=actor, subject="pkt_aa", payload={"handle": "aa"})
-        fresh = store.append("packet_proposed", actor=actor, subject="pkt_bb", payload={"handle": "bb"})
-        done = store.append("run_recorded", actor=actor, subject="", payload={"role": "shaper", "run_id": "run_1"})
-        sent = set()
-        # Another wake between proposal and shaper exit mustn't hide bb.
-        messages = chief_events.notices(store, fresh.seq, done.seq, sent, connected_at=connected.seq)
-        assert messages == ["sm event. Awaiting decision: bb."]
-        assert sent == {fresh.seq}
-
-
-def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
-    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
-    core = cli._core(cfg)
-    producer = Store(cfg.db_path)  # a dispatcher, harvester or role worker owns its own connection
-    secret = "private token or free-form instructions"
-
-    def append(kind, subject, actor="shaper:run_1", **payload):
-        return producer.append(kind, actor=actor, subject=subject, payload=payload)
-
-    def message(notifications):
-        notice = next(notifications)
-        assert notice["method"] == "notifications/claude/channel"
-        assert secret not in json.dumps(notice)
-        return notice["params"]["content"]
-
-    append("packet_proposed", "pkt_old", handle="zz", title=secret)
-    append("packet_merged", "pkt_old")
-    assert not (tmp_path / "state.db.chief-wake").exists()
-    with serving(cfg, core):
-        with connected_chief(cfg) as notifications:
-            for handle in ("aa", "bb", "cc", "dd", "ee"):
-                append("packet_proposed", "pkt_" + handle, handle=handle, title=secret,
-                       execution="attached" if handle == "ee" else "handoff")
-            with producer.transaction():
-                append("packet_merged", "pkt_cc", completion={"summary": secret})
-                append("run_blocked", "pkt_dd", question=secret)
-                plan_ready = append("run_blocked", "pkt_ee", question=secret, stop_reason="plan_ready")
-                append("run_recorded", "", role="shaper", run_id="run_1")
-                for q in ("q-10", "q-11"):
-                    append("research_asked", q, question=secret)
-                    append("research_started", q, token_hash=secret)
-                append("research_reported", "q-11", findings=secret)
-                append("research_finished", "q-10", state="capped", reason=secret)
-                append("research_finished", "q-11", state="answered")
-            assert chief_events.notices(core.store, plan_ready.seq - 1, plan_ready.seq) == [
-                "sm event. Attached plan ready for you: ee.",
-            ]
-            assert [message(notifications) for _ in range(5)] == [
-                "sm event. Packet merged: cc.", "sm event. Hand-off blocked on a question: dd.",
-                "sm event. Attached plan ready for you: ee.",
-                "sm event. Awaiting decision: aa, bb.", "sm event. Research answered: q-11.",
-            ]
-            append("packet_proposed", "pkt_ff", handle="ff", execution="handoff")
-            append("pr_opened", "pkt_ff")
-            event = append("pr_feedback_finished", "pkt_ff", reason=secret)
-            assert chief_events.wakes_chief(event.kind, event.payload)
-            assert chief_events.notices(core.store, event.seq - 1, event.seq) == [
-                "sm event. PR feedback needs you: ff.",
-            ]
-            assert message(notifications) == "sm event. PR feedback needs you: ff."
-            event = append("pr_feedback_finished", "pkt_ff", result="new-head", reason=None)
-            assert chief_events.wakes_chief(event.kind, event.payload)
-            assert message(notifications) == "sm event. PR feedback addressed: ff."
-            for outcome, label in (("answered", "answered"), ("fixed", "fixed and pushed"),
-                                   ("needs_decision", "needs your decision")):
-                event = append("pr_feedback_finished", "pkt_ff", outcome=outcome, reply=secret,
-                               result="new-head" if outcome == "fixed" else None)
-                assert chief_events.wakes_chief(event.kind, event.payload)
-                assert message(notifications) == f"sm event. PR feedback {label}: ff."
-        append("packet_merged", "pkt_dd")
-        with connected_chief(cfg) as notifications:
-            with pytest.raises(ValueError), producer.transaction():
-                append("packet_merged", "pkt_bb")
-                raise ValueError("rollback")
-            append("packet_merged", "pkt_aa")
-            assert message(notifications) == "sm event. Packet merged: aa."
-    producer.close()
-    core.store.close()
-
-
-def test_idle_clock_notifies_connected_chief_once(tmp_path, monkeypatch, capsys):
+def test_idle_clock_records_sync_due_once(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SM_HOME", str(tmp_path))
     cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
     core = cli._core(cfg)
     past = utc_iso(datetime.now(UTC) - timedelta(days=1))
-    with serving(cfg, core), connected_chief(cfg) as notices:
+    with serving(cfg, core):
         assert cli.main(["call", "sync_schedule", f"at={past}"]) == 0
         assert cli.main(["check-shaper"]) == 0
-        notice = next(notices)
-        assert notice["method"] == "notifications/claude/channel"
-        assert notice["params"]["content"] == "sm event. Sync due."
-
         due, = core.store.events(kinds=["sync_due"])
         assert due.actor == "system:clock" and due.payload["next_at"] == past
         assert not agents.has_work(core.store, "shaper")
@@ -415,9 +255,6 @@ def test_idle_clock_notifies_connected_chief_once(tmp_path, monkeypatch, capsys)
         assert json.loads(capsys.readouterr().out)["sync"] == {"next_at": past, "due": True, "last_held_at": None}
         core.store.rebuild_index()
         assert cli.main(["check-shaper"]) == 0 and core.store.max_seq() == due.seq
-        core.store.append("packet_proposed", actor="shaper:test", subject="pkt_aa", payload={"handle": "aa"})
-        core.store.append("packet_merged", actor="harvester", subject="pkt_aa")
-        assert next(notices)["params"]["content"] == "sm event. Packet merged: aa."
     core.store.close()
 
 
@@ -458,154 +295,6 @@ def test_chief_schedules_holds_skips_and_moves_syncs(tmp_path):
         assert call(cfg, "chief", "sync_schedule", {"outcome": "held"}).is_error
         assert chief("status")["sync"] == moved
     core.store.close()
-
-
-@pytest.mark.parametrize(("kind", "payload", "expected"), [
-    ("service_deploy_started", {}, None),
-    ("service_deploy_target", {"commit": "a" * 40, "commit_subject": "private"}, None),
-    ("service_restart_started", {}, None),
-    ("service_rollback_started", {}, None),
-    ("service_deploy_succeeded", {"commit": "a" * 40}, "deployed: aaaaaaa, healthy."),
-    ("service_restarted", {"release": "b" * 40 + "-12"}, "restarted: bbbbbbb, healthy."),
-    ("service_rolled_back", {"commit": "c" * 40}, "rolled back to ccccccc."),
-    ("service_deploy_failed", {"step": "pre_deploy[2]", "commit": "a" * 40, "reason": "private"},
-     "deploy failed at pre_deploy[2] (aaaaaaa). See service_status."),
-    ("service_restart_failed", {"step": "restart", "reason": "private"},
-     "restart failed at restart. See service_status."),
-    ("service_rollback_failed", {"step": "prepare", "reason": "private"},
-     "rollback failed at prepare. See service_status."),
-    ("service_deploy_failed", {"step": "build\nprivate", "release": "private text"},
-     "deploy failed. See service_status."),
-])
-def test_service_notice_matches_wake(kind, payload, expected):
-    store = Store(":memory:")
-    try:
-        event = store.append(kind, actor="human:service", subject="service", payload=payload)
-        assert chief_events.wakes_chief(kind, payload) == bool(expected)
-        messages = [f"sm event. Service {expected}"] if expected else []
-        assert chief_events.notices(store, 0, event.seq) == messages
-    finally:
-        store.close()
-
-
-@pytest.mark.parametrize(("kind", "payload", "outcome"), [
-    ("service_rolled_back", {"commit": "b" * 40}, "Automatically rolled back to bbbbbbb."),
-    ("service_rolled_back", {"release": None}, "Automatic rollback stopped the app (no prior release)."),
-    ("service_rollback_failed", {"step": "restart", "commit": "b" * 40, "reason": "private"},
-     "Automatic rollback failed at restart (bbbbbbb)."),
-])
-def test_service_notice_combines_only_automatic_recovery(kind, payload, outcome):
-    store = Store(":memory:")
-    try:
-        with store.transaction():
-            failed = store.append("service_deploy_failed", actor="human:chief", subject="service",
-                                  payload={"step": "health", "commit": "a" * 40, "reason": "private"})
-            recovery = store.append(kind, actor="system:service", subject="service",
-                                    payload={**payload, "automatic": True})
-        store.append("service_restart_failed", actor="human:service", subject="service", payload={"step": "restart"})
-        store.append("service_rolled_back", actor="human:service", subject="service", payload={"commit": "c" * 40})
-        assert chief_events.notices(store, 0, store.max_seq()) == [
-            f"sm event. Service deploy failed at health (aaaaaaa). {outcome} See service_status.",
-            "sm event. Service restart failed at restart. See service_status.",
-            "sm event. Service rolled back to ccccccc.",
-        ]
-        assert chief_events.wakes_chief(kind, recovery.payload)
-        suffix = " See service_status." if kind == "service_rollback_failed" else ""
-        assert chief_events.notices(store, failed.seq, recovery.seq) == [
-            f"sm event. Service {outcome.lower()}{suffix}"
-        ]
-    finally:
-        store.close()
-
-
-@pytest.mark.parametrize("stop_payload", [{}, {"stop_reason": "parent_closed"}])
-def test_attached_stop_without_plan_does_not_notify_chief(stop_payload):
-    store = Store(":memory:")
-    try:
-        store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ee",
-                     payload={"handle": "ee", "execution": "attached"})
-        event = store.append("run_blocked", actor="dispatcher", subject="pkt_ee", payload=stop_payload)
-        assert chief_events.notices(store, event.seq - 1, event.seq) == []
-    finally:
-        store.close()
-
-
-@pytest.mark.parametrize(("payload", "label"), [
-    ({"result": "new-head"}, "PR feedback addressed"),
-    ({"result": "new-head", "reason": ""}, "PR feedback addressed"),
-    ({"result": "new-head", "reason": "question"}, "PR feedback needs you"),
-    ({}, None),
-    ({"result": ""}, None),
-    ({"result": 123}, None),
-])
-def test_pr_feedback_finish_notice_matches_wake(payload, label):
-    store = Store(":memory:")
-    try:
-        store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ff",
-                     payload={"handle": "ff", "execution": "handoff"})
-        event = store.append("pr_feedback_finished", actor="harvester", subject="pkt_ff",
-                             payload=payload)
-        assert chief_events.wakes_chief(event.kind, event.payload) == bool(label)
-        expected = [f"sm event. {label}: ff."] if label else []
-        assert chief_events.notices(store, event.seq - 1, event.seq) == expected
-    finally:
-        store.close()
-
-
-def test_merged_notice_supersedes_addressed_feedback_for_same_packet_in_batch():
-    store = Store(":memory:")
-    try:
-        for handle in ("aa", "bb"):
-            store.append("packet_proposed", actor="shaper:run_1", subject="pkt_" + handle,
-                         payload={"handle": handle, "execution": "handoff"})
-        for handle in ("bb", "bb", "aa"):
-            finished = store.append("pr_feedback_finished", actor="harvester", subject="pkt_" + handle,
-                                    payload={"result": "new-head"})
-        merged = store.append("packet_merged", actor="harvester", subject="pkt_aa")
-        assert chief_events.notices(store, finished.seq - 1, finished.seq) == ["sm event. PR feedback addressed: aa."]
-        assert chief_events.notices(store, finished.seq - 1, merged.seq) == ["sm event. Packet merged: aa."]
-        assert chief_events.notices(store, 0, merged.seq) == [
-            "sm event. PR feedback addressed: bb.",
-            "sm event. Packet merged: aa.",
-        ]
-    finally:
-        store.close()
-
-
-@pytest.mark.parametrize("execution", ["attached", "handoff"])
-def test_addressed_feedback_skips_attached_and_joined_packets(execution):
-    store = Store(":memory:")
-    try:
-        store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ff",
-                     payload={"handle": "ff", "execution": execution})
-        if execution == "handoff":
-            store.append("run_joined", actor="human", subject="pkt_ff")
-        event = store.append("pr_feedback_finished", actor="harvester", subject="pkt_ff", payload={"result": "head"})
-        assert chief_events.notices(store, event.seq - 1, event.seq) == []
-    finally:
-        store.close()
-
-
-def test_broken_chief_wake_pipe_does_not_fail_a_commit(tmp_path):
-    db = tmp_path / "state.db"
-    path = tmp_path / "state.db.chief-wake"
-    path.write_bytes(b"leave this file alone")
-    store = Store(db)
-    store.append("research_finished", actor="sm:research", subject="q-5", payload={"state": "answered"})
-    assert store.max_seq() == 1
-    assert path.read_bytes() == b"leave this file alone"
-    path.unlink()
-    os.mkfifo(path, 0o600)
-    fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-    try:
-        with pytest.raises(BlockingIOError):
-            while True:
-                os.write(fd, b"*")
-        store.append("packet_merged", actor="harvester", subject="pkt_slow_reader")
-        assert store.max_seq() == 2
-    finally:
-        os.close(fd)
-    store.close()
 
 
 def test_runbook_setting_changes_live_chief_tools_and_restart_notice(monkeypatch, tmp_path):

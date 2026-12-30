@@ -548,7 +548,7 @@ def cmd_events(args: argparse.Namespace) -> int:
 
 def mcp_client_config(
     cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm", *,
-    chief_channel: bool = False, hosted: bool = False, conversation: UUID | None = None,
+    hosted: bool = False,
 ) -> dict[str, Any]:
     """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses).
 
@@ -556,13 +556,8 @@ def mcp_client_config(
     Interactive sessions that see several instances need a distinct name per instance.
     """
     headers = {"Authorization": f"Bearer {cfg.tokens[role]}"}
-    if role == "chief":
-        if hosted:
-            headers["X-SM-Surface"] = "hosted"
-        elif chief_channel:
-            headers["X-SM-Channel"] = "chief"
-            if conversation:
-                headers["X-SM-Conversation"] = str(conversation)
+    if role == "chief" and hosted:
+        headers["X-SM-Surface"] = "hosted"
     if run_id:
         headers["X-SM-Run"] = run_id
     return {"mcpServers": {name: {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
@@ -740,10 +735,6 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         settings["statusLine"] = {
             "type": "command", "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_limits", db]),
         }
-    if not hosted and cfg.policy["chief_live_notices"]:
-        flags["dangerously-load-development-channels"] = "server:sm"
-        facts.append("Live sm notices are enabled for this terminal launch.")
-        catchup = catchup | {"command": catchup["command"] + " --actions-only"}
     settings["hooks"]["UserPromptSubmit"] = [{"hooks": [catchup]}]
     allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
     guidance = chief_guidance.build(cfg.project, cfg, hosted=hosted)
@@ -757,7 +748,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     fingerprint = hashlib.sha256(dumps([
         version("shape-manipulator"), guidance.version, guidance.tools_version,
         settings, flags, tools, allowed, vars(role), permission_mode,
-        cfg.mcp_url, cfg.tokens, cfg.base_branch if repo else None, cfg.policy["chief_idle_seconds"],
+        cfg.mcp_url, cfg.tokens, cfg.base_branch if repo else None,
     ]).encode()).hexdigest()
     if facts:
         start_hooks.insert(0, {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])})
@@ -843,7 +834,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack, *, runtime=None) 
     if not args.dry_run:
         def record(error=None):
             return chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot, error, check,
-                                       hosted=hosted, timings=hosted_timings)
+                                       timings=hosted_timings)
 
         check = chief_launch.SessionCheck("not_checked")
         if session.resume_arg is not None:
@@ -932,8 +923,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack, *, runtime=None) 
                     return _failure(args, 1, "The chief MCP config must be a private regular file without links.")
                 os.fchmod(fd, 0o600)
                 f.truncate(0)
-                client = mcp_client_config(cfg, "chief", chief_channel=cfg.policy["chief_live_notices"],
-                                           hosted=hosted, conversation=uid)
+                client = mcp_client_config(cfg, "chief", hosted=hosted)
                 directories = launch.settings["permissions"].get("additionalDirectories", [])
                 client["mcpServers"]["sm"]["headers"]["X-SM-Files"] = stack.enter_context(
                     file_grant(instance_dir.resolve(), directories, session.id, scratch))
@@ -2360,8 +2350,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("key", nargs="?", type=_config_key,
                    help="shaper and hold rules listed below, project.merge_policy, policy.handoff_lanes, "
                         "policy.chief_permission_mode (auto or manual), "
-                        "policy.chief_shell, policy.chief_live_notices and policy.auto_answer_questions (true or false), "
-                        "policy.chief_idle_seconds, policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
+                        "policy.chief_shell and policy.auto_answer_questions (true or false), "
+                        "policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.model or implementer.service_tier")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()

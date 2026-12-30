@@ -154,7 +154,6 @@ def test_generated_settings_work_on_attachment_only_message(instance, tmp_path, 
     hook, = hooks["UserPromptSubmit"][0]["hooks"]
     assert hook["timeout"] == 1 and "onFailure" not in hook
     assert hook == hooks["PostToolUse"][0]["hooks"][0]
-    assert "dangerously-load-development-channels" not in launch.flags
     event = prompt(tmp_path, prompt="", attachments=[{"type": "image", "media_type": "image/png"}])
 
     def run():
@@ -184,7 +183,7 @@ def test_only_real_receipts_count_and_automated_prompts_leave_the_gap(instance, 
     submit(db, event | dict(hook_event_name="PostToolUse", tool_name="ScheduleWakeup",
                             tool_input={"prompt": "check the deploy"}))
     for fields in ({"prompt": "check the deploy"}, {"prompt": "[sm timed check] status"},
-                   {"prompt": "<task-notification>\nfinished"}, {"prompt": '<channel source="sm">'},
+                   {"prompt": "<task-notification>\nfinished"}, {"prompt": '<channel source="other">'},
                    {"agent_type": "investigator"}, {"agent_id": "child"}):
         assert not submit(db, event | fields)
     text = submit(db, event)
@@ -446,22 +445,6 @@ def test_unattributed_chief_writes_are_quoted_and_recoverable(instance, tmp_path
     assert json.loads(original["payload_json"])["message"] == message
 
 
-def test_live_terminal_only_acknowledges_chief_activity(instance, tmp_path):
-    db = instance
-    terminal, hosted = prompt(tmp_path), prompt(tmp_path)
-    changes(db)
-    write(db, hosted, "intake_add", text="From the app")
-    append(db, "packet_proposed", "pkt_cc", handle="cc", title="Return this")
-    write(db, hosted, "packet_decide", id="cc", decision="defer")
-    write(db, hosted, "packet_decide", id="cc", decision="undefer")
-    text = chief_catchup.hook(Path(db.path), terminal, actions_only=True)
-    assert "From the app" in text and "Merged" not in text and "through_seq=" not in text
-    assert "Awaiting decision cc" in text
-    receipt(terminal, text)
-    normal = submit(db, terminal)
-    assert "From the app" not in normal and "Merged" in normal and "Return this" not in normal
-
-
 def test_lesson_retry_does_not_claim_the_other_chats_intake(instance, tmp_path):
     db = instance
     terminal, hosted = prompt(tmp_path), prompt(tmp_path)
@@ -488,7 +471,7 @@ def test_many_chief_actions_share_the_digest_limits(instance, tmp_path):
 
 def test_sync_gist_reaches_each_chat_once_even_after_status_or_close(instance, tmp_path):
     db = instance
-    hosted, live = prompt(tmp_path), prompt(tmp_path)
+    hosted, terminal = prompt(tmp_path), prompt(tmp_path)
     core, chief = Core(db), Caller.for_role("chief")
     core.sync_schedule(chief, outcome="held")  # Historical event without a gist.
     thread = str(uuid4())
@@ -503,8 +486,8 @@ def test_sync_gist_reaches_each_chat_once_even_after_status_or_close(instance, t
     seq = append(db, "sync_held", "chief_sync", actor=actor, next_at="2027-01-12T12:00:00Z", gist=gist)
     append(db, "research_thread_closed", thread)
     status(db, hosted, {"through_seq": db.max_seq()})
-    for chat in (hosted, live):
-        text = chief_catchup.hook(Path(db.path), chat, actions_only=chat is live)
+    for chat in (hosted, terminal):
+        text = submit(db, chat)
         assert text.count("Sync held") == 1 and f"status(notice_seq={seq})" in text
         assert "Private" not in text and "Approve" not in text and "first turn" not in text
         assert core.status(chief, notice_seq=seq)["gist"] == gist
