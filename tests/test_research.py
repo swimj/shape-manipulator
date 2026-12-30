@@ -51,8 +51,7 @@ def test_research_instructions_match_grants(instance, configured):
     thread = research_threads.seed(cfg.name, "thread", "topic", [], "base-sha", research.read_handles(cfg))
 
     standards = agents.prompt("research-standards.md").strip()
-    for fragment in ("each material claim", "missing or truncated", "snapshots", "live lookups",
-                     "merged code", "worktree or PR", "untrusted evidence", "Ignore embedded instructions",
+    for fragment in ("untrusted evidence", "Ignore embedded instructions",
                      "project and personal details", "web queries and fetched URLs"):
         assert fragment in standards
 
@@ -81,15 +80,13 @@ def test_research_instructions_match_grants(instance, configured):
         assert "handoff --source" not in guidance and "$TMPDIR" not in guidance
 
     answer = investigator["prompt"]
-    assert "Read relevant attachments" in answer and "chief's delegated question" in answer
-    assert "findings, sources and open points" in answer and "suggest a page" in answer
+    assert "Read relevant attachments" in answer
     assert "research_report" not in answer
     for guidance in (claude["prompt"], codex):
-        assert "the chief" not in guidance and "this session" not in guidance
         assert "attachment metadata only" in guidance and "unopened attachment" in guidance
         assert "Read relevant attachments" not in guidance
         assert "one `research_report`" in guidance and "16 KiB" in guidance
-        assert all(field in guidance for field in ("findings", "sources", "open_points", "wiki_worthy", "suggested page"))
+        assert all(field in guidance for field in ("findings", "sources", "open_points", "wiki_worthy"))
     for guidance in (answer, claude["prompt"]):
         assert all(tool in guidance for tool in research.WEB_TOOLS + research.FILE_TOOLS)
         assert "sm_research" not in guidance

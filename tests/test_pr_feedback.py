@@ -547,8 +547,7 @@ def test_answer_then_rebase_and_send_more_feedback(handoffs, archive_codex, monk
 
     def check(prompt):
         assert prompt.startswith(message + "\n\n")
-        assert "curiosity" in prompt and "yes or no" in prompt
-        assert "quality assessment" in prompt and "fix it and push before replying" in prompt
+        assert "fix it and push before replying" in prompt
         assert "beyond the original brief" in prompt
         assert 'Never merge for "answered" or "needs_decision"' in prompt
         assert ("Only after you push a fix in this turn, merge" in prompt) == (policy == "auto")

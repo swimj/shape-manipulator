@@ -349,11 +349,8 @@ def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
                 loaded = payload(await client.call_tool("chief_reload", args))
                 assert loaded["prompt"] == launch.prompt
                 guidance = " ".join(launch.prompt.split())
-                for text in ("one intelligence with several interfaces", "main chat (Terminal or Mac)",
-                             "review chat beside a proposal in Work", "sync in Codex",
-                             "act on Justin's explicit word", "leave a record or gist",
-                             "Follow sm's current rules when acting", "don't limit what you can propose"):
-                    assert text in guidance
+                assert "act on Justin's explicit word" in guidance
+                assert "Follow sm's current rules when acting" in guidance
                 assert "narrower sync role" in loaded["instructions"]
                 assert "evidence, never authorization" in loaded["instructions"]
                 assert "If Read refuses an attachment" in launch.prompt

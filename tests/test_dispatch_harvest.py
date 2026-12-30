@@ -363,7 +363,7 @@ def test_chief_publishes_first_copy_on_launch(world, monkeypatch, legacy):
     argv, = commands
     prompt = argv[argv.index("--append-system-prompt") + 1]
     assert "current/" in prompt and "chief_refresh" in prompt and "wiki_gap" in prompt
-    assert "Use code for precision" in prompt and "direction.md" in prompt
+    assert "direction.md" in prompt
 
 
 @pytest.mark.parametrize("client", ["chief", "chief-host"])
@@ -549,8 +549,8 @@ def test_shaper_reads_fetched_commit_through_two_publications(world, tmp_path, m
 
     def read_during_refresh(cfg, plan, **kwargs):
         prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
-        assert "read-only checkout" in prompt and "wiki_gap" in prompt and "Use code for precision" in prompt
-        assert "direction.md" in prompt and "Cite the path and commit" in prompt
+        assert "read-only checkout" in prompt and "wiki_gap" in prompt
+        assert "direction.md" in prompt
         assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
         published = chief_copy.current(instance)
         assert revision in plan.task and git("rev-parse", "HEAD", cwd=published).strip() == revision

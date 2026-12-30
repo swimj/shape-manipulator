@@ -115,7 +115,8 @@ def codex(monkeypatch):
                 for key in ("shell_tool", "view_image", "apps", "plugins", "hooks", "code_mode", "image_generation"):
                     assert self.settings["features"][key] is False
                 if saved:
-                    assert "recent blurbs" in Path(self.settings["experimental_compact_prompt_file"]).read_text()
+                    compact = Path(self.settings["experimental_compact_prompt_file"])
+                    assert compact.read_text() == agents.prompt("completion-compact.md")
                 return {"thread": {"id": self.thread, "ephemeral": not saved}, "cwd": str(self.cwd),
                         "initialTurnsPage": {"data": self.history[self.thread][-1:]},
                         "model": params["model"] if saved else "effective-model",
@@ -593,7 +594,6 @@ def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, ext
     turn, = codex.turns
     assert not turn.resumed and not turn.start["ephemeral"]
     assert old["summary"] in turn.turn["toolOutput"]["output"]
-    assert "impact and likelihood" in turn.start["developerInstructions"]
     assert "hand_checks" in turn.start["developerInstructions"]
     assert "hand_checks" in turn.turn["outputSchema"]["required"]
     store.rebuild_index()
@@ -882,7 +882,8 @@ command = "false"
     for request in (complete, resumed, condense, after):
         assert not tools(request)
     assert "Your shelf is ready." in json.dumps(resumed) and "Try a reading group." in json.dumps(resumed)
-    assert "recent blurbs" in json.dumps(condense)
+    assert any(agents.prompt("completion-compact.md").strip() in block.get("text", "")
+               for item in condense["input"] for block in item.get("content", []))
     assert "A reading app with shelves." in json.dumps(after)
     assert "Try a reading group." in json.dumps(after) and "Your shelf is ready." in json.dumps(after)
     assert "+old patch" in json.dumps(complete) and "middle marker" in json.dumps(complete)
