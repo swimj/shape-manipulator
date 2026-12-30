@@ -73,6 +73,7 @@ class FeedbackServer:
             assert Path(params["cwd"]) == wt
             roots = [git("rev-parse", "--path-format=absolute", opt, cwd=wt).strip()
                      for opt in ("--git-common-dir", "--git-dir")]
+            roots.append(str(wt.parents[2] / "artifacts"))
             assert params["config"]["sandbox_workspace_write"] == {"network_access": True, "writable_roots": roots}
             return {"thread": {"id": thread}, **settings}
         elif method == "thread/read":

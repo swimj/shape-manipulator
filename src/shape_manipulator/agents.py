@@ -111,6 +111,7 @@ class RunPlan:
     codex_policy: Policy | None = None
     private_output: bool = False
     unset_env: tuple[str, ...] = ()
+    artifact_home: Path | None = None
 
     def __post_init__(self) -> None:
         if self.settings and self.settings.agent == "claude" and self.argv:
@@ -328,7 +329,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     return RunPlan(
         "implementer", run_id, repo, argv, task,
         instance_dir / "runs" / f"{run_id}.log",
-        mcp_path, subject=packet["id"], last_message_path=last_message,
+        mcp_path, subject=packet["id"], last_message_path=last_message, artifact_home=instance_dir,
         thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
         app_server_config=app_server_config, turn_timeout=turn_timeout,
         revision_note=packet["rationale"] if not amendment and packet.get("revision_kept_go") else None,
@@ -361,6 +362,15 @@ def is_app_server(cfg: Config) -> bool:
     return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
 
 
+def run_artifacts(instance_dir: Path, packet: str, run_id: str | None) -> tuple[str, str]:
+    """Pass the shared destination and this invocation's identity together."""
+    directory = instance_dir.resolve() / "artifacts"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.is_symlink():
+        raise ValueError("Refusing a symbolic link for the project's artifacts directory")
+    return str(directory), json.dumps(dict(path=str(directory), packet=packet, run_id=run_id, role="implementer"))
+
+
 def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bool = True,
                        pass_fds: tuple[int, ...] = (), settings: dict[str, str] | None = None,
                        on_thread_started: Callable[[str, dict[str, str]], Kickoff | None] | None = None,
@@ -370,9 +380,15 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bo
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     # Codex protects the linked worktree's Git directory even when its parent is writable.
-    config = {} if plan.reply and plan.reply.read_only else {
-        **plan.app_server_config,
-        "sandbox_workspace_write": {"network_access": network_access, "writable_roots": git_dirs}}
+    config = {}
+    if not (plan.reply and plan.reply.read_only):
+        assert plan.artifact_home is not None
+        directory, artifacts = run_artifacts(plan.artifact_home, plan.subject, plan.run_id)
+        config = {
+            **plan.app_server_config,
+            "shell_environment_policy.set.SM_RUN_ARTIFACTS": artifacts,
+            "sandbox_workspace_write": {"network_access": network_access, "writable_roots": [*git_dirs, directory]},
+        }
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         if plan.revision_note:
@@ -525,6 +541,8 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: float | None = None, env: di
         activity.record("revision", plan.revision_note)
     try:
         child_env = {**os.environ, **plan.env, **(env or {})}
+        if plan.artifact_home is not None:
+            _, child_env["SM_RUN_ARTIFACTS"] = run_artifacts(plan.artifact_home, plan.subject, plan.run_id)
         for key in plan.unset_env:
             child_env.pop(key, None)
         proc = subprocess.Popen(

@@ -36,11 +36,17 @@ or waive a hand check.
    tests, then run the suite in two parts. Leave the two opt-in browser tests
    to their disposable environment and the ten shared recovery cases to the
    recovery runner. Keep the other five tests in `test_mac_recovery.py`.
+   Point `artifacts` at the sm-dev project's artifact directory on the mini.
+   Adjust the path for a relocated instance. Keep `--release-timing` on
+   the ordinary suite only, so its coverage stays distinct from full runs
+   and individual recovery checks.
 
    ```sh
    unset PYTEST_ADDOPTS
    uv run --frozen playwright install chromium --only-shell
-   uv run --frozen pytest -q -rs -n 4 --dist=loadgroup --ignore=tests/test_browser_mini.py \
+   artifacts="$HOME/.shape-manipulator/sm-dev/artifacts"
+   SM_RUN_ARTIFACTS="$artifacts" uv run --frozen pytest --release-timing -q -rs -n 4 --dist=loadgroup \
+     --ignore=tests/test_browser_mini.py \
      --deselect=tests/test_mac_recovery.py::test_mac_sleep_wake \
      --deselect=tests/test_mac_recovery.py::test_mac_buffered_streams \
      --deselect=tests/test_mac_recovery.py::test_mac_work_during_silent_stream \
@@ -54,6 +60,11 @@ or waive a hand check.
    uv run --frozen python ops/test-research-browser.py --mini-only
    uv run --frozen ops/check-mac-recovery.py
    ```
+
+   Check the new `$artifacts/test-times/timing-*/run.json` against the
+   cut-off SHA. Expect both `source` and `coverage` to be `release` and
+   `finished` to be true. The selected IDs are in `phases.jsonl`.
+   Recording is best effort and does not affect pytest's status.
 
    Require a passing suite with exactly ten deselections in the first run
    and no skips in either part. Require **11/11 named recovery passes**,

@@ -2741,7 +2741,7 @@ CLI history redacts the message.
 
 Urgent PR feedback runs independently of ordinary lanes. Ordinary feedback uses a hand-off lane. An auto PR reuses its own lane. Dispatch
 restores the thread under the join lock, resumes it in the packet worktree with network access
-and both Git writable roots, and checks its history for the request's stable client message ID.
+and the Git and artifact writable roots, and checks its history for the request's stable client message ID.
 The message starts with Justin’s words verbatim. The implementer uses the original brief
 and the message to choose what to do.
 
@@ -5023,7 +5023,8 @@ For a Codex hand-off, attach restores the thread with `thread/unarchive` if arch
 
 ```sh
 codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
-  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' <thread-id>
+  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>", "<instance>/artifacts"]' \
+  -c 'shell_environment_policy.set.SM_RUN_ARTIFACTS="<escaped JSON>"' <thread-id>
 ```
 
 For both execution modes Codex restores the thread's model, reasoning effort
@@ -5583,6 +5584,7 @@ checks. A Stop, error or crash never authorizes a handover.
 - For the default Codex app-server implementer, the dispatcher creates a detached worktree at the selected target (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and either the hand-off merge instruction or the attached planning instruction. Attached execution requires the resumable app-server harness. Custom hand-off commands run in the same kind of prepared checkout and receive the brief on stdin. sm finds PRs on the worktree’s current branch and on earlier branches in its stack. It excludes branches checked out in other worktrees. The codeline's own agent guidance governs how the agent sets up, verifies, commits and performs a merge. The agent names its branch unless dispatch supplied a managed stack branch.
 - When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry. Cleanup removes only a matching trust-only entry at that exact path. Repeated preparation reuses the entry.
 - For writable dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
+- Give writable implementer turns and terminal joins one shared project directory, `<instance>/artifacts`, as an additional writable root. Refuse a symlink there. Never grant its parent, sibling state or logs. Set `SM_RUN_ARTIFACTS` in the Codex shell policy or custom harness environment to JSON with the absolute `path`, `packet`, `run_id` and `role` (implementer). Each resume uses the current run, including rebases. Custom harnesses control their own sandbox. Read-only inspections get no grant. Treat artifacts as untrusted project output outside the event log. See [test timings](test-time.md) for this repo's use.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback, check fixes and rebase turns, and to external implementers such as `codex exec` and `claude -p`.
 - Codex app-server hand-off kickoffs, automatic check fixes, open PR feedback and rebases where the agent pushes direct the agent to use `gh` for GitHub work. The GitHub connector requires approval during the turn.
 - **Runs that end without a PR.** Outside a [Codex check-in](#codex-check-ins), when a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked`. For an attached stop, the recorded question contains the plan and questions. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.

@@ -1803,7 +1803,7 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
 
 
 def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]:
-    from . import codex_app, codex_resume, implementer
+    from . import agents, codex_app, codex_resume, implementer
     from .dispatch import Project
     from .worktree_cleanup import restore_if_needed
 
@@ -1825,11 +1825,13 @@ def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]
 
     project = Project.from_config(cfg, instance_dir)
     restored = restore_if_needed(project, store, packet)
-    roots = project.git_writable_roots(worktree)
+    directory, artifacts = agents.run_artifacts(instance_dir, packet["id"], packet["run_id"])
+    roots = [*project.git_writable_roots(worktree), directory]
     # Codex restores the thread's model, effort and tier. CLI 0.179.0
     # refuses --add-dir on resume, even in the original linked worktree.
     command = codex_resume.local_command("sandbox_workspace_write.network_access=true",
-                                         f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}")
+                                         f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}",
+                                         f"shell_environment_policy.set.SM_RUN_ARTIFACTS={tomlkit.item(artifacts).as_string()}")
     os.chdir(worktree)
     if restored or packet["execution"] == "handoff":
         argv = implementer.app_server_argv(cfg)
