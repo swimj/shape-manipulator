@@ -2537,12 +2537,6 @@ class Core:
     def _awaiting_count(self) -> int:
         return len(self._packets(AWAITING_DECISION_STATES))
 
-    def _measure_shaper_input(self, caller: Caller, page: dict | None, **counts: int) -> None:
-        if caller.role == "shaper" and caller.actor not in ("shaper:manual", "shaper:cli"):
-            content = page["content"] if page else ""
-            self.store.append("shaper_input_measured", actor=caller.actor, subject=caller.actor.removeprefix("shaper:"),
-                              payload={**counts, "wiki_bytes": len(content.encode("utf-8"))})
-
     @handle("shaper")
     def shaper_context(self, caller: Caller) -> dict[str, Any]:
         settings = self._settings()
@@ -2553,7 +2547,6 @@ class Core:
             holds.observe(self.store, now)
             cursor = self.store.get_cursor("shaper")
             through = self.store.max_seq()
-            hold_review = holds.review_candidates(self.store, cursor, now)
             explicit = self.store.query_one(f"SELECT 1 FROM events WHERE {EXPLICIT_SHAPE_REQUEST} AND seq > ? LIMIT 1",
                                             (cursor,))
             items = _rows(self.store.query(f"SELECT i.*, e.ts AS created_at FROM {ITEMS_WITH_BRIEFS} i"
@@ -2586,7 +2579,6 @@ class Core:
             attention = arcs.pacing(conn, policy["max_hands_on"]) if plan else None
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
                 AND {EXTERNAL_WORK}
-                AND e.kind NOT IN ('shaper_input_measured', 'hold_review_requested')
                 AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
         for item in items:
             item.pop("revisit_due_seq")
@@ -2673,12 +2665,8 @@ class Core:
         if arc:
             context["arc"] = arc
             context["hands_on"] = attention
-        if hold_review:
-            context["hold_review"] = hold_review
         if background is not None:
             context["project_context"] = background
-        self._measure_shaper_input(caller, context["wiki_index"], items=len(items), events=len(events),
-                                   packets=len(context["packets"]), tensions=len(context["open_tensions"]))
         return context
 
     def _override(self, id: str, change: dict[str, str]) -> dict[str, str]:
@@ -3027,8 +3015,7 @@ class Core:
 
     @handle("chief", "sync", "shaper", writes=True)
     def item_hold(self, caller: Caller, id: str, reason: str, revisit_after_days: int | None = None,
-                  prerequisites: list[str] | None = None, revisit_at: str | None = None,
-                  review_hold_seq: int | None = None) -> dict[str, Any]:
+                  prerequisites: list[str] | None = None, revisit_at: str | None = None) -> dict[str, Any]:
         _nonempty(reason, "reason")
         policy = self._settings().policy
         kind = "safety_net" if prerequisites else "interval"
@@ -3049,15 +3036,6 @@ class Core:
             _require(revisit_at is None or revisit_at > utc_iso(now), "revisit_at must be in the future")
             holds.observe(self.store, utc_iso(now))
             links = self._hold_links(id, prerequisites)
-            if review_hold_seq is not None:
-                _require(caller.role == "shaper" and type(review_hold_seq) is int,
-                         "only the shaper can convert holds during the upgrade review")
-                _require(links and revisit_after_days is None and reason == item["note"],
-                         "supply prerequisites and the unchanged reason, with no new date")
-                review = holds.review_candidates(self.store, self.store.get_cursor("shaper"), utc_iso(now))
-                _require(any(r["id"] == id and r["hold_seq"] == review_hold_seq for r in review),
-                         "hold is no longer pending upgrade review")
-                revisit_at = item["revisit_at"]
             ev = record_hold(self.store, caller.actor, id, reason, now, days, prerequisites=links,
                              revisit_kind=kind, revisit_at=revisit_at)
             if links:
@@ -3274,7 +3252,6 @@ class Core:
     def wiki_read(self, caller: Caller, path: str | None = None) -> dict[str, Any]:
         path = path or "index.md"
         page = self._wiki_page(path)
-        self._measure_shaper_input(caller, page)
         if page is None:
             pages = [r[0] for r in self.store.query("SELECT path FROM wiki_pages ORDER BY path")]
             return {"path": path, "content": None, "exists": False, "pages": pages}

@@ -145,7 +145,7 @@ def report(path: Path, days: int, by: str, *, today: date | None = None) -> str:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         runs = db.execute("""
-            SELECT substr(e.ts,1,10) AS day, role, cost_usd, input_tokens, cache_read_tokens, cache_write_tokens
+            SELECT substr(e.ts,1,10) AS day, role, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
             FROM runs r JOIN events e ON e.seq=r.recorded_seq
             WHERE r.role != 'implementer' AND substr(e.ts,1,10) BETWEEN ? AND ? ORDER BY e.seq
         """, bounds).fetchall()
@@ -182,16 +182,6 @@ def report(path: Path, days: int, by: str, *, today: date | None = None) -> str:
 
         periods = list(buckets.values())
         sizes = list(period_sizes(db, periods))
-        contexts = db.execute("""
-            SELECT substr(e.ts,1,10), r.run_id, r.cost_usd,
-                   sum(json_extract(m.payload,'$.items')), sum(json_extract(m.payload,'$.packets')),
-                   sum(json_extract(m.payload,'$.tensions')), sum(json_extract(m.payload,'$.events')),
-                   sum(json_extract(m.payload,'$.wiki_bytes'))
-            FROM runs r JOIN events e ON e.seq=r.recorded_seq
-            JOIN events m ON m.subject=r.run_id AND m.kind='shaper_input_measured'
-            WHERE r.role='shaper' AND substr(e.ts,1,10) BETWEEN ? AND ?
-            GROUP BY r.run_id ORDER BY e.seq
-        """, bounds).fetchall()
 
     roles = sorted({r["role"] for r in runs})
     date_label = "Week of" if by == "week" else "Day"
@@ -203,18 +193,14 @@ def report(path: Path, days: int, by: str, *, today: date | None = None) -> str:
         costs = packet_costs[size]
         groups.append((size, len(costs), money(sum(costs)), money(mean(costs)) if costs else "—",
                        money(median(costs)) if costs else "—"))
-    context_table = "No measured shaper context in this window."
-    if contexts:
-        rows = [(day, run, money(cost), *("—" if n is None else n for n in counts))
-                for day, run, cost, *counts in contexts]
-        context_table = ("Counts returned entries and UTF-8 wiki content bytes, including the index and repeated reads.\n"
-                         + table(("Day", "Run", "USD", "Items", "Packets", "Tensions", "Events", "Wiki B"), rows))
 
     return "\n\n".join([
         title,
         trends(periods, roles),
         f"Recorded spend by role   ({len(runs)} runs, {missing} missing cost)\n" + role_table(periods, roles, date_label),
         "$/merge divides each period's recorded Claude spend by its merged packet count.\n"
+        f"Recorded tokens: {sum(p.input_tokens for p in periods):,} input (including cache reads and writes), "
+        f"{sum(r['output_tokens'] or 0 for r in runs):,} output.\n"
         "Cache hit divides cache-read tokens by input + cache-read + cache-write tokens.",
         "Packets merged in the window\n"
         "Counts all merges. Sums lifetime recorded Claude costs whose run subject is the packet.\n"
@@ -222,5 +208,4 @@ def report(path: Path, days: int, by: str, *, today: date | None = None) -> str:
         "Spend and period-end sizes\n"
         "Intake includes open and held items. Open packets include blocked and failed work.\n"
         + size_table(periods, sizes, date_label),
-        "Shaper cost and context by run\n" + context_table,
     ])

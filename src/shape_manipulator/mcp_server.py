@@ -966,7 +966,7 @@ def registered_tools() -> list[Tool]:
         """Everything a shaper run needs: new events since its cursor, open items and due holds with ages,
         a count of future holds, active and deferred packets, open tensions, the wiki index, shared context digest and index,
         every active lesson, policy. Check packet_links on open_items and linked_items for each
-        delivery's state and partial coverage. Review any hold_review entries once before run_complete. [shaper]"""
+        delivery's state and partial coverage. [shaper]"""
         return await call(ctx, "shaper_context")
 
     @registry.add_tool
@@ -1069,16 +1069,14 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def item_hold(ctx: Context, id: str, reason: str, revisit_after_days: int | None = None,
-                        prerequisites: list[str] | None = None, revisit_at: str | None = None,
-                        review_hold_seq: int | None = None) -> dict[str, Any]:
+                        prerequisites: list[str] | None = None, revisit_at: str | None = None) -> dict[str, Any]:
         """Replace the hold. Pass packet handles or IDs and item IDs in prerequisites to wait for all
         of them, with policy.hold_safety_net_days (default 30). Time alone uses policy.hold_revisit_days
         (default 10). The shaper can adjust the interval in whole days. The chief and sync hold on Justin's word.
         Their revisit_after_days or ISO revisit_at with offset fixes Justin's date even if
-        prerequisites resolve earlier. For upgrade review only, pass review_hold_seq from hold_review,
-        the original reason and prerequisites to keep the existing date as the safety net. [chief, shaper, sync]"""
+        prerequisites resolve earlier. [chief, shaper, sync]"""
         return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days,
-                          prerequisites=prerequisites, revisit_at=revisit_at, review_hold_seq=review_hold_seq)
+                          prerequisites=prerequisites, revisit_at=revisit_at)
 
     @registry.add_tool
     async def item_complete(ctx: Context, id: str, reason: str) -> dict[str, Any]:

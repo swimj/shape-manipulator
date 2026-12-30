@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator import agents, cli, config
-from shape_manipulator.core import Caller, Core
+from shape_manipulator import cli
 from shape_manipulator.spend import report
 from shape_manipulator.store import Store
 
@@ -35,7 +34,7 @@ def rows(output, heading):
 
 def test_daily_weekly_cost_and_weighted_cache_hit(db):
     run(db, 19, "shaper", 120)  # before the window, even when its ISO week is shown
-    run(db, 20, "shaper", 1.25, input_tokens=10, cache_read_tokens=70, cache_write_tokens=20)
+    run(db, 20, "shaper", 1.25, input_tokens=10, output_tokens=42, cache_read_tokens=70, cache_write_tokens=20)
     run(db, 20, "shaper", 0.25)
     run(db, 22, "compactor", 2, input_tokens=100)
     run(db, 22, "implementer", 50, cache_read_tokens=500)
@@ -56,7 +55,7 @@ def test_daily_weekly_cost_and_weighted_cache_hit(db):
     assert daily_rows["2026-11-20"] == ["0.0000", "0.0000", "0.0000", "1.5000", "1.5000", "0", "—", "70.0%"]
     assert daily_rows["2026-11-21"][4:] == ["0.0000", "0", "—", "—"]
     assert daily_rows["2026-11-23"][:5] == ["4.0000", "0.0000", "—", "0.0000", "4.0000"]
-    assert "No measured shaper context" in daily
+    assert "Recorded tokens: 210 input (including cache reads and writes), 42 output." in daily
     weekly = report(Path(db.path), 5, "week", today=date(2026, 11, 24))
     week_rows = rows(weekly, "missing cost)")
     assert week_rows["2026-11-16"] == ["0.0000", "2.0000", "0.0000", "1.5000", "3.5000", "0", "—", "35.0%"]
@@ -123,39 +122,6 @@ def test_sizes_replay_pre_window_state_and_compacted_pages(db):
     assert rows(weekly, "Open packets include blocked and failed work.")["2026-11-16"] == [
         "4.0000", "1027", "3.9883", "2", "2.0000", "0", "—", "0", "—",
     ]
-
-
-def test_shaper_context_measurements_survive_restart_and_count_repeated_reads(db, tmp_path):
-    core = Core(db)
-    cfg = config.Config(db_path=Path(db.path))
-    plan = agents.plan_shaper(cfg, tmp_path)
-    shaper = Caller.for_role("shaper", plan.run_id)
-    compactor = Caller.for_role("compactor")
-    core.wiki_write(compactor, "index.md", "é", [])
-    core.wiki_write(compactor, "a.md", "猫", [])
-    event(db, 18, "item_added", "i")
-    event(db, 18, "packet_proposed", "p")
-    event(db, 18, "tension_opened", "t")
-    first = core.shaper_context(shaper)
-    core.wiki_read(shaper, "a.md")
-    core.wiki_read(compactor, "a.md")
-    core.wiki_read(Caller.for_role("shaper"), "a.md")
-    core.wiki_read(Caller.for_role("shaper", "run_other"), "a.md")
-    core.run_complete(shaper, "shaper", first["through_seq"])
-    assert not core.shaper_context(shaper)["new_events"]
-    core.wiki_read(shaper, "missing.md")
-    core.wiki_read(shaper, "a.md")
-    measures = db.events(kinds=["shaper_input_measured"])
-    assert [(m.subject, m.payload["wiki_bytes"]) for m in measures] == [
-        (plan.run_id, 2), (plan.run_id, 3), ("run_other", 3), (plan.run_id, 2), (plan.run_id, 0), (plan.run_id, 3),
-    ]
-    assert measures[0].payload == {"items": 1, "packets": 1, "tensions": 1, "events": 5, "wiki_bytes": 2}
-    agents.record(db, plan, agents.RunResult(plan.run_id, 0, "", 1.0, {"cost_usd": 1.2345}))
-    assert db.verify() == []
-    recorded_day = date.fromisoformat(db.events(kinds=["run_recorded"])[0].ts[:10])
-    output = report(Path(db.path), 1, "day", today=recorded_day)
-    context_rows = rows(output, "including the index and repeated reads.")
-    assert list(context_rows.values()) == [[plan.run_id, "1.2345", "2", "2", "2", "5", "10"]]
 
 
 def test_cli_empty_and_invalid_window(capsys):

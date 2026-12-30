@@ -2550,8 +2550,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="show per-packet records and totals by settings as JSON")
     p.set_defaults(func=cmd_efforts)
 
-    p = command("spend", "one instance", "Claude spend trends, cost per merge, cache hits and shaper context",
-                description="Show recorded Claude spend by role, merge efficiency, cache hits and context size.")
+    p = command("spend", "one instance", "Claude spend trends, cost per merge, cache hits and tokens",
+                description="Show recorded Claude spend by role, merge efficiency, cache hits and token counts.")
     p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
     p.add_argument("--by", choices=("day", "week"), default="day", help="group by day (default) or Monday-start week")
     p.set_defaults(func=cmd_spend)
