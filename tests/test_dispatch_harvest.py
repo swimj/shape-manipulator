@@ -3311,7 +3311,7 @@ def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, mo
     reviewer = Caller.for_role("reviewer")
     source = propose(core)
     lesson = core.intervention_log(CHIEF, source, "Had to redo packaging", "The project workflow was unclear")["id"]
-    draft = "Document when to package a release in AGENTS.md."
+    draft = "Document when to package a release in docs/releasing.md."
     proposed = core.lesson_propose(reviewer, lesson, outcome, "Clarify release gates.", draft, title)["proposal_id"]
     assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] is None
     assert core.status(CHIEF)["lesson_proposals"][0]["issue_repo"] is None

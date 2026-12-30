@@ -120,7 +120,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "notify_command": [],
 }
 
-# Verified against claude 2.1.326 and codex-cli 0.167.2; see AGENTS.md.
+# Verified against claude 2.1.326 and codex-cli 0.167.2; see docs/agent-cli.md.
 # {placeholders} are filled in by the agent launcher (milestone 4+).
 
 DEFAULT_AGENTS: dict[str, list[str]] = {

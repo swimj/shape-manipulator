@@ -11,7 +11,7 @@ gists help the other chats catch up without authorizing further action.
 
 ## Releases
 
-Every `vX.Y.Z` release includes a Python wheel. Releases that update the Mac app or its snapshot and heartbeat sources also include the app ZIP. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance. [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) · [Release procedure](AGENTS.md#releasing)
+Every `vX.Y.Z` release includes a Python wheel. Releases that update the Mac app or its snapshot and heartbeat sources also include the app ZIP. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance. [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) · [Release procedure](docs/releasing.md)
 
 ## On the mini
 

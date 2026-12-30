@@ -4142,7 +4142,7 @@ control from another device or resend a command.
 
 The [release procedure](#release-cut-off) requires the automated Mac recovery
 check on the same commit as the full suite. See the
-[release instructions](../AGENTS.md#releasing) for commands and known limits.
+[release instructions](releasing.md) for commands and known limits.
 The check verifies recovery of both streams after silence, a simulated
 usable path change, simulated sleep and wake, a client service restart and a
 Chief handover, including a handover missed during downtime. It exercises both
@@ -4926,7 +4926,7 @@ or triggering another run.
 
 For every release, including wheel-only releases, run the full test suite and
 the Mac recovery check once each on that SHA. Follow the
-[release commands](../AGENTS.md#releasing) outside the agent sandbox on the mini.
+[release commands](releasing.md) outside the agent sandbox on the mini.
 Run the two opt-in browser tests only in their disposable environment.
 Run the ten shared recovery cases only in the recovery check, alongside
 the previous-release upgrade. Keep every other test in the ordinary suite.
