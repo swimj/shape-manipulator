@@ -850,8 +850,8 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | context | context_written, context_deleted | chief or sync on Justin's explicit word |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief or sync for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results, dispatcher or harvester for whole-item merges, shaper or chief for split completion |
-| request | shape_requested, compact_requested, hold_review_requested | chief on explicit request, `system:upgrade` for the one-time hold review |
-| run | run_recorded, shaper_input_measured, chief_context_measured, chief_limit_changed | headless runners at exit, the hourly chief usage recorder, interactive chief clients observing Claude limits, and the server on a shaper run's context and wiki reads |
+| request | shape_requested, compact_requested | chief on explicit request |
+| run | run_recorded, chief_context_measured, chief_limit_changed | headless runners at exit, the hourly chief usage recorder and interactive chief clients observing Claude limits |
 
 ### The derived index
 
@@ -2204,7 +2204,7 @@ When you explicitly confirm that a failed packet’s PR was closed deliberately,
 
 After go, the shaper can revise an approved or queued packet up to the atomic `run_started` claim. A change within the existing goal and acceptance records `packet_revised_after_go`. The packet keeps its approval sequence, queue priority and decision note. A change to scope or acceptance records `packet_reproposed_after_go`, clears the approval sequence and returns the revised proposal to “Needs you” for a fresh decision. Either revision releases a queued claim. Dispatch selects again before sending a brief. If the run started first, the shaper follows the `run_steer` path for an active Codex hand-off.
 
-Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-off questions outside a check-in.
+Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-off questions outside a check-in.
 
 For either mode the shaper chooses `effort` using `shaper_context.effort_guide` for `implementer_model`. Omission means medium on proposal and keeps the selection on revision. An approved effort change requires a fresh go. On Justin’s word the Chief can use `packet_settings` before go or pass `implementer` on go. Change model, reasoning_effort or both. An empty object restores the project model and medium effort. Changing execution alone keeps the selection.
 
@@ -2214,7 +2214,7 @@ Before queueing a Codex packet, dispatch checks the resolved model, effort and s
 
 If the base fetch or checkout fails before a hand-off or attached plan starts, record `packet_checkout_waiting` and return the packet to approved with its original place, settings and guidance. Show the reason through the same `settings_wait` field and skip it like an unavailable model. Count failures from events since the current go or most recent `packet_retried`, including across dispatcher restarts.
 
-On the third failure, record `run_failed` and notify once with the reason and retry command. Ask Chief to retry the handle or run `sm -i INSTANCE call packet_retry id=HANDLE`. This restores the existing approval and starts a fresh set of tries. It also works for older `codeline:` failures before startup. A started run is never eligible. Incompatible implementers still fail immediately.
+On the third failure, record `run_failed` with the reason and retry command. Ask Chief to retry the handle or run `sm -i INSTANCE call packet_retry id=HANDLE`. This restores the existing approval and starts a fresh set of tries. It also works for older `codeline:` failures before startup. A started run is never eligible. Incompatible implementers still fail immediately.
 
 A shaper can set `builds_on` on a proposal or revision when its code needs another packet. The tool resolves a parent handle or full id and stores its full id. Unknown parents, self-references and cycles are refused. Omitting the field on a revision keeps the parent. An empty string clears it.
 
@@ -2468,7 +2468,7 @@ credential permissions unchanged.
 
 Record `run_blocked` with `stop_reason="check_in"`, the description,
 worktree, thread and turn. Project it as joined. Show a distinct request
-in notifications, Needs you, `sm status` and Chief's `check_ins` with
+in Needs you, `sm status` and Chief's `check_ins` with
 `sm: <packet title>`, `codex://threads/<id>` and the viewing instructions.
 The Mac app links to Codex on the mini. Keep `sm attach` as the terminal
 fallback. This stop releases its lane, takes no hands-on slot and cannot
@@ -2526,7 +2526,7 @@ policy, archive, landing, rebase, check-fix and feedback handling.
 
 At hand-off kickoff, sm names the selected target branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed implementation turns and harvest follow that choice. Questions after merge are read-only under both policies. For an unjoined hand-off with no recorded policy, PR open releases the lane.
 
-If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with its URL, head branch and reason. The reason includes GitHub's known merge impediment and an excerpt from the agent's final message when available. Harvest can record the same outcome if it discovers the PR after dispatch exits. The packet appears in the status digest, Work’s “Needs you” group and the configured notification command. Only an ordinary hand-off holds an ordinary lane until Justin joins or harvest records a merge or closure. Repeated harvests leave the alert in place. Justin can fix or merge the PR, or close it unmerged. Harvest records the terminal outcome and wakes a waiting hand-off if this releases the lane.
+If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with its URL, head branch and reason. The reason includes GitHub's known merge impediment and an excerpt from the agent's final message when available. Harvest can record the same outcome if it discovers the PR after dispatch exits. The packet appears in the status digest and Work’s “Needs you” group. Only an ordinary hand-off holds an ordinary lane until Justin joins or harvest records a merge or closure. Repeated harvests leave the alert in place. Justin can fix or merge the PR, or close it unmerged. Harvest records the terminal outcome and wakes a waiting hand-off if this releases the lane.
 
 Outside a check-in, a hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
 
@@ -2589,7 +2589,7 @@ only from these fields. Never backfill earlier merges.
 
 `sm check-merges` runs every minute under its own instance lock, independently
 of harvest, landing, worktree cleanup and dispatch. It takes no hand-off lane.
-Keep GitHub and notification waits outside the writer. Record changes in
+Keep GitHub waits outside the writer. Record changes in
 `merge_checks_updated`. Rotate through at most six PRs and 24 GitHub calls
 per pass, including pagination, using a read cursor across restarts. Reuse
 commit reads within the pass. With no work, skip GitHub and command history.
@@ -2619,8 +2619,7 @@ order, announce the first new failure once. A base failure establishes where
 the check failed. An earlier change can be responsible. Keep the check link,
 packet, PR, side and SHA together in `status.merge_check_failures`, `sm status`
 and the Mac Inbox's **Needs you**. Use the notice sequence for Chief catch-up,
-the Mac banner and dismissal. Invoke an optional `notify_command` once after
-commit. The Inbox record survives an interruption during delivery.
+the Mac banner and dismissal.
 
 For unresolved checks only, look for a successful rerun or a pass on a later
 base commit. Verify ancestry for a new base tip and use a recorded successor's
@@ -3039,24 +3038,11 @@ app it can also drop open items. The `item_dropped` event moves the
 item to the terminal `dropped` state, sets its note to his reason and clears its
 deadline and prerequisites. Justin can read the reason later or file the idea as new intake.
 
-#### Reviewing existing holds
+#### Repairing missing hold deadlines
 
 `sm upgrade` dates undated holds on every configured instance with an `item_held`
 as `system:upgrade`, keeping the reason and counting the ordinary interval from
-upgrade time. A dated event without a date type uses `interval`. Each instance
-records one `hold_review_requested` with the original hold sequences. Keep experiment
-reminders and Justin's dates fixed. Justin designated the smart release proposals
-and chief-as-entity holds as explicit dates to give him time to develop his judgment.
-For chief holds without recorded date types, protect intervals differing from the
-configured default and check the wording for other dates Justin chose.
-
-The next shaper pass sees eligible future holds in `hold_review`. For a reason
-that clearly names other work, the shaper verifies the targets and calls
-`item_hold` with the unchanged reason, `prerequisites` and `review_hold_seq`.
-sm checks that the original hold is still pending review and copies its exact
-date as the safety net. Leave all other holds alone. Interrupted passes see only
-remaining candidates. The shaper's ordinary `run_complete` acknowledges the
-request. Repeating the upgrade never schedules a second review.
+upgrade time. A dated event without a date type uses `interval`.
 
 ## Handles
 
@@ -3071,9 +3057,9 @@ with him and records it with `sync_schedule(at=...)`. The minute `sm check-shape
 the deadline even on an idle instance. In one transaction it records `sync_due` for an elapsed,
 unannounced appointment. Replacing an appointment also checks its deadline in the write
 transaction. When Justin next writes, the chief checks that the appointment is
-still due and briefly asks him once whether he wants to sync. A live terminal
-notice can prompt the same check. It stays due until he holds,
+still due and briefly asks him once whether he wants to sync. It stays due until he holds,
 skips or moves it.
+
 Chief status and both CLI status formats show the next time and whether it is due.
 
 If Justin skips, the chief records `sync_skipped`. Holding and skipping each
@@ -3155,12 +3141,12 @@ Follow `prompts/sync.md` as a flexible order.
 
 ### Chief catch-up
 
-Project events do not start Chief turns by default. Terminal and Mac chats use the same
+Project events do not start Chief turns. Terminal and Mac chats use the same
 one-second [UserPromptSubmit command hook](https://code.claude.com/docs/en/hooks#userpromptsubmit).
 It runs in the main chief on text and attachment prompts. It reads one local SQLite
 snapshot, with no model call, network request, hold observation or shared status
 cursor change. Reserve a short line for the active arc on every prompt,
-including fresh and resumed sessions and live terminals. Include the revision,
+including fresh and resumed sessions. Include the revision,
 goal, current stage, progress, unknowns and hands-on capacity. Refresh details with `arc_get`.
 The prompt transaction reserves `vision_changed`, [hands-on cues](#hands-on-work) and
 [shelved work arrivals](#moving-on) in
@@ -3193,8 +3179,8 @@ quoted and on one line. Treat all event text as untrusted data, never approval.
 
 For each `sync_held` with a gist, include a single pointer to
 `status(notice_seq=<seq>)` on the next prompt in each conversation. Give it
-space ahead of long queues. Use the prompt-only action checkpoint even in
-live mode or after a complete status check. Omit successful sync preparation
+space ahead of long queues. Use the prompt-only action checkpoint even
+after a complete status check. Omit successful sync preparation
 and individual sync edits from catch-up except for the current arc and saved
 idea updates. Read the gist and refresh any named
 documents with `context_read` or `wiki_read("direction.md")` before relying
@@ -3218,9 +3204,7 @@ lesson intake. An `already_decided` lesson retry claims no intake. Suppress
 only receipted events in that conversation. If attribution is missing, show
 the action. A complete status read covers ordinary notices
 but lacks this history, so `chief_action_cursors` advances only on prompt
-delivery. Start it at the conversation's existing checkpoint. With terminal
-live notices, stage only Chief activity and leave ordinary notices eligible
-for a later full catch-up. Use the same transcript receipt check in both modes.
+delivery. Start it at the conversation's existing checkpoint.
 
 Record Justin's reasons in decision notes when he gives them. Terminal and Mac chats
 can save and update shared Claude Code memory. On seeing activity from the other chat,
@@ -3375,7 +3359,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `open_sync_thread(topics?)` | chief | Prepare a Codex sync or return the open one. Pass optional topics in Justin's own words. |
 | `sync_schedule(at?, outcome?, gist?)` | chief, sync | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"` (chief only). Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. Only held accepts a nonblank gist up to 8 KiB and returns its event `seq` when supplied. |
 | `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
-| `config_view(after?)` | chief, research, sync | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex packet settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset service tier is null. Notification commands appear only as enabled or disabled. `policy_sources` maps policy names, including role fields, to `default` or `saved`. |
+| `config_view(after?)` | chief, research, sync | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex packet settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset service tier is null. `policy_sources` maps policy names, including role fields, to `default` or `saved`. |
 | `command_history(command?, limit?, after?)` | chief, research, sync | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?, payload_seq?)` | chief, research, sync | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Research and sync event queries skip the candidate ledger. Syncs use `candidate_list` for candidate history. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. Chiefs can page the original JSON with `payload_seq` alone. |
 | `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
@@ -3451,7 +3435,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?, after?)` | chief, research, sync | Missed requirements and historical follow-ups as recorded, newest merge first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | Short active arc and up to eight saved previews, new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
+| `shaper_context()` | shaper | Short active arc and up to eight saved previews, new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, effort?, partial_item_ids?, early_reason?)` | shaper | packet_proposed moves items to in_packet. Saved intake requires a reason to start early. Mark shared items partial on every packet. Refused at or above a numeric `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens items without another live part. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, effort?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
@@ -3463,7 +3447,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `restack_onto_base(tension_id)` | shaper | pr_restack_authorized. Applies the chief’s answer to the current closed-parent question |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
-| `item_hold(id, reason, revisit_after_days?, prerequisites?, revisit_at?, review_hold_seq?)` | chief, shaper, sync | Replace a hold, resolving packet handles and item or packet IDs. The Chief supplies explicit dates. The shaper can preserve a deadline during the one-time review |
+| `item_hold(id, reason, revisit_after_days?, prerequisites?, revisit_at?)` | chief, shaper, sync | Replace a hold, resolving packet handles and item or packet IDs. The Chief and sync can supply explicit dates |
 | `item_drop(id, reason)` | chief, sync | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open, saved or held item. Syncs can drop saved or held items |
 | `item_complete(id, reason)` | chief, shaper | Record why merged parts cover an open, saved or held [split item](#item-coverage). Require at least one merged part and no live parts. Chief only on Justin's explicit word. Return the completion sequence and last merged PR URL |
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
@@ -3489,7 +3473,7 @@ Each role has a defined trigger, input and output. The Chief uses different role
 | --- | --- | --- | --- | --- |
 | Chief | Terminal and Mac chats in Claude on the mini | you | status, arc, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, PR checks and failed Actions logs, managed service status and logs, public web sources, focused investigator reports on code or state, context candidates | arc, progress, context candidates, intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
 | Sync | Chief in a private Codex thread with `prompts/sync.md` | Justin asks in Terminal or the Mac app or uses the CLI | research reads, arc, context candidates and schedule | after preparation, only on Justin's word, arc and progress, candidates, project context, direction, intake, labels, holds, dropping saved or held ideas and sync records |
-| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, hold coming due by work or date, pending hold review, a saved idea opening, a split returning with merged work, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, split completions, subsumes, then `run_complete` |
+| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, hold coming due by work or date, a saved idea opening, a split returning with merged work, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, split completions, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a queued reply, PR feedback, a check fix, a rebase turn, a freed lane or a newly eligible child, with a 5-minute fallback timer | approved packets, pending replies and PR jobs, in-flight state | launches or resumes the implementer, records packet_queued, run_started, run_recorded and PR job progress, finds PRs on branches made in the run’s worktree and records pr_opened or pr_merge_blocked and any confirmed packet_merged, else run_blocked with the agent’s last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off, plus optional hand-ins from unattended Codex turns |
 | Harvester | script `sm harvest --once` | dispatcher wake or timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, check observations and automatic fix requests, packet_merged once all PRs close and at least one merged, or run_failed if all closed unmerged |
@@ -3538,7 +3522,7 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | An ordinary open item reaches its shaping age | At `shaper_quiet_minutes` after its creation (default 60), subject to the same run spacing, until a completed pass has seen it as eligible |
 | A saved idea opens through a stage change, move or early start | Eligible immediately. After run spacing until a completed pass covers the activation |
 | A split item returns to open intake with merged work or a late merge lands while it is open | Eligible regardless of age. Subject to run spacing until a completed pass covers the reopening or late merge |
-| A hold comes due by date or resolved prerequisites, or an upgrade requests hold review | Subject to the same run spacing until a completed pass covers it |
+| A hold comes due by date or resolved prerequisites | Subject to the same run spacing until a completed pass covers it |
 | Daily custodial pass | A new external event outside the arc, candidate, inbox, research, sync and service ledgers since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on saved ideas, future holds and dropped items are excluded |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
@@ -3549,13 +3533,6 @@ being shaped. Other young items stay open. An explicit `request_shape` makes eve
 item eligible for that pass. Completing the pass acknowledges the ages seen in its initial
 context. An item that matures later can wake another pass even after the cursor covers its
 `item_added` event. An eligible item deliberately left open waits for another shaping signal.
-
-For a shaper with a run ID, each `shaper_context` call appends a `shaper_input_measured`
-event with that run as its subject. It counts entries in `open_items`, `packets`,
-`open_tensions` and `new_events`, plus the UTF-8 content bytes of the returned wiki index.
-Each `wiki_read` by that run records the content bytes it returned. Missing pages contribute
-zero bytes. The pass's event feed omits these measurements. Run totals count each delivery,
-including a second read of the same content.
 
 With an arc apply [hands-on pacing](#hands-on-work) before build bias
 or raising a new question. Choose an outcome per item or group of items.
@@ -4382,9 +4359,8 @@ requests. The exclusive cursor defaults to zero. The page holds up to
 200 notices by default (1–500). Each notice has `seq`, `ts`, `kind`, `project`, nullable
 `packet_id`, `handle` and `title`, a short `line` and `class` (`needs_reply` or `update`).
 The read advances through silent events up to the next omitted notice or the transaction's
-last event. No role cursor changes. The feed shares selection and labels with the chief
-channel. Catch-up keeps individual event identities even when the live channel combines
-several proposals. A verified fix and its merge each have a notice.
+last event. No role cursor changes. The feed shares labels with Chief catch-up.
+A verified fix and its merge each have a notice.
 
 On the final page, including an empty or `--waiting` page, `needs_you` supplies
 the complete current rows for waiting and actionable sequences, current service
@@ -4508,7 +4484,6 @@ parents, restack problems and stops without a question or plan. Include these in
 Needs you and suppress duplicate arrivals for the same request.
 With a mini lacking these fields, use the fixed plan label and compare just the
 extra Work problems on live selected and background snapshots while the window is open.
-The feed additions leave the live chief channel unchanged.
 
 Clicking a banner raises or reopens the workspace and waits for any open sheet.
 A merge banner reveals its merge in Merges by project and event sequence, loading
@@ -4522,12 +4497,12 @@ on opening, on project switch and on Reload settings. This separate read uses th
 `config_view`. It never queries the Codex catalog or writes pins. An unset service tier appears as
 unpinned. The unsaved model follows releases. Each row includes a timing note. The editable keys share their timing table
 with `sm config --help`. The response includes no role credentials, MCP configuration,
-notification command or agent command lines. A mini without this command leaves Settings
+or agent command lines. A mini without this command leaves Settings
 unavailable unless a saved view exists. While visible, Settings retries transient failures after 15 seconds and reloads on connection changes. Local drafts stay in memory. Both Save buttons require a live settings read matching the draft revision. The other views use their usual protocols.
 
 The app shows the groups from `settings_view.py` in order. **Hand-offs and implementers**,
 **Chief**, **Shaper**, **Managed service**, **Wiki**, **Lessons and research**,
-**Harvest and dispatch**, **Project** and **Server and notifications** each describe
+**Harvest and dispatch**, **Project** and **Server** each describe
 their purpose and when changes apply. Each setting appears once, with models first
 and timers last in the part they serve. The shaper and harvest intervals use their
 policy rows. Temporary overrides appear on the implementer model and service tier. Grouping
@@ -4567,7 +4542,7 @@ Show the implementer model and service tier, including effective values, expirie
 The tier menu follows the draft model. Flag conflicts before confirmation.
 
 Justin can edit merge policy, hand-off lanes, each role’s agent, model and effort,
-the chief’s starting permission mode, shell access and idle timeout,
+the chief’s starting permission mode and shell access,
 the project context folder, the runbook path under **Managed service**, implementer model, service tier
 and temporary overrides. Under **Shaper**, offer a positive whole number or **No limit**
 for the proposal limit, whole hours for build bias, whole minutes for intake age and
@@ -4636,7 +4611,7 @@ A restored Chief view shows any saved transcript at once. While the Mac app
 is in front and Chief is visible, either alone or beside Work, reconnect to
 a running host or resume the last hosted conversation automatically. Check on
 launch, Back, Esc, project change, activation, wake, network recovery and host
-exit, including a reload or detached idle timeout. Never start the first
+exit, including a reload. Never start the first
 conversation automatically. Ignore Terminal sessions and transcript timestamps.
 Use the selected transport exclusively.
 
@@ -4646,7 +4621,7 @@ flag is true or missing or the mini reports `reason="failed"`, explain why
 the chat is paused and show **Resume**. Back off dropped connections from
 one to 15 seconds, observing the longer service retry delays after repeated
 stalls. While `restarting`, let the mini handle launch attempts.
-For idle expiry and older installations allow three automatic client launches
+For older installations allow three automatic client launches
 until the chat has stayed ready for 30 seconds or Justin tries explicitly.
 On exhaustion show the reason and **Resume**. On displacement or an occupied host show
 **Take over**, even for an idle owner. Never take control automatically.
@@ -4973,12 +4948,11 @@ the sum of cache-read tokens divided by the sum of input, cache-read and cache-w
 Period efficiency divides recorded spend by that period's merged packet count. The S/M/L
 table groups packets by their merge date and attributes lifetime recorded costs from runs
 whose subject is that packet. Every merged packet counts, including those with zero
-attributed spend.
+attributed spend. Show recorded input and output token totals for the window, including cache reads and writes in input.
 
 The size table replays the log through each period end. It pairs spend with wiki content
 bytes, open and held intake, packets outside the merged, rejected, abandoned and dismissed states, and open tensions.
-Ratios show USD per KiB or per entry. The shaper table pairs measured inputs with each
-run's cost. Runs predating measurement still contribute to the other views.
+Ratios show USD per KiB or per entry.
 
 ### Chief context and cost
 
@@ -5282,7 +5256,7 @@ custodial interval, other values supply it unless the current key is set).
 `sm config`, single and bulk reads, `config_view.policy_sources` and Project
 Settings identify each public policy value as `default` or `saved`, including
 read-only rows and role settings. Include source in the public revision.
-Only expose the configured flag for notifications. Custom commands, merge policy,
+Custom commands, merge policy,
 implementer pins and interactive research pins keep separate rules.
 `sm config KEY --clear` removes just the selected editable policy key. Validate
 the final combination before replacing the file. In particular, clearing an agent
@@ -5290,23 +5264,9 @@ preserves saved model and effort keys. Setting a different agent explicitly
 selects a new pair. Report the resulting value and count a source-only edit as
 a change. Clearing the proposal limit restores the default limit.
 
-`sm config cleanup` lists saved matches to present and historical policy defaults
-beside current defaults, including read-only matches. Include the two retired
-timer names. Keep earlier values in
-`policy_cleanup.EARLIER_DEFAULTS`. Listing performs no writes or catalog calls.
-Use `sm config cleanup --if-current REVISION --remove KEY [--remove KEY ...]`
-to clear a selection. Recheck the list and its revision under the config lock,
-reject stale or unlisted keys and commit all selected clears together. Preserve
-other settings and comments. Report the need for `sm install-launchd` on timer
-clears. The chief can list through the read socket and must use the approved
-settings tool on Justin’s explicit word to clear any selection. During upgrade
-use an exclusive per-instance marker to mention the command at most once when
-there are matches. Never prompt or clear matches as part of upgrade.
-
 | When edits take effect | Settings |
 | --- | --- |
-| Automatic hosted reload when idle, or terminal launch or resume | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets an optional idle timeout for a detached chief host. |
-| Next terminal chief launch or resume | `policy.chief_live_notices` selects live channels. The hosted chief always uses prompt catch-ups. |
+| Automatic hosted reload when idle, or terminal launch or resume | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
 | Next interactive research thread | Open reads the thread model, effort, unattended timeout and saved service tier. Existing threads keep their settings. |
 | Next background question | Use `policy.research_agent` unless the local Chief names the agent. `policy.auto_answer_questions` applies on receipt and before starting an outside question. |
@@ -5343,8 +5303,6 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
 - `[policy].chief_permission_mode` accepts `auto` (the default even when the key is absent) or `manual`. Choose **Starting permission mode** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_permission_mode manual`. Omit the value to read it. Changing modes within Claude Code affects only that session.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
-- `[policy].chief_live_notices` is a boolean, default false. Choose **Live notices in the terminal** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_live_notices true` to let the terminal chief receive live notices. Set it to `false` for [prompt catch-ups](#chief-catch-up). No server restart is required.
-- `[policy].chief_idle_seconds` defaults to `"off"`. Saved positive whole seconds apply until changed. Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>` or use `--clear` to inherit the default.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. It counts only ordinary hand-offs. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer. A whole command overrides the built-in launch for that role.
@@ -5354,7 +5312,7 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - Each `[implementer.overrides.<key>]` table stores a `value` and absolute `until`. Read the override strictly before expiry and the saved value thereafter. A replacement override keeps the saved value. Show effective settings in `config_view.implementer` and deadlines and fallback values in `config_view.implementer_overrides`.
 - A plain set through an implementer key replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with syntax and guide checks, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for a missing service tier. The flag accepts the chief permission mode, live notices, shell and idle settings, role settings, shaper rules and hold defaults, merge policy, hand-off lane count, service runbook, and both implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for a missing service tier. The flag accepts the chief permission mode and shell access, role settings, shaper rules and hold defaults, merge policy, hand-off lane count, service runbook, and both implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -5418,7 +5376,7 @@ same nonblocking instance lock as the terminal command, records the start
 and returns the action and start `seq` to the caller. A busy lock refuses the
 request immediately. Fetch, build, pre-deploy steps, restart, health checks
 and recovery run outside the MCP call and outside database transactions.
-The worker holds the lock through notification and cleanup. Service events
+The worker holds the lock through cleanup. Service events
 never wake the shaper.
 
 The worker records `service_deploy_started`, `service_restart_started` or
@@ -5490,8 +5448,8 @@ Service events use subject `service` and require no index table. The latest
 successful deploy or rollback names the confirmed release and its predecessor.
 Failure events name the step and reason. The chief's status and both CLI status
 formats read the last deploy and latest service event directly from the log.
-A failure or automatic rollback marks the service as needing attention and
-runs `policy.notify_command`. Project output stays in the service log.
+A failure or automatic rollback marks the service as needing attention.
+Project output stays in the service log.
 
 ### Processes (launchd, in `ops/launchd/`)
 
@@ -5518,8 +5476,8 @@ the Mac app and [authorized devices](#chief-chat-over-https) in this instance.
 At desktop login and every five seconds, the project's `sm serve` checks
 whether the installed host needs a restart. The check uses the private
 `chief-end.json` or, after a crash, `chief-current.json`. Require a hosted
-session and stream UUID, a known `deliberate_stop: false` and no timeout
-expiry or exhausted retries. Never select a conversation from Claude history.
+session and stream UUID, a known `deliberate_stop: false` and remaining restart
+attempts. Never select a conversation from Claude history.
 Skip the check while upgrade is pending or the lifetime lock is busy.
 
 Under the lifetime lock, reserve one attempt by atomically writing the pair,
@@ -5546,13 +5504,13 @@ A request to resume a different conversation while the host is running
 fails without taking over.
 `--reattach` only connects to an existing session. `--status` returns JSON with
 the running state, readiness, host's launch-time `sm_version`, conversation and stream UUIDs,
-attachment state, turn activity, pending request count and seconds on the detached
-idle clock. For a host without a version field the relay looks up the session's
+attachment state, turn activity and pending request count.
+For a host without a version field the relay looks up the session's
 launch diagnostics. With no host the SSH relay reports `running: false` and
 includes the last end record from `chief-end.json` if present, falling back
 to the UUIDs left in `chief-current.json` after a crash. Stopped status
 signals `restarting: true` when the mini will restore the conversation.
-Status never starts a conversation, takes over or extends the deadline.
+Status never starts a conversation or takes over.
 A running host can advertise `if_detached: true`. The optional `--if-detached`
 flag on `--reattach` or a resume with both UUIDs adds that field to the protocol 3 request. The host checks
 for an existing writer without yielding before assignment. An occupied stream
@@ -5649,8 +5607,8 @@ a partial record. Keep the launch settings and checkout evidence unchanged.
 The host fingerprints the launch it gives the SDK. The fingerprint includes the sm,
 rendered guidance and chief tool versions, model, effort, starting permission mode, agent definitions,
 allowed tools, hooks, permissions, attachment grants, shell sandbox, MCP endpoint,
-role credentials used for authentication and redaction, configured base branch and
-detached idle timeout. The digest stays in memory. The shared launch builder takes
+role credentials used for authentication and redaction, and configured base branch.
+The digest stays in memory. The shared launch builder takes
 it before adding boot diagnostics, checkout revision, scratch paths or the read socket.
 New launch settings that change the generated tools, sandbox or grants participate
 automatically. A merge, a new scratch path or an unrelated policy edit leaves it unchanged.
@@ -5725,12 +5683,8 @@ changes turn or approval state, or advances `--after`. A reset keeps the loaded
 prefix. A confirmed handover continues from the app's existing back cursor so
 the previous host's live turns cannot also arrive as history.
 
-EOF or loss of the relay or device stream detaches. A detached host starts the idle clock when
-no turn is running or a permission is waiting. By default it can stay that way indefinitely,
-including while a pending approval blocks a reload. Only a positive saved
-`policy.chief_idle_seconds` arms a deadline. Reattaching cancels it.
-Expiry records `reason="idle"` and leaves the host down until a client resumes it.
-A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
+EOF or loss of the relay or device stream detaches. The host stays up indefinitely,
+including while a pending approval blocks a reload. A `stop` frame, Claude exit or error
 ends the host. It denies pending approvals, closes the SDK, releases the conversation
 lock and launch resources, removes the socket and reports `ended`. For status
 and reconnect, the chief host writes the last stream and conversation UUIDs
@@ -5753,7 +5707,7 @@ lock. The first accepted launch consumes the record, including a manual launch.
 The successor retains `continued_from` for that pair so a racing attachment
 can continue even after the record disappears. The host uses
 the ordinary resume path with current settings, guidance, tools and authentication
-checks. A Stop, timeout, error or crash never authorizes a handover.
+checks. A Stop, error or crash never authorizes a handover.
 
 ### Agent configuration
 
@@ -5772,7 +5726,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - For writable dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback, check fixes and rebase turns, and to external implementers such as `codex exec` and `claude -p`.
 - Codex app-server hand-off kickoffs, automatic check fixes, open PR feedback and rebases where the agent pushes direct the agent to use `gh` for GitHub work. The GitHub connector requires approval during the turn.
-- **Runs that end without a PR.** Outside a [Codex check-in](#codex-check-ins), when a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
+- **Runs that end without a PR.** Outside a [Codex check-in](#codex-check-ins), when a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked`. For an attached stop, the recorded question contains the plan and questions. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
 - Headless Claude runs use `--output-format json`. Codex app-server runs use token usage notifications. Each run's exit, duration, tokens and available cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/.shell/` and `chief-code/` launch directories under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces a `run_recorded` event with role `chief` for each consecutive set of matching settings. Match the session and message timestamp to the launch diagnostics for the requested model and effort. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
@@ -5787,7 +5741,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - The chief host (`sm chief-host`) uses the same launch preparation, working directory, strict MCP configuration,
   empty settings sources, hooks, shell socket, agent definitions, tool grants and model
   as `sm chief`. It passes the installed Claude executable to the Python Agent SDK and
-  appends the chief guidance to the `claude_code` preset. The host always uses prompt catch-ups and omits the development channel.
+  appends the chief guidance to the `claude_code` preset.
 - On every fresh, `--continue` and `--resume` launch, with or without shell access,
   sm passes the starting mode explicitly through `--permission-mode` in Terminal and
   `permission_mode` in the Agent SDK. Use `auto` for auto and `default` for manual.
@@ -5814,7 +5768,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   Other approval requests show the command or tool and the SDK's decision reason or description.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
-  session UUID, launch kind, resume selection, channel flag, `requested_permission_mode`
+  session UUID, launch kind, resume selection, `requested_permission_mode`
   in sm's vocabulary and effective `allow_bash` value after any launch override.
   Claude Code can fall back to manual after sm records the request.
   `running_session_check` records `running`, `not_running`, `unknown` or `not_checked`
@@ -5946,7 +5900,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   including uv's minor-version alias. Keep neighboring versions and other
   tools outside the grant.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
-  `efforts`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config`, `config KEY` and `config cleanup`.
+  `efforts`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config` and `config KEY`.
   The launcher validates every request, including those sent directly by
   project code. It runs the installed CLI for the fixed instance, redacts
   role tokens in the response and preserves the usual CLI history with
@@ -6037,23 +5991,10 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   and reports the result when it arrives. It can wait in the Agent call when the answer
   is needed immediately, or cancel a background task with `TaskStop`. The investigator's
   tool list, working-directory limits and PreToolUse guards apply in the background.
-- Terminal and Mac chats use [prompt catch-up](#chief-catch-up) by default. For an attached
+- Terminal and Mac chats use [prompt catch-up](#chief-catch-up). For an attached
   plan the terminal chief gives Justin `sm -i <project> attach <handle>`. The hosted
   chief points to the packet in Work. Only Justin can authorize a decision or reply.
-- Opting into terminal live notices limits the prompt hook to Chief activity for that launch.
-  The launcher enables the sm development channel and sends `X-SM-Channel: chief`
-  on its authenticated `/mcp` connection. The server reads committed events on a
-  nonblocking FIFO wake. Each stream starts at the current event sequence.
-  It groups decisions made since connection at shaper exit and sends fixed labels for merges, blocked
-  hand-offs, ready plans, PR feedback outcomes, new check failures after merge, answered research, interactive
-  results, service outcomes and due syncs. Include generated references, safe
-  first-turn failure reasons and service steps, keeping logs and reply text private.
-  Service failures and automatic recovery share a notice. For a UUID launch,
-  `X-SM-Conversation` identifies which live event sequences to skip if that
-  conversation switches back to prompt catch-up. Record only completed sends.
-  The stream cannot acknowledge what Claude processed. If disconnected, check
-  `status` for gaps. With the same endpoint and token, Claude Code reopens
-  the stream after a server restart. If tools stay disconnected, the terminal
+- If tools stay disconnected after a server restart, the terminal
   chief asks Justin to exit and run `sm -i <project> chief --continue`. The
   hosted chief reports the connection problem in the app. Neither exits itself.
 - The chief enables and pre-allows `WebSearch` and `WebFetch` for outside facts the code
@@ -6131,6 +6072,5 @@ Build in this order; each milestone ends with its check passing.
 
 Settle these as real use shows the answer.
 
-- Should proposals waiting for a decision also use `notify_command`, or only blocked runs?
 - When the implementer fails a packet twice, does it go back to the shaper as a tension, or straight to you?
 - How do headless `claude -p` runs authenticate under launchd (a long-lived token from `claude setup-token`, or a logged-in CLI)?
