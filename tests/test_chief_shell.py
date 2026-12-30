@@ -171,7 +171,6 @@ def test_shell_settings_and_read_scope(instance, repo, monkeypatch):
     if repo:
         cfg.project.update(repo_path=str(home.parent / "main checkout"), worktree_root=str(home.parent / "packets"))
     monkeypatch.setenv("GITHUB_TOKEN", "secret-argument")
-    cfg.policy["notify_command"] = ["example", "secret-argument"]
     cfg.agents["shaper"] = ["example", "secret-argument"]
     rex = Path.home() / "Library/Application Support/rex/uploads"
     rex.mkdir(parents=True)
@@ -467,9 +466,7 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
         assert "policy.chief_shell = true" in settings and "policy.chief_permission_mode = auto" in settings
         assert cli.main(["-i", "demo", "config", "policy.handoff_lanes", "2"]) == 0
         assert sm("--instance=dem", "config", "policy.handoff_lanes") == "policy.handoff_lanes = 2 (saved)\n"
-        assert "No saved policy" in sm("config", "cleanup")
-        for args in (("config", "cleanup", "--remove", "policy.handoff_lanes"),
-                     ("mcp-config", "chief"), ("call", "status", "--role", "shaper"), ("-i", "other", "status"),
+        for args in (("mcp-config", "chief"), ("call", "status", "--role", "shaper"), ("-i", "other", "status"),
                      ("-i", "del", "status"), ("-i", "d", "status"), ("add", "idea"), ("init", "demo", "--force"),
                      ("call", "pr_read"), ("config", "policy.chief_shell", "false"), ("decide", "hx", "go")):
             assert "chief shell" in sm(*args, code=2)
@@ -570,9 +567,7 @@ for line in sys.stdin:
             assert await run(key, "3") == f"{key} = 3 (saved)\n"
             assert "review" in await run("merge_policy", "auto", code=1)
             assert "not managed" in await run(key, "1", "--restart", code=1)
-            listing = await run("cleanup")
-            revision = listing.split("--if-current ")[1].split()[0]
-            assert "1 (default)" in await run("cleanup", "--if-current", revision, "--remove", key)
+            assert "1 (default)" in await run(key, "--clear")
             assert "handoff_lanes" not in config.load(path).saved_policy
             assert await run("merge_policy", "auto") == "project.merge_policy = auto\n"
             assert not command_log.recent(other, None, 20)

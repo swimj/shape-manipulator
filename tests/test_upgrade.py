@@ -376,21 +376,26 @@ def test_upgrade_provisions_legacy_reviewer_job_and_private_token(launchctl):
     assert config.load(path).tokens == tokens
 
 
-def test_notice_once_per_instance_leaves_policy_untouched(monkeypatch, capsys):
+def test_upgrade_preserves_retired_settings_and_replays_old_events(monkeypatch, capsys):
     monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
-    originals = {}
-    for name in ("one", "two", "fresh"):
-        path = config.root() / name / "config.toml"
-        config.init(path, project_name=name)
-        with config.edit_config(path) as doc:
-            doc["agents"] = {"implementer": ["custom"]}
-            if name != "fresh":
-                doc["policy"].update(shaper_interval_hours=3, notify_command=["secret"])
-        originals[path] = path.read_bytes()
-    for attempt in range(2):
-        assert cli.main(["upgrade", "--finish"]) == 0
-        output = capsys.readouterr().out
-        for name in ("one", "two"):
-            assert output.count(f"sm -i {name} config cleanup") == 1 - attempt
-        assert "secret" not in output and "fresh config cleanup" not in output
-        assert all(path.read_bytes() == data for path, data in originals.items())
+    path = config.root() / "demo" / "config.toml"
+    cfg, _ = config.init(path, project_name="demo")
+    with config.edit_config(path) as doc:
+        doc["policy"].update(chief_live_notices=True, chief_idle_seconds=60, notify_command=["private-command"])
+    saved = config.load(path).saved_policy
+    with closing(Store(cfg.db_path)) as store:
+        store.append("item_added", subject="idea", actor="human:chief", payload={"text": "Later"})
+        hold = store.append("item_held", subject="idea", actor="human:chief",
+                            payload={"reason": "Wait", "revisit_at": "2030-01-01T12:00:00Z"})
+        store.append("hold_review_requested", actor="system:upgrade", subject="intake",
+                     payload={"explicit_seqs": [hold.seq], "hold_seqs": []})
+        store.append("shaper_input_measured", actor="shaper:old", subject="old", payload={"wiki_bytes": 42})
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert config.load(path).saved_policy == saved
+    assert cli.main(["-i", "demo", "config", "--json"]) == 0
+    output = capsys.readouterr().out
+    assert "private-command" not in output and not any(key in output for key in saved)
+    assert cli.main(["-i", "demo", "rebuild-index"]) == 0
+    assert cli.main(["-i", "demo", "verify"]) == 0
+    with closing(Store(cfg.db_path)) as store:
+        assert store.query_one("SELECT revisit_kind FROM items WHERE id='idea'")[0] == "explicit"

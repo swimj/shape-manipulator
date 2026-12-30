@@ -15,9 +15,6 @@ or the relevant area doc when it is built.
   shipped. It should open a tension ("pkt_X may have been premature: itm_Y looks like it redoes
   it") for Justin to confirm (then the chief logs the intervention) or dismiss. Logging stays
   Justin's call.
-- **Notifications beyond blocked runs.** `notify_command` fires for blocked runs only. Decide
-  whether proposals awaiting a decision, failures and merges should notify too, and pick a default
-  (for example ntfy).
 - **Shaper token budget.** Token usage per run is now recorded (`sm runs`, `status`). Next: watch
   how the shaper's cost grows with intake and wiki size, and decide whether it needs a budget or
   cheaper context (for example only new events plus summaries).

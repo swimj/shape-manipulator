@@ -16,7 +16,7 @@ from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane
 from . import check_fix, checkins, chief_copy, implementer, launchd, merge_completion, pr_feedback
-from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
+from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs,
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
 from .restack import PRIdentityChanged, Restack, pending
@@ -356,8 +356,6 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd) -> 
             notes.append(note)
             if packet["state"] in ("blocked", "running"):
                 finished.append(pid)
-            if kind == "pr_merge_blocked":
-                notify_merge_blocked(cfg, packet, payload)
             wake_dispatcher |= wake
     for pid, pr in checks.items():
         try:

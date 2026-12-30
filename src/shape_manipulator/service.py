@@ -291,7 +291,7 @@ class Service:
             except Exception as exc:
                 if not ready.done():
                     ready.set_exception(exc)
-                elif not isinstance(exc, ServiceError):  # _failed already recorded and notified
+                elif not isinstance(exc, ServiceError):  # _failed already recorded the failure
                     logging.getLogger(__name__).exception("Service worker failed")
 
         Thread(target=run, name=f"service-{action}", daemon=False).start()
@@ -320,7 +320,6 @@ class Service:
                     message += f" · automatically rolled back to {details['release']}"
                 else:
                     message += " · no prior release, stopped"
-        agents.notify(self.cfg, f"{self.cfg.name}: service needs you", message)
         return ServiceError(message)
 
     def _apply(self, action: str, commit: str | None, log: BinaryIO, ready: Future[dict] | None) -> dict:

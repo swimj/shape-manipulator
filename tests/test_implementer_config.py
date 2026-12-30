@@ -669,7 +669,6 @@ def test_public_config_read_only_and_redacted(catalog, capsys):
     with config.edit_config(path) as doc:
         doc.setdefault("agents", {})["shaper"] = ["claude", "--mcp-config", "private-mcp", "--model", token]
         doc["agents"]["implementer"] = ["private-harness", "--secret", "private-argv"]
-        doc.setdefault("policy", {})["notify_command"] = ["private-webhook"]
         doc["implementer"] = {"model": token}
         doc["routes"] = {"small": {"model": "sk-1234567890123456789", "reasoning_effort": "low"}}
         doc["project"]["repo_path"] = "https://private@repo"
@@ -699,7 +698,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     groups = view["groups"]
     assert [group["title"] for group in groups] == [
         "Hand-offs and implementers", "Chief", "Shaper", "Managed service", "Wiki",
-        "Lessons and research", "Harvest and dispatch", "Project", "Server and notifications",
+        "Lessons and research", "Harvest and dispatch", "Project", "Server",
     ]
     for group in groups:
         assert group["description"].strip() and len(group["description"].splitlines()) == 1
@@ -738,7 +737,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "timer_seconds.complete-merges", "timer_seconds.check-merges", "timer_seconds.collect"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
          "project.context_path"],
-        ["server.host", "server.port", "server.db_path", "policy.notify_command_configured"],
+        ["server.host", "server.port", "server.db_path"],
     ]
 
 

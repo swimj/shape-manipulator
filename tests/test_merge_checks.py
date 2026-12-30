@@ -32,7 +32,7 @@ class GitHub:
     def __init__(self, world):
         self.cfg, self.core, self.home, _ = world
         self.db = self.core.store
-        self.runs, self.statuses, self.calls, self.notifications = {}, {}, [], []
+        self.runs, self.statuses, self.calls = {}, {}, []
         self.tip, self.later, self.denied = BASE, True, ""
         self.pull = None
 
@@ -84,7 +84,6 @@ class GitHub:
 def gh(world, monkeypatch):
     gh = GitHub(world)
     monkeypatch.setattr(pr_checks._GitHub, "get", lambda reader, path: gh.get(path))
-    monkeypatch.setattr(agents, "notify", lambda cfg, title, body: gh.notifications.append(body))
     return gh
 
 
@@ -118,9 +117,6 @@ def test_harvest_pins_heads_and_job_survives_restart(gh, execution, policy, caps
         restarted.rebuild_index()
         merge_checks.run_once(gh.cfg, restarted, gh.home)
         assert not restarted.verify()
-    alert, = gh.notifications
-    for value in (packet["handle"], "mac tests", "PR #1", LINK, URL+"1"):
-        assert value in alert
     page = gh.page(after)
     notice, = page["notices"]
     assert page["needs_you"] == [notice] and page["waiting_seqs"] == [seq]
@@ -128,7 +124,6 @@ def test_harvest_pins_heads_and_job_survives_restart(gh, execution, policy, caps
     assert "mac tests" in notice["line"] and "PR #1" in notice["line"]
     assert gh.page(seq)["needs_you"] == [notice] and not gh.page(seq)["notices"]
     assert "Check failed after merge" in chief_digest.digest(gh.db.conn, after, gh.db.max_seq(), "chat")
-    assert chief_events.notices(gh.db, after, gh.db.max_seq()) == [f"sm event. Check failed after merge: {packet['handle']}."]
     assert cli.main(["status"]) == 0
     board = capsys.readouterr().out
     assert "mac tests" in board and LINK in board and f"dismiss-check {seq}" in board
@@ -150,8 +145,6 @@ def test_stack_one_notice_prior_evidence_and_external_recovery(gh):
     gh.poll()
     gh.poll()
     assert len(gh.db.events(kinds=["merge_check_failed"])) == 3
-    alert, = gh.notifications
-    assert "PR #1" in alert and "earlier change" in alert
     failure, = gh.failures()
     assert failure["occurrences"] == 3 and failure["prior_failure"] == HEAD
     assert "Already failing on main" in failure["detail"]
@@ -161,7 +154,7 @@ def test_stack_one_notice_prior_evidence_and_external_recovery(gh):
     gh.tip = "e"*40
     gh.runs[gh.tip] = [run("success", app="other"), run("failure", name="unrelated")]
     gh.poll()
-    assert gh.failures() and len(gh.notifications) == 1
+    assert gh.failures()
     gh.runs[gh.tip] = [run("success"), run("failure", name="unrelated")]
     gh.later = False
     gh.poll()
@@ -169,14 +162,13 @@ def test_stack_one_notice_prior_evidence_and_external_recovery(gh):
     gh.later = True
     gh.poll()
     assert not gh.failures() and not gh.page()["needs_you"]
-    assert len(gh.notifications) == 1
 
 
 def test_already_failing_before_first_packet_is_quiet(gh):
     gh.merge(target())
     gh.runs[BEFORE] = gh.runs[BASE] = [run()]
     gh.poll()
-    assert not gh.notifications and not gh.page()["waiting_seqs"]
+    assert not gh.page()["waiting_seqs"]
     failure, = gh.failures()
     assert failure["prior_failure"] == BEFORE and "Already failing" in gh.page()["needs_you"][0]["detail"]
 
@@ -207,7 +199,7 @@ def test_delayed_base_only_status_dismiss_and_never_rediscover(gh, cli_dismiss):
         gh.core.merge_check_dismiss(CHIEF, seq)
     gh.db.rebuild_index()
     gh.poll()
-    assert not gh.failures() and not gh.page()["needs_you"] and len(gh.notifications) == 1
+    assert not gh.failures() and not gh.page()["needs_you"]
     assert len(gh.db.events(kinds=["merge_check_failed"])) == 1
 
 
@@ -220,7 +212,7 @@ def test_terminal_results_and_empty_grace_stop(gh):
     assert gh.calls and not any(HEAD in c for c in gh.calls)
     gh.calls.clear()
     gh.poll()
-    assert not gh.calls and not gh.failures() and not gh.notifications
+    assert not gh.calls and not gh.failures()
 
 
 def test_no_ci_stops_both_sides_without_a_notice(gh):
@@ -230,7 +222,7 @@ def test_no_ci_stops_both_sides_without_a_notice(gh):
     gh.poll(now=datetime.now(UTC) + merge_checks.DISCOVERY)
     gh.calls.clear()
     gh.poll()
-    assert not gh.calls and not gh.failures() and not gh.notifications
+    assert not gh.calls and not gh.failures()
 
 
 def test_other_target_needs_parent_and_base_ancestry(gh):
@@ -243,12 +235,12 @@ def test_other_target_needs_parent_and_base_ancestry(gh):
     gh.denied = ""
     gh.later = False
     gh.poll()
-    assert not gh.failures() and not gh.notifications
+    assert not gh.failures()
     gh.later = True
     gh.runs[BEFORE] = [run()]
     gh.poll()
     failure, = gh.failures()
-    assert failure["prior_failure"] == BEFORE and not gh.notifications
+    assert failure["prior_failure"] == BEFORE
 
 
 def test_missing_permissions_partial_pages_and_pending_limit(gh):
@@ -285,11 +277,11 @@ def test_multiple_prs_redaction_and_missing_merge_evidence(gh, monkeypatch):
     gh.runs[BASE] = [run(name="bad\n\x1b top-secret", link="javascript:bad")]
     gh.runs[TIP] = [run(name="other", link="https://ci.test/top-secret")]
     gh.poll()
-    assert len(gh.failures()) == len(gh.notifications) == 2
+    assert len(gh.failures()) == 2
     for failure in gh.failures():
         assert failure["link"] == "https://github.com/o/demo/commit/" + failure["sha"]
         assert failure["name"].isprintable()
-    for text in [str(gh.db.events()), str(gh.notifications), str(gh.page())]:
+    for text in [str(gh.db.events()), str(gh.page())]:
         assert "top-secret" not in text and "javascript:" not in text and "[redacted]" in text
 
 
@@ -320,7 +312,7 @@ def test_failure_on_head_during_base_outage_and_rerun_during_outage(gh):
     gh.runs[HEAD] = [run()]
     gh.denied = BASE + "/check-runs"
     gh.poll()
-    assert len(gh.notifications) == 1 and gh.failures()[0]["side"] == "head"
+    assert gh.failures()[0]["side"] == "head"
     gh.runs[HEAD] = [run("success")]
     gh.poll()
     assert not gh.failures()
@@ -339,8 +331,6 @@ def test_reversed_harvest_order_still_announces_first_new_failure(gh):
     gh.runs[TIP] = gh.runs[BASE] = [run()]
     gh.poll()
     gh.poll()
-    alert, = gh.notifications
-    assert "PR #1" in alert
     failure, = gh.failures()
     assert failure["occurrences"] == 2 and gh.page()["waiting_seqs"] == [failure["seq"]]
     assert len(gh.page()["needs_you"]) == 1
@@ -352,7 +342,7 @@ def test_head_and_base_share_notice_but_need_success_on_each(gh):
     gh.poll()
     failure, = gh.failures()
     assert failure["side"] == "base" and failure["occurrences"] == 2
-    assert len(gh.notifications) == 1 and len(gh.page()["needs_you"]) == 1
+    assert len(gh.page()["needs_you"]) == 1
     gh.runs[HEAD] = [run("success")]
     gh.poll()
     assert gh.failures()[0]["sha"] == BASE
@@ -387,7 +377,6 @@ def test_passing_rerun_on_later_landing_clears_the_stack_after_tip_moves(gh):
     gh.runs[TIP] = [run("success")]
     gh.poll()
     assert not gh.failures() and not gh.page()["needs_you"]
-    assert len(gh.notifications) == 1
 
 
 def test_intervening_green_push_allows_a_new_alert(gh):
@@ -403,4 +392,3 @@ def test_intervening_green_push_allows_a_new_alert(gh):
     gh.poll()
     reopened, = gh.failures()
     assert reopened["seq"] > original["seq"] and reopened["sha"] == TIP
-    assert len(gh.notifications) == 2

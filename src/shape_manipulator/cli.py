@@ -1430,10 +1430,9 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 def _config_key(key: str) -> str:
-    if key in ("cleanup", "merge_policy"):
+    if key == "merge_policy":
         return key
-    if key == "policy.notify_command_configured" or (
-            key.startswith("policy.") and key[7:] in config.DEFAULT_POLICY and key != "policy.notify_command"):
+    if key.startswith("policy.") and key[7:] in config.DEFAULT_POLICY:
         return key
     if key in EDITABLE:
         return key
@@ -1668,76 +1667,14 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     return _apply_config_changes(args, [home], [home] if changed else [])
 
 
-def _cleanup(args: argparse.Namespace, home: Path) -> int:
-    from . import policy_cleanup
-    from .settings_batch import stage_batch
-
-    if (args.value is not None or args.all_instances or args.json or args.batch is not None
-            or args.restart or args.offline or args.clear or args.clear_override
-            or args.until is not None or args.effort is not None
-            or bool(args.remove) != (args.if_current is not None)):
-        return _failure(args, 2, "Use sm config cleanup alone or with --if-current REVISION and --remove KEY.")
-    class CleanupError(ValueError):
-        """Safe to show without including private TOML parser diagnostics."""
-
-    path = home / "config.toml"
-    try:
-        if not args.remove:
-            rows = policy_cleanup.candidates(config.load(path))
-            if not rows:
-                print("No saved policy settings match known defaults.")
-                return 0
-            width = max(map(len, rows))
-            saved_width = max(len("Saved"), *(len(saved) for saved, _ in rows.values()))
-            print(f"{'Setting':<{width}}   {'Saved':<{saved_width}}   Current default")
-            for key, (saved, default) in rows.items():
-                print(f"{key:<{width}}   {saved:<{saved_width}}   {default}")
-            print("Repeat --remove for each key you want to clear.")
-            command = "sm" if os.environ.get("SM_HOME") else f"sm -i {shlex.quote(home.name)}"
-            print(f"{command} config cleanup --if-current {policy_cleanup.revision(home, rows)} --remove KEY")
-            return 0
-        with config.edit_config(path) as doc:
-            cfg = config.from_document(path, doc.unwrap())
-            rows = policy_cleanup.candidates(cfg)
-            if args.if_current != policy_cleanup.revision(home, rows):
-                raise CleanupError("The list changed. Review sm config cleanup again.")
-            if not set(args.remove) <= rows.keys():
-                raise CleanupError("Only keys listed by sm config cleanup can be removed.")
-            args._edits = edits = {key: {"clear": True} for key in args.remove}
-            try:
-                stage_batch(doc, cfg, home, edits)
-                staged = config.from_document(path, doc.unwrap())
-            except ValueError as exc:
-                raise CleanupError(validation_message(cfg, exc)) from None
-    except CleanupError as exc:
-        return _failure(args, 1, exc, "instance settings: ")
-    except (Exception, SystemExit):
-        return _failure(args, 1, "Could not review or clear policy settings. Check config.toml on the mini.")
-    defaults = staged.policy_defaults()
-    for key in edits:
-        name = key[7:]
-        if name not in defaults:
-            print(f"{key} removed (retired)")
-        else:
-            public = "policy.notify_command_configured" if name == "notify_command" else key
-            print(f"{public} = {policy_label(staged, public)}")
-    if policy_cleanup.LAUNCHD_KEYS.intersection(edits):
-        print("Refresh the schedule with sm install-launchd.")
-    return _apply_config_changes(args, [home], [home])
-
-
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
     chief = command_log.from_chief()
     if chief and args.all_instances:
         return _failure(args, 2, "The chief shell can only use its own instance")
-    if args.key == "cleanup":
-        return _cleanup(args, config.home())
-    if args.remove:
-        return _failure(args, 2, "--remove requires config cleanup")
     if args.key and args.key.startswith("policy.") and args.key not in EDITABLE and (args.value is not None or args.clear):
-        return _failure(args, 2, "Read-only policy setting. Review matching defaults with sm config cleanup.")
+        return _failure(args, 2, "Read-only policy setting.")
     implementer_key = args.key and args.key.startswith("implementer.")
     if args.catalog and not args.json:
         return _failure(args, 2, "--catalog requires --json", "error: ")
@@ -1791,7 +1728,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"project.merge_policy = {cfg.merge_policy}")
             for name in config.DEFAULT_POLICY:
                 if "policy." + name not in config.ROLE_KEYS:
-                    policy_key = "policy.notify_command_configured" if name == "notify_command" else "policy." + name
+                    policy_key = "policy." + name
                     print(f"{policy_key} = {policy_label(cfg, policy_key)}")
             for role in config.ROLE_DEFAULTS:
                 if cfg.custom(role):
@@ -2336,10 +2273,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog += ("\n\nPolicy values show (default) or (saved), even when equal. Use KEY --clear to inherit again.\n"
                  "Setting policy.max_pending_proposals or policy.max_hands_on to none removes the limit. Clearing restores the default.\n"
-                 "sm config cleanup lists saved current and earlier defaults, including read-only settings.\n"
-                 "sm config cleanup --if-current REVISION --remove KEY [--remove KEY ...] clears only your picks.\n"
                  "Run sm install-launchd after clearing a launchd interval.")
-    p.add_argument("--remove", action="append", metavar="KEY", help="clear a listed config cleanup key (repeatable)")
     p.epilog += "\n\nWhen changes take effect\n" + "\n".join(
         f"  {key}  {note}" for key, note in EDITABLE.items())
     p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")
@@ -2665,8 +2599,6 @@ def main(argv: list[str] | None = None) -> int:
     except config.InstanceError as exc:
         return _failure(args, 2, exc, "error: ")
     if args.command == "worktree-cleanup" and args.preview:
-        return _run(args)
-    if args.command == "config" and args.key == "cleanup" and not args.remove:
         return _run(args)
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):
         return _run(args)

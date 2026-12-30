@@ -39,8 +39,6 @@ def public_identifier(cfg: config.Config, value: Any, pattern: str = r"[\w./+~-]
 
 
 def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | str | None:
-    if key == "notify_command_configured":
-        return bool(cfg.policy.get("notify_command"))
     if pair := config.ROLE_KEYS.get("policy." + key):
         role, field = pair
         return getattr(cfg.role_settings(role), field)
@@ -50,8 +48,6 @@ def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | st
     if key == "chief_permission_mode":
         return public_identifier(cfg, value)
     if key in ("max_pending_proposals", "max_hands_on") and value == "none":
-        return value
-    if key == "chief_idle_seconds" and value == "off":
         return value
     return value if type(value) in (int, float, bool) else "[redacted]"
 
@@ -84,8 +80,7 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
     agents = {"implementer": agent(cfg.agents["implementer"])}
     for role in config.ROLE_DEFAULTS:
         agents[role] = {"harness": "custom"} if cfg.custom(role) else vars(cfg.role_settings(role))
-    sources = {"notify_command_configured" if key == "notify_command" else key: cfg.policy_source(key)
-               for key in cfg.policy_defaults()}
+    sources = {key: cfg.policy_source(key) for key in cfg.policy_defaults()}
     policy = {key: public_policy_value(cfg, key) for key in sources
               if "policy." + key not in config.ROLE_KEYS or key == "research_agent"}
     pins = cfg.research_thread_pins()

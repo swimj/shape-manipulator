@@ -400,10 +400,6 @@ def _wake_after_merge(home: Path, wake_dispatcher: bool) -> None:
     launchd.kick_worker(home, "harvester")  # conflict sweep, stacks and Chief copy
 
 
-def notify_merge_blocked(cfg: Config, packet: dict, payload: dict) -> None:
-    agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {payload['reason']} {payload['pr_url']}")
-
-
 def _recover_guidance(cfg: Config, store: Store, instance_dir: Path, actor: str) -> None:
     """Under the dispatcher lock, retire orphaned turns and check missing acknowledgements."""
     runs_dir = instance_dir / "runs"
@@ -534,13 +530,9 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
             trace.unlink(missing_ok=True)
         if kind == "packet_merged":
             _wake_after_merge(instance_dir, wake)
-        if kind == "pr_merge_blocked":
-            notify_merge_blocked(cfg, packet, payload)
         if kind == "run_blocked" and payload.get("stop_reason") == "check_in":
-            return _notify_check_in(cfg, packet, payload["question"])
-        if kind == "run_blocked":
-            agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {_brief(payload['question'])}")
-        else:
+            return _check_in_message(cfg, packet, payload["question"])
+        if kind != "run_blocked":
             implementer.archive_finished_thread(cfg, store, instance_dir, pid)
         return f"{pid}: recovered {kind}"
     except (CommandError, OSError, AppServerError, ValueError, agents.LockBusy) as exc:
@@ -901,7 +893,6 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 waiting, failure = _checkout_failure(cfg, store, packet, actor, exc)
             if waiting:
                 raise _DispatchWait(packet["id"], failure) from exc
-            agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {failure}")
             return f"{packet['id']}: failed: {failure}"
 
     if not amendment:
@@ -1064,7 +1055,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 store.append("run_blocked", actor=actor, subject=packet["id"],
                              payload={"stop_reason": "check_in", "turn_id": packet["blocked_turn_id"],
                                       "question": question})
-            return _notify_check_in(cfg, packet, question)
+            return _check_in_message(cfg, packet, question)
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
     worktree: str | None = str(plan.cwd) if before is None else None
     try:
@@ -1139,12 +1130,11 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             return f"{packet['id']}: PR opened {payload['pr_url']}"
         if kind == "run_failed":
             return f"{packet['id']}: run failed: {payload['reason']}"
-        notify_merge_blocked(cfg, packet, payload)
         return f"{packet['id']}: needs you: {payload['reason']}"
     if wake_dispatcher:
         launchd.kick_dispatcher(instance_dir)
     if where.get("stop_reason") == "check_in":
-        return _notify_check_in(cfg, {**packet, "thread_id": result.thread_id}, question)
+        return _check_in_message(cfg, {**packet, "thread_id": result.thread_id}, question)
     if result.thread_id:
         join = cfg.attach_command(packet["handle"])
         next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"
@@ -1153,19 +1143,17 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     else:
         next_step = f"worktree unidentified. Link the PR with sm -i {cfg.name} link {packet['handle']} <pr>"
     message = f"{_brief(question)} ({next_step})"
-    agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {message}")
     return f"{packet['id']}: needs you: {message}"
 
 
-def _notify_check_in(cfg: Config, packet: dict | Row, question: str) -> str:
+def _check_in_message(cfg: Config, packet: dict | Row, question: str) -> str:
     info = checkins.details(dict(packet), cfg.name)
     message = f"{info['thread_title']} · {_brief(question)} · {info['link']} · {info['attach']}"
-    agents.notify(cfg, f"sm: {cfg.name} check-in", message)
     return f"{packet['id']}: check-in: {message}"
 
 
 def _brief(text: str, limit: int = 200) -> str:
-    """The last paragraph of an agent's message, shortened for a notification."""
+    """The last paragraph of an agent's message, shortened for display."""
     paragraphs = [p.strip() for p in text.strip().split("\n\n") if p.strip()]
     last = " ".join((paragraphs[-1] if paragraphs else text).split())
     return last if len(last) <= limit else last[: limit - 1] + "…"

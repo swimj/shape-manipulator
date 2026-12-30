@@ -87,7 +87,6 @@ THREAD_KEYS = {f"policy.research_thread_{field}": field for field in ("model", "
 
 DEFAULT_PORT = 8737
 
-# Record outgoing values in policy_cleanup.EARLIER_DEFAULTS.
 DEFAULT_POLICY: dict[str, Any] = {
     "research_agent": "codex",
     "auto_answer_questions": True,
@@ -112,10 +111,6 @@ DEFAULT_POLICY: dict[str, Any] = {
     "lesson_issue_repo": "swimj/shape-manipulator",
     # Check for a shaper wake after MCP writes. The minute timer checks independently.
     "shape_on_request": True,
-    # A command run when something needs Justin (a blocked run), e.g. a phone push:
-    #   notify_command = ["curl", "-s", "-H", "Title: {title}", "-d", "{message}", "https://ntfy.sh/<topic>"]
-    # Empty: no notification beyond the overview.
-    "notify_command": [],
 }
 
 # Verified against claude 2.1.326 and codex-cli 0.167.2; see docs/agent-cli.md.

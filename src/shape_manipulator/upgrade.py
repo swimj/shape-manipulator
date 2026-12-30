@@ -84,9 +84,6 @@ def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
     except (OSError, ValueError) as exc:
         print(f"{home.name}: could not load configuration: {exc}", file=sys.stderr)
         return 1
-    from .policy_cleanup import notice
-
-    notice(home, cfg)
     if warning := cfg.packet_choice({}).get("guide_warning"):
         print(f"{home.name}: {warning}", file=sys.stderr)
     failed = False

@@ -78,7 +78,6 @@ def test_chief_service_lifecycle_over_mcp(app, core):
         assert status["last_deploy"]["commit"] == broken and status["last_deploy"]["step"] == "health"
         assert "health check failed" in status["last_deploy"]["reason"]
         assert status["last_event"]["kind"] == "service_rolled_back" and status["last_event"]["automatic"]
-        assert "automatically rolled back" in app.notice.read_text()
         assert not agents.has_work(app.store, "shaper")
         assert app.store.verify() == []
 

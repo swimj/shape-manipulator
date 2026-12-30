@@ -411,19 +411,6 @@ def stop_message(result: RunResult, *, planning: bool = False) -> str:
     return final or f"the run ended (exit {result.exit_code}) without a message"
 
 
-def notify(cfg: Config, title: str, message: str) -> bool:
-    """Run the configured notify_command, if any. Never raises."""
-    argv = cfg.policy.get("notify_command") or []
-    if not argv:
-        return False
-    try:
-        subprocess.run([a.replace("{title}", title).replace("{message}", message) for a in argv],
-                       capture_output=True, timeout=30)
-        return True
-    except Exception:
-        return False
-
-
 def packet_task(packet: dict[str, Any], guidance: tuple[str, ...] = ()) -> str:
     """The brief, decision note and ordered kickoff guidance in Justin's words."""
     parts = [f"# {packet['title']}", "", packet["body_md"].strip()]

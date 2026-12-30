@@ -292,12 +292,11 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             row("project.context_path", "Project context folder"),
         ),
         group(
-            "Server and notifications",
-            "Restart sm serve to change its address or database. Workers read alert settings on launch.",
+            "Server",
+            "Restart sm serve to change its address or database.",
             row("server.host", "Server host", restart),
             row("server.port", "Server port", restart),
             row("server.db_path", "Database path", restart),
-            row("policy.notify_command_configured", "Notifications configured", "When a worker next starts."),
         ),
     ]
     defaults = cfg.policy_defaults()
@@ -323,5 +322,4 @@ def policy_label(cfg: config.Config, key: str) -> str:
     value = inspection.public_policy_value(cfg, name)
     if value == "custom":
         return value
-    raw = "notify_command" if name == "notify_command_configured" else name
-    return f"{display(value)} ({cfg.policy_source(raw)})"
+    return f"{display(value)} ({cfg.policy_source(name)})"

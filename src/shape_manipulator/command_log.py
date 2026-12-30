@@ -63,8 +63,6 @@ def _arguments(args: argparse.Namespace, code: int) -> dict:
         if args.command == "config" and key == "batch" and hasattr(args, "_edits"):
             result[key] = [_arguments(argparse.Namespace(command="config", key=name, **edit), code)
                            for name, edit in args._edits.items()]
-        elif args.command == "config" and key == "remove" and hasattr(args, "_edits"):
-            result[key] = list(args._edits)  # Only after matching public cleanup candidates.
         elif key in CHOICE_FIELDS.get(args.command, ()) or type(value) is bool or (numeric_option and value.bit_length() <= 63):
             result[key] = value
         elif args.command == "config" and key == "value" and value in PUBLIC_SETTINGS.get(args.key, ()):

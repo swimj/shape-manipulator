@@ -1,4 +1,4 @@
-"""Settings inheritance, source-sensitive writes and deliberate cleanup."""
+"""Settings inheritance and source-sensitive writes."""
 
 import json
 import tomllib
@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import adapters, chief_attach, cli, command_log, config, inspection, policy_cleanup
+from shape_manipulator import chief_attach, cli, command_log, config, inspection
 from shape_manipulator.settings_view import settings_view
 
 
@@ -37,8 +37,6 @@ def test_new_instances_inherit_and_saved_choices_survive(path, monkeypatch):
     monkeypatch.setitem(config.DEFAULT_POLICY, "shaper_quiet_minutes", 9)
     cfg = config.load(path)
     assert cfg.policy["shaper_quiet_minutes"] == 9 and cfg.policy["build_bias_hours"] == 4
-    monkeypatch.setitem(policy_cleanup.EARLIER_DEFAULTS, "build_bias_hours", (4,))
-    assert policy_cleanup.candidates(cfg) == {"policy.build_bias_hours": ("4", "12")}
     assert cli.main(["config", "policy.build_bias_hours", "--clear"]) == 0
     assert config.load(path).policy["build_bias_hours"] == 12
 
@@ -46,7 +44,7 @@ def test_new_instances_inherit_and_saved_choices_survive(path, monkeypatch):
 def test_sources_match_across_views(path, capsys, monkeypatch):
     with config.edit_config(path) as doc:
         doc["policy"].update(chief_model="opus", compactor_agent="codex", harvest_interval_seconds=60,
-                             notify_command=["secret"], unknown="secret")
+                             unknown="secret")
     monkeypatch.setenv(command_log.CALLER_ENV, "chief")
     public = inspection.public_config(path.parent)
     sources = public["policy_sources"]
@@ -57,7 +55,7 @@ def test_sources_match_across_views(path, capsys, monkeypatch):
             if row["key"].startswith("policy.") and row["key"] not in config.THREAD_KEYS}
     assert rows.keys() == sources.keys()
     for name, row in rows.items():
-        saved = name in {"chief_model", "compactor_agent", "harvest_interval_seconds", "notify_command_configured"}
+        saved = name in {"chief_model", "compactor_agent", "harvest_interval_seconds"}
         assert sources[name] == row["source"] == ("saved" if saved else "default")
         assert f"policy.{name} = {row['value']} ({row['source']})" in output
         assert ("defaultValue" in row) == bool(row.get("editable"))
@@ -123,61 +121,6 @@ def test_reset_research_preserves_other_field_and_validates(path, research_binar
     assert "no effort" in capsys.readouterr().err and path.read_bytes() == before
 
 
-def test_cleanup_requires_fresh_list_and_explicit_matching_keys(path, capsys, monkeypatch, research_binaries):
-    monkeypatch.setattr(adapters.codex, "models", lambda *_: {"gpt-6.3-astra": adapters.Model(("medium",), "medium")})
-    token = config.load(path).tokens["chief"]
-    with config.edit_config(path) as doc:
-        doc["policy"].update(shaper_interval_hours=3, shape_request_check_minutes=10, research_agent="claude",
-                             harvest_interval_seconds=60, chief_shell=False, sync_interval_days=7,
-                             research_thread_effort="high", private=token, notify_command=["secret", token])
-    before = path.read_bytes()
-    def listing():
-        assert cli.main(["config", "cleanup"]) == 0
-        result = capsys.readouterr()
-        assert token not in str(result) and "secret" not in str(result)
-        table = [" ".join(row.split()) for row in result.out.splitlines()]
-        assert "policy.shaper_interval_hours 3 24 (shaper_custodial_interval_hours)" in table
-        assert "policy.shape_request_check_minutes 10 retired" in table
-        assert "policy.harvest_interval_seconds 60 60" in table
-        assert "policy.research_agent" in result.out
-        for field in ("notify_command", "chief_shell", "research_thread", "private"):
-            assert field not in result.out
-        return result.out.split("--if-current ")[1].split()[0]
-    rev = listing()
-    assert path.read_bytes() == before and not (path.parent / command_log.FILENAME).exists()
-    with config.edit_config(path) as doc:
-        doc["policy"]["sync_interval_days"] = 8
-    before = path.read_bytes()
-    def remove(rev, key):
-        return cli.main(["config", "cleanup", "--if-current", rev, "--remove", "policy.harvest_interval_seconds",
-                         "--remove", key])
-    assert remove(rev, "policy.research_agent") == 1
-    assert remove(listing(), "policy.private") == 1
-    assert path.read_bytes() == before
-    assert remove(listing(), "policy.research_agent") == 0
-    out = capsys.readouterr().out
-    assert "sm install-launchd" in out and token not in out
-    expected = tomllib.loads(before.decode())["policy"]
-    del expected["harvest_interval_seconds"], expected["research_agent"]
-    assert config.load(path).saved_policy == expected
-    path.write_text("private = 'sensitive text' broken")
-    assert cli.main(["config", "cleanup"]) == 1
-    assert "sensitive" not in str(capsys.readouterr())
-
-
-def test_complete_copied_policy_can_be_released_offline(path):
-    with config.edit_config(path) as doc:
-        doc["policy"].update(config.DEFAULT_POLICY)
-    cfg = config.load(path)
-    rows = policy_cleanup.candidates(cfg)
-    assert rows.keys() == {"policy." + key for key in config.DEFAULT_POLICY}
-    args = ["config", "cleanup", "--if-current", policy_cleanup.revision(path.parent, rows)]
-    for key in rows:
-        args.extend(["--remove", key])
-    assert cli.main(args) == 0
-    assert not config.load(path).saved_policy and config.load(path).policy == cfg.policy
-
-
 def test_bulk_source_only_reset_targets_changed_instance(isolated_root, monkeypatch, capsys):
     one, two = isolated_root / "one", isolated_root / "two"
     for home in (one, two):
@@ -189,24 +132,3 @@ def test_bulk_source_only_reset_targets_changed_instance(isolated_root, monkeypa
     assert cli.main(["config", "--all-instances", key, "--clear"]) == 0
     notify.assert_called_once_with(one)
     assert "true (saved) -> true (default)" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(("agent", "model", "effort", "default"), [
-    ("claude", "claude-opus-5-5", "medium", "opus"),
-    ("codex", "gpt-6.1-terra", "high", "gpt-6.3-astra"),
-])
-def test_research_cleanup_recognizes_outgoing_pairs(path, agent, model, effort, default,
-                                                    capsys, monkeypatch, research_binaries):
-    with config.edit_config(path) as doc:
-        doc["policy"].update(research_agent=agent, research_model=model, research_effort=effort)
-    rows = policy_cleanup.candidates(config.load(path))
-    assert rows["policy.research_model"] == (model, default)
-    assert rows["policy.research_effort"] == (effort, "medium")
-    monkeypatch.setattr(adapters.codex, "models", lambda *_: {default: adapters.Model(("medium",), "medium")})
-    revision = policy_cleanup.revision(path.parent, rows)
-    assert cli.main(["config", "cleanup", "--if-current", revision, "--remove", "policy.research_model",
-                     "--remove", "policy.research_effort"]) == 0
-    output = capsys.readouterr().out
-    assert f"policy.research_model = {default} (default)" in output
-    assert "policy.research_effort = medium (default)" in output
-    assert config.load(path).saved_policy == {"research_agent": agent}

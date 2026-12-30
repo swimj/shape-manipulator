@@ -180,16 +180,14 @@ def review(instance, archive_codex, monkeypatch):
     cfg, core = instance
     pid = approve_review(core)
     gh = Github()
-    messages = []
-    monkeypatch.setattr(agents, "notify", lambda cfg, title, text: messages.append((title, text)))
 
     def kickoff(_, plan):
         assert checkins.INSTRUCTION in plan.task
         return agents.RunResult(plan.run_id, 0, STOP, 1, thread_id="thread-1", turn_id="options")
 
-    assert "check-in" in dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=gh, run_agent=kickoff)
-    assert "check-in" in messages[0][0] and "sm: Layouts" in messages[0][1]
-    assert OPTIONS in messages[0][1] and "codex://threads/thread-1" in messages[0][1]
+    message = dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=gh, run_agent=kickoff)
+    assert "check-in" in message and "sm: Layouts" in message
+    assert OPTIONS in message and "codex://threads/thread-1" in message
     turn = {"id": "review", "status": "completed", "completedAt": 4, "itemsView": "full",
             "items": [{"type": "agentMessage", "phase": "final_answer", "text": checkins.SIGNAL}]}
     monkeypatch.setattr(codex_app, "latest_turn", lambda *a, **kw: turn)
@@ -209,14 +207,12 @@ def test_recover_check_in_before_discovering_an_existing_pr(instance, monkeypatc
     store.rebuild_index()
     assert harvest._harvest_locked(cfg, store, home, gh)[1]
     assert core._packet(pid)["state"] == "running"
-    notices = []
-    monkeypatch.setattr(agents, "notify", lambda cfg, title, text: notices.append(text))
     monkeypatch.setattr(dispatch, "_recover_outcome", lambda *a: (
         "run_blocked", {"turn_id": "options", "question": STOP}))
-    dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail)
+    message = dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail)
     p = core._packet(pid)
     assert p["stop_reason"] == "check_in" and p["joined"] and not p["pr_url"]
-    assert len(notices) == 1 and OPTIONS in notices[0] and p["branch"] == "layouts"
+    assert OPTIONS in message and p["branch"] == "layouts"
     assert not holds_handoff_lane(store, pid) and store.verify() == []
 
 

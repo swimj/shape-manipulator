@@ -486,7 +486,6 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
                        "api_key": "private-implementer-key"}
     cfg.agents["shaper"] = ["claude", "--model=sonnet", "--effort", "low", "--api-key", "private-agent-key"]
     cfg.policy.update(shaper_custodial_interval_hours=12, harvest_interval_seconds=90,
-                      notify_command=["curl", "https://notify/private-topic"],
                       secret="private-policy-key")
     cfg.project.update(github="https://user:private-password@github.com/o/demo", token="private-project-key",
                        repo_path="/project/" + cfg.tokens["chief"])
@@ -512,7 +511,7 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         assert view["agents"]["implementer"]["harness"] == "codex app-server"
         assert view["implementer"] == {"model": "test-model", "service_tier": "priority"}
         assert view["guide_warning"] and "routes" not in view
-        assert view["timer_seconds"]["shaper"] == 12 * 3600 and view["policy"]["notify_command_configured"]
+        assert view["timer_seconds"]["shaper"] == 12 * 3600
         assert view["timer_seconds"]["harvester"] == 90
         with config.edit_config(path) as doc:
             doc["project"]["merge_policy"] = "auto"
