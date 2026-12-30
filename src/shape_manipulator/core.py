@@ -620,7 +620,7 @@ def _check_index_link(store: Store, path: str, content: str) -> None:
 
 
 def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: list[dict],
-                       delete_paths: list[str], seqs: list[int], summary: str, *, advance_cursor: bool = True) -> int:
+                       delete_paths: list[str], seqs: list[int], summary: str) -> int:
     """Commit validated page operations and acknowledgements against their original snapshot."""
     with store.transaction():
         _check_compactor_paths({p["path"] for p in pages}.union(delete_paths))
@@ -635,8 +635,7 @@ def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: li
                                    "summary": summary, "delete_paths": delete_paths})
         for path in delete_paths:
             store.append("page_deleted", actor=caller.actor, subject=path)
-        if advance_cursor:
-            store.set_cursor("compactor", through_seq)
+        store.set_cursor("compactor", through_seq)
         return ev.seq
 
 

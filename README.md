@@ -369,8 +369,6 @@ Ask the chief to record your preferences for working with sm and time-boxed expe
 
 To apply the comparison, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes replaces the compactor-maintained pages and acknowledges the pending sources included in the rebuild. Comparison and application preserve your stored direction page. If more than half of the existing pages would be removed, a warning lists their paths before the prompt. For noninteractive use, pass `--apply --yes` and add `--allow-removals` to authorize a removal of that size.
 
-If `index.md` contains the whole wiki as a JSON page map, run `sm -i <project> wiki-unwrap`. Review the diff and confirm to publish the unpacked pages in one batch, or use `--yes` for noninteractive repair. Running it on an ordinary wiki reports that there is nothing to unwrap.
-
 `sm -i <project> spend` shows 30 days of Claude spend by role, cache-hit rates and cost per
 merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The report also
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows

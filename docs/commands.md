@@ -58,7 +58,6 @@ sm -i <project> call research_get id=q-37  # read the question and sourced repor
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
 sm -i <project> wiki-rebuild --apply  # review and apply the diff to compactor-maintained pages
 sm -i <project> wiki-rebuild --apply --yes  # add --allow-removals if removing more than half the pages
-sm -i <project> wiki-unwrap      # review and unpack a page map stored in index.md (--yes skips the prompt)
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
 sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp

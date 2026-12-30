@@ -1753,17 +1753,6 @@ def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
         return _failure(args, 1, exc, "Wiki rebuild failed: ", "Could not rebuild the wiki")
 
 
-def cmd_wiki_unwrap(args: argparse.Namespace) -> int:
-    from . import agents, wiki
-
-    cfg = config.load()
-    try:
-        with agents.locked(config.home(), "compactor"):
-            return wiki.unwrap(cfg, _store(cfg), yes=args.yes)
-    except (agents.LockBusy, ValueError, OSError) as exc:
-        return _failure(args, 1, exc, "Wiki unwrap failed: ", "Could not unpack the wiki")
-
-
 def cmd_snapshot(args: argparse.Namespace) -> int:
     from .overview import snapshot
 
@@ -2318,10 +2307,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800)
     p.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_wiki_rebuild)
-    p = command("wiki-unwrap", "one instance", "unpack a wiki page map stored in index.md",
-                description="If index.md contains a wiki page map, show the diff and confirm publishing its pages.")
-    p.add_argument("--yes", action="store_true", help="confirm the repair without a prompt")
-    p.set_defaults(func=cmd_wiki_unwrap)
     p = command("snapshot", "one instance", "read-only JSON snapshot for the native Mac app",
                 description="Show the full snapshot. Set SM_SNAPSHOT_SLIM=1 for compact live data and the wiki sequence.")
     p.add_argument("--wiki", action="store_true", help="show only the wiki pages, compactions, rebuild comparison and sequence")
