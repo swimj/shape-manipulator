@@ -139,6 +139,7 @@ def fake_implementer(gh: FakeGh, text="Done; PR is up.", *, branches=("feature/d
     def run(cfg, plan):
         if seen is not None:
             seen.update(task=plan.task, cwd=plan.cwd, use_mcp=plan.use_mcp, env=plan.env)
+            seen["start"] = git("rev-parse", "HEAD", cwd=plan.cwd)
         for i, branch in enumerate(branches):
             work_on(plan.cwd, branch, f"part{i}.txt")
             if open_pr:
@@ -3152,7 +3153,7 @@ def test_auto_dependency_waits_after_join_and_config_edit_then_fetches_merge(wor
     assert kicks == [instance]
     seen = {}
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
-    assert git("rev-parse", "HEAD", cwd=seen["cwd"]) == merged != git("rev-parse", "HEAD", cwd=repo)
+    assert seen["start"] == merged != git("rev-parse", "HEAD", cwd=repo)
     assert seen["task"].endswith(REVIEW_INSTRUCTION)
     assert core._packet(child)["merge_policy"] == "review"
 
