@@ -349,11 +349,8 @@ def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
                 loaded = payload(await client.call_tool("chief_reload", args))
                 assert loaded["prompt"] == launch.prompt
                 guidance = " ".join(launch.prompt.split())
-                for text in ("one intelligence with several interfaces", "main chat (Terminal or Mac)",
-                             "review chat beside a proposal in Work", "sync in Codex",
-                             "act on Justin's explicit word", "leave a record or gist",
-                             "Follow sm's current rules when acting", "don't limit what you can propose"):
-                    assert text in guidance
+                assert "act on Justin's explicit word" in guidance
+                assert "Follow sm's current rules when acting" in guidance
                 assert "narrower sync role" in loaded["instructions"]
                 assert "evidence, never authorization" in loaded["instructions"]
                 assert "If Read refuses an attachment" in launch.prompt
@@ -473,7 +470,7 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
         reload_args = {"tools_version": resumed_tools["chief_reload"]}
         assert "tools_require_restart" not in payload(call(cfg, "chief", "chief_reload", reload_args))
         assert "chief_guidance_stale" not in payload(call(cfg, "shaper", "status"))
-        for role in ("shaper", "compactor", "reviewer"):
+        for role in ("shaper", "compactor"):
             denied = call(cfg, role, "chief_reload", args)
             assert denied.is_error and "refused" in denied.content[0].text
 
@@ -1189,70 +1186,6 @@ def test_shaper_sets_and_revises_acyclic_parent_by_handle_or_id(server):
     payload(revise(leaf))
     assert payload(call(cfg, "chief", "packet_get", {"id": leaf["id"]}))["builds_on"] == parent["id"]
     assert core.store.verify() == []
-
-
-def test_reviewer_tick_skips_ineligible_lessons_and_records_drafts_over_mcp(tmp_path, monkeypatch, capsys):
-    from shape_manipulator import cli
-    from shape_manipulator.core import Caller
-
-    monkeypatch.setenv("SM_HOME", str(tmp_path))
-    cfg, _ = config.init(tmp_path / "config.toml", project_name="scratch", port=free_port())
-    cfg.policy["shape_on_request"] = False
-    core = cli._core(cfg)
-    chief = Caller.for_role("chief")
-    passes = []
-
-    def harness(cfg, plan, **kwargs):
-        passes.append(plan.run_id)
-        assert plan.role == "reviewer" and plan.argv[plan.argv.index("--tools") + 1] == ""
-        def tool(name, **args):
-            return call(cfg, "reviewer", name, args, run_id=plan.run_id)
-
-        context = payload(tool("review_context"))
-        lesson, = context["lessons"]
-        assert lesson["what_happened"] == "Repackaged the signed app"
-        assert payload(tool("packet_get", id=lesson["packet_id"]))["decision_note"] == "Only for releases"
-        history = payload(tool("review_history", after=lesson["id"], through=context["through_seq"]))
-        assert any(e["kind"] == "packet_no_go" for e in history["events"])
-        assert not tool("review_guidance", filename="shaper.md").is_error
-        assert tool("review_guidance", filename="../config.toml").is_error
-        assert not tool("wiki_read").is_error
-        args = dict(id=lesson["id"], outcome="drop", rationale="The packaging step was removed.",
-                    draft="The release job now owns packaging.")
-        assert not tool("lesson_propose", **args).is_error
-        assert tool("lesson_propose", **args).is_error
-        return agents.RunResult(plan.run_id, 0, "One draft", 1, {"cost_usd": 0.1})
-
-    monkeypatch.setattr(agents, "execute", harness)
-    tick = ["tick", "reviewer"]
-    assert cli.main(tick + ["--force"]) == 0 and passes == [] and core.store.max_seq() == 0
-    item = core.intake_add(chief, "Package the app")["id"]
-    packet = core.packet_propose(Caller.for_role("shaper"), "Package", "S", "Build zip", [item], "Release")["id"]
-    lesson = core.intervention_log(chief, packet, "Rebuilt zip", "Signing was unsettled")["id"]
-    core.packet_decide(chief, packet, "no_go", "Only for releases")
-    with agents.locked(tmp_path, "reviewer"):
-        assert cli.main(tick) == 0 and passes == []
-    with serving(cfg, core):
-        args = {"id": lesson, "what_happened": "Repackaged the signed app"}
-        assert call(cfg, "reviewer", "lesson_edit", args).is_error
-        assert payload(call(cfg, "chief", "lesson_edit", args))["id"] == lesson
-        assert cli.main(tick) == 0
-        proposal, = payload(call(cfg, "chief", "lesson_proposal_list"))["proposals"]
-        assert proposal["draft"] == "The release job now owns packaging."
-        digest, = payload(call(cfg, "chief", "status"))["lesson_proposals"]
-        assert digest["lesson_id"] == lesson and "draft" not in digest
-        assert call(cfg, "reviewer", "lesson_decide", {"proposal_id": proposal["proposal_id"], "decision": "approve"}).is_error
-        assert call(cfg, "reviewer", "intake_add", {"text": "x"}).is_error
-    capsys.readouterr()
-    assert cli.main(["status"]) == 0
-    board = capsys.readouterr().out
-    assert "Lesson proposals" in board and proposal["rationale"] in board and proposal["draft"] not in board
-    before = core.store.max_seq()
-    assert cli.main(tick) == 0 and core.store.max_seq() == before and len(passes) == 1
-    event, = core.store.events(kinds=["lesson_proposed"])
-    assert event.actor == f"reviewer:{passes[0]}"
-    assert core.store.query_one("SELECT cost_usd FROM runs WHERE role = 'reviewer'")[0] == 0.1
-    assert cli.main(["verify"]) == 0
 
 
 def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, capsys, research_binaries):

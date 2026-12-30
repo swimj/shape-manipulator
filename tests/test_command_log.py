@@ -22,12 +22,11 @@ def test_commands_record_completion_in_selected_instance(capsys):
     assert cli.main(["-i", "b", "wiki-rebuild", "--yes"]) == 2
     assert cli.main(["-i", "b", "verify"]) == 0
     assert cli.main(["-i", "b", "rebuild-index"]) == 0
-    assert cli.main(["-i", "b", "wiki-unwrap", "--yes"]) == 0
     assert Store(b / "state.db").max_seq() == 0
     capsys.readouterr()
     assert cli.main(["-i", "b", "call", "command_history", "limit=2"]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert [row["command"] for row in rows] == ["wiki-unwrap", "rebuild-index"]
+    assert [row["command"] for row in rows] == ["rebuild-index", "verify"]
     failed, = command_log.recent(b, "wiki-rebuild", 1)
     assert failed["exit_code"] == 2 and failed["error"] == "--yes requires --apply"
     update, = command_log.recent(b, "config", 1)

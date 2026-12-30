@@ -43,8 +43,6 @@ def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | st
         role, field = pair
         return getattr(cfg.role_settings(role), field)
     value = cfg.policy[key]
-    if key == "lesson_issue_repo":
-        return public_identifier(cfg, value, r"[\w.-]+/[\w.-]+")
     if key == "chief_permission_mode":
         return public_identifier(cfg, value)
     if key in ("max_pending_proposals", "max_hands_on") and value == "none":

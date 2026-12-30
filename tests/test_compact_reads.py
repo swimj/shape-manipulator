@@ -56,15 +56,14 @@ def populated():
             core.item_hold(SHAPER, item, "Waiting for launch. " * 6, 1 if n == 1 else 10)
     expected["open_tensions"] = core.tension_open(SHAPER, "What now?", LONG, [items[0]])["id"]
     expected["handin_inbox"] = receive_handin(store, "Outside idea", "local", LONG.encode(), [], [])
-    lesson = core.intervention_log(CHIEF, expected["failed"], LONG, LONG)["id"]
-    proposal = core.lesson_propose(Caller.for_role("reviewer"), lesson, "drop", LONG, LONG)
+    expected["active_lessons"] = core.intervention_log(CHIEF, expected["failed"], LONG, LONG)["id"]
     core.sync_schedule(CHIEF, at=(now + timedelta(hours=1)).isoformat())
     now += timedelta(days=1)
-    return core, expected, items, merged, proposal["proposal_id"]
+    return core, expected, items, merged
 
 
 def test_routine_sizes_and_attention():
-    core, expected, items, _, proposal = populated()
+    core, expected, items, _ = populated()
     status = core.status(CHIEF)
     sizes = {key: len(json.dumps(value)) for key, value in [
         ("status", status), ("item_list", core.item_list(CHIEF)), ("packet_list", core.packet_list(CHIEF))]}
@@ -72,7 +71,6 @@ def test_routine_sizes_and_attention():
     for group, identifier in expected.items():
         assert [entry["id"] for entry in status[group]] == [identifier]
     assert status["sync"]["due"]
-    assert status["lesson_proposals"][0]["proposal_id"] == proposal
     assert status["holds_due_since_last_look"][0]["id"] == items[1]
     assert max(sizes.values()) < 10_000
     assert status["items"]["held"] == 12
@@ -97,7 +95,7 @@ def test_attention_is_never_paged_or_dropped_to_fit():
 
 
 def test_list_pages():
-    core, expected, items, merged, _ = populated()
+    core, expected, items, merged = populated()
     packets = core.packet_list(CHIEF)
     assert packets["finished_counts"] == {"merged": len(merged), "abandoned": 0, "dismissed": 0, "rejected": 0}
     assert packets["total"] == 6 and packets["next_after"] is None

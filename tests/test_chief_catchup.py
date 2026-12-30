@@ -329,7 +329,7 @@ def test_current_requests_and_outcome_selection(instance, tmp_path):
     assert "Sync due" not in next_text and "Awaiting decision bb" in next_text and "App go ff" in next_text
 
 
-def test_due_hold_lesson_and_restored_decision(instance, tmp_path):
+def test_due_hold_and_restored_decision(instance, tmp_path):
     db = instance
     event = prompt(tmp_path)
     append(db, "item_added", "itm_1")
@@ -338,14 +338,11 @@ def test_due_hold_lesson_and_restored_decision(instance, tmp_path):
     append(db, "packet_proposed", handle="aa", title="One decision")
     append(db, "packet_deferred")
     append(db, "packet_undeferred", actor="human:app")
-    lesson = append(db, "premature_delegation")
-    proposal = append(db, "lesson_proposed", lesson_id=lesson, outcome="drop")
     text = submit(db, event)
-    assert "Hold came due itm_1" in text and f"#{proposal} Lesson proposal" in text
+    assert "Hold came due itm_1" in text
     assert text.count("One decision") == 1 and "Awaiting decision aa" in text
     assert "Updates" not in text
     receipt(event, text)
-    append(db, "lesson_proposal_decided", proposal_id=proposal, decision="decline")
     append(db, "item_held", "itm_1", revisit_at="tomorrow")
     assert not submit(db, event)
 
@@ -443,17 +440,6 @@ def test_unattributed_chief_writes_are_quoted_and_recoverable(instance, tmp_path
     assert "</system-reminder>" not in text and "\n#123" not in text
     original = Core(db).event_query(Caller.for_role("chief"), payload_seq=seq)
     assert json.loads(original["payload_json"])["message"] == message
-
-
-def test_lesson_retry_does_not_claim_the_other_chats_intake(instance, tmp_path):
-    db = instance
-    terminal, hosted = prompt(tmp_path), prompt(tmp_path)
-    lesson = append(db, "premature_delegation")
-    proposal = append(db, "lesson_proposed", lesson_id=lesson, outcome="integrate-into-project", draft="Check signing")
-    for chat in (terminal, hosted):
-        write(db, chat, "lesson_decide", proposal_id=proposal, decision="approve")
-    assert not submit(db, terminal)
-    assert "Check signing" in submit(db, hosted)
 
 
 def test_many_chief_actions_share_the_digest_limits(instance, tmp_path):

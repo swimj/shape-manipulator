@@ -35,7 +35,7 @@ import tomlkit
 from .browser_sites import validate_settings as validate_browser
 from .diagnostics import validate_settings as validate_diagnostics
 
-ROLES = ("chief", "shaper", "compactor", "reviewer")
+ROLES = ("chief", "shaper", "compactor")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 PROJECT_IMPLEMENTER_KEYS = ("model", "service_tier")
@@ -72,7 +72,7 @@ class RoleSettings:
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLE_DEFAULTS = {
     role: {"claude": RoleSettings("claude", "opus" if role in ("chief", "shaper") else "claude-opus-5-5", "medium")}
-    for role in ("chief", "shaper", "compactor", "completion", "reviewer")
+    for role in ("chief", "shaper", "compactor", "completion")
 }
 ROLE_DEFAULTS["research"] = {
     "claude": RoleSettings("claude", "opus", "medium"),
@@ -108,7 +108,6 @@ DEFAULT_POLICY: dict[str, Any] = {
     "handoff_lanes": 1,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
-    "lesson_issue_repo": "swimj/shape-manipulator",
     # Check for a shaper wake after MCP writes. The minute timer checks independently.
     "shape_on_request": True,
 }
@@ -118,11 +117,6 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
-        "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
-        "--append-system-prompt", "{prompt_text}",
-    ],
-    "reviewer": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
         "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
         "--append-system-prompt", "{prompt_text}",
@@ -139,11 +133,6 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
     ],
     # sm starts a resumable thread with the brief. Attached work opens with a planning turn.
     # The codeline's own guidance governs setup, verification, commits and PRs.
-    # Alternatives (set under [agents] in config.toml); these harnesses make their own worktree:
-    #   ["codex", "exec", "--worktree", "-s", "workspace-write",
-    #    "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-"]
-    #   ["claude", "-p", "-w", "sm-{packet_id}", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-    #    "--permission-mode", "auto", "--output-format", "json"]
     "implementer": ["codex", "app-server", "--listen", "stdio://"],
 }
 
@@ -583,18 +572,6 @@ def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocume
         yield doc
 
 
-def ensure_reviewer_token(cfg: Config, home: Path, *, wait: bool) -> None:
-    """Provision an existing instance without rotating any configured role token."""
-    if cfg.tokens.get("reviewer"):
-        return
-    with edit_config(home / "config.toml", wait=wait) as doc:
-        roles = doc.setdefault("roles", {})
-        if not roles.get("reviewer"):
-            roles["reviewer"] = secrets.token_urlsafe(32)
-        token = roles["reviewer"]
-    cfg.tokens["reviewer"] = token
-
-
 def validate_sync_interval(days: int) -> None:
     if type(days) is not int or days <= 0:
         raise ValueError("policy.sync_interval_days must be a positive whole number")
@@ -698,7 +675,10 @@ def from_document(path: Path, data: dict) -> Config:
         raise ValueError("policy.worktree_idle_days must be a positive whole number or off")
     validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
     validate_handoff_lanes(policy.get("handoff_lanes", DEFAULT_POLICY["handoff_lanes"]), merge_policy)
-    policy.pop("light_implementers", None)
+    for key in ("light_implementers", "lesson_issue_repo", "reviewer_agent", "reviewer_model", "reviewer_effort"):
+        policy.pop(key, None)
+    commands = dict(data.get("agents", {}))
+    commands.pop("reviewer", None)
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
     if old_interval != 3:
@@ -713,8 +693,8 @@ def from_document(path: Path, data: dict) -> Config:
         browser=validate_browser(data["browser"]) if "browser" in data else None,
         diagnostics=validate_diagnostics(data["diagnostics"]) if "diagnostics" in data else None,
         policy=_policy_defaults(policy) | policy, saved_policy=dict(data.get("policy", {})),
-        agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
-        custom_commands=set(data.get("agents", {})),
+        agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **commands},
+        custom_commands=set(commands),
         implementer=dict(data.get("implementer", {})),
     )
     for role in ROLE_DEFAULTS:
@@ -765,7 +745,7 @@ def render(cfg: Config) -> str:
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()
           if k in cfg.saved_policy or k not in defaults or v != defaults[k]),
         "",
-        "# [agents]: override the shaper / reviewer / compactor / completion / implementer command lines here.",
+        "# [agents]: override the shaper / compactor / completion / implementer command lines here.",
         *(["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in commands.items())] if commands else []),
         "",
     ]

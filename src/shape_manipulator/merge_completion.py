@@ -12,7 +12,6 @@ from .config import Config
 from .core import _rows, packet_amendments
 from .feedback_reply import REWORK_DELIVERIES
 from .ids import new_id
-from .lessons import close_merged_lessons
 from .steering import STEERS_WITH_ACTOR
 from .store import Store
 
@@ -24,7 +23,6 @@ def record(store: Store, pid: str, actor: str, payload: dict) -> None:
     with store.transaction():
         event = store.append("packet_merged", actor=actor, subject=pid, payload=payload)
         store.set_cursor("rebase-scan", event.seq)
-        close_merged_lessons(store, pid, payload["pr_url"], actor)
 
 
 def _repairs(cfg: Config, store: Store, pid: str, url: str) -> str:

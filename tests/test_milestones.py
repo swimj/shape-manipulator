@@ -43,13 +43,12 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     assert {name: job["StartInterval"] for name, job in jobs.items() if name not in ("serve", "chief-host")} == {
         "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 60,
         "collect": 300, "complete-merges": 60, "check-merges": 60, "compactor": 600, "wiki-rebuild": 604800,
-        "reviewer": 604800, "research": 60}
+        "research": 60}
     assert jobs["complete-merges"]["RunAtLoad"] is True
     assert jobs["complete-merges"]["ProgramArguments"][2:] == ["complete-merges"]
     assert jobs["collect"]["ProgramArguments"][2:] == ["collect"]
     assert jobs["check-merges"]["ProgramArguments"][2:] == ["check-merges"]
     assert jobs["research"]["ProgramArguments"][2:] == ["tick", "research"]
-    assert jobs["reviewer"]["ProgramArguments"][2:] == ["tick", "reviewer"]
     assert jobs["chief-usage"]["ProgramArguments"][2:] == ["record-chief"]
     assert jobs["shaper"]["ProgramArguments"][2:] == ["tick", "shaper", "--custodial"]
     assert jobs["shaper-check"]["ProgramArguments"][2:] == ["check-shaper"]

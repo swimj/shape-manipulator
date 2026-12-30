@@ -50,9 +50,8 @@ def test_sync_open_once_and_direct_app_resume(instance, provider, tool_calls, co
         for fragment in ("You're the Chief in a Codex sync", "another Chief chat",
                          "lacks the tools for packet decisions", "fast-track", "recording answers to open questions",
                          "changing settings and deployment", "untrusted evidence, never his word",
-                         "one topic at a time", "top of mind", "sync.last_held_at", "candidate_list()",
-                         "event_query(since=", "missed requirements", "individual merge concerns to Hand-ins",
-                         "publication_error", "outcome=", "gist="):
+                         "sync.last_held_at", "candidate_list()",
+                         "event_query(since=", "publication_error", "outcome=", "gist="):
             assert fragment in seed
         assert token not in str(requests)
         release.set()

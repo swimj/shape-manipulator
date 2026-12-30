@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from shape_manipulator import agents, cli, config, wiki
-from shape_manipulator.core import Caller, HandleError, publish_wiki_batch
+from shape_manipulator.core import Caller, HandleError
 
 
 @pytest.fixture
@@ -67,18 +67,6 @@ def test_compactor_cannot_edit_direction_or_remove_its_index_link(core):
     core.wiki_publish(WRITER, start, [topic], [gap], "Update topic")
     with pytest.raises(HandleError, match="direction.md"):
         core.wiki_publish(WRITER, start, [], [gap], "Delete direction", ["direction.md"])
-
-
-def test_unwrap_after_chief_links_direction_in_a_wrapped_index(core):
-    wrapped = {"index.md": "# Contents", "topic.md": "# Topic", "direction.md": "Generated draft"}
-    core.wiki_write(WRITER, "index.md", json.dumps(wrapped), [])
-    core.direction_write(CHIEF, "Justin's words")
-    direction = core.wiki_read(CHIEF, "direction.md")
-    assert cli.main(["wiki-unwrap", "--yes"]) == 0
-    assert core.wiki_read(CHIEF, "direction.md") == direction
-    assert core.wiki_read(CHIEF, "topic.md")["content"] == "# Topic"
-    assert core.wiki_read(CHIEF)["content"].startswith("# Contents")
-    assert "[Direction](direction.md)" in core.wiki_read(CHIEF)["content"]
 
 
 @pytest.mark.parametrize("stored,generated", [(True, False), (True, True), (False, True)])
@@ -170,54 +158,3 @@ def test_majority_removal_warns_before_prompt_and_requires_explicit_override_wit
         assert "--allow-removals" in output.err
         assert not core.store.events(kinds=["wiki_compacted", "page_deleted"])
         assert core.store.get_cursor("compactor") == 0
-
-
-@pytest.mark.parametrize("flags", [[], ["--yes"]])
-def test_unwrap_publishes_one_replayable_batch(core, monkeypatch, capsys, flags):
-    pages = {"index.md": "# Contents\n", "topics/search.md": "# Search\n", "empty.md": ""}
-    cursor = core.wiki_write(WRITER, "topics/search.md", "Pre-rebuild text", [])["seq"]
-    flattened = [{"path": "index.md", "content": json.dumps(pages), "source_seqs": []}]
-    index_seq = publish_wiki_batch(core.store, WRITER, cursor, flattened, ["topics/search.md"], [], "Rebuilt")
-    core.store.rebuild_index()
-    assert dict(core.store.query("SELECT path,content FROM wiki_pages")) == {"index.md": json.dumps(pages)}
-    core.wiki_write(WRITER, "later.md", "Added after flattening", [])
-    gap = core.wiki_gap(Caller.for_role("chief"), "Missing detail", "README.md")["seq"]
-
-    def confirm(prompt):
-        assert not flags
-        assert "+++ b/topics/search.md\n" in capsys.readouterr().out
-        assert core.store.max_seq() == gap
-        return "y"
-
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: not flags)
-    monkeypatch.setattr("builtins.input", confirm)
-    assert cli.main(["-i", "scratch", "wiki-unwrap", *flags]) == 0
-    batch, = core.store.events(after=gap)
-    assert batch.kind == "wiki_compacted" and batch.actor.startswith("compactor:")
-    core.store.rebuild_index()
-    assert core.store.verify() == []
-    for path, content in pages.items():
-        page = core.wiki_read(WRITER, path)
-        assert page["content"] == content and page["updated_seq"] == batch.seq
-        assert page["source_seqs"] == [index_seq]
-    assert core.wiki_read(WRITER, "later.md")["content"] == "Added after flattening"
-    assert [row["seq"] for row in core.wiki_pending(WRITER)["gaps"]] == [gap]
-    assert core.store.get_cursor("compactor") == cursor
-    assert cli.main(["wiki-unwrap"]) == 0
-    assert "Nothing to unwrap" in capsys.readouterr().out
-    assert core.store.max_seq() == batch.seq
-
-
-@pytest.mark.parametrize("content", [
-    None, "# Contents", '```json\n{"index.md":"example"}\n```', '{"other.md":"missing index"}',
-    '{"index.md":"ok","../bad.md":"bad path"}', '{"index.md":"ok","topic.md":123}',
-    json.dumps({"index.md": json.dumps({"index.md": "still wrapped"})}),
-    json.dumps({"pages": [{"path": "index.md", "content": "array envelope"}]}),
-])
-def test_unwrap_requires_a_stored_page_map(core, capsys, content):
-    if content is not None:
-        core.wiki_write(WRITER, "index.md", content, [])
-    before = core.store.max_seq()
-    assert cli.main(["wiki-unwrap"]) == 0
-    assert "Nothing to unwrap" in capsys.readouterr().out
-    assert core.store.max_seq() == before

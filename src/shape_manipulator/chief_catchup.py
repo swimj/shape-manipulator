@@ -20,7 +20,7 @@ from .chief_digest import digest
 BUDGET = 0.45
 WRITE_TOOLS = {"packet_decide", "tension_resolve", "guidance_add", "intake_add", "item_drop", "item_complete",
                "handoff_control", "packet_shelve", "packet_move_shelved", "packet_drop_shelved",
-               "handin_accept", "fast_track", "lesson_decide", "item_move", "item_attention", "item_append"}
+               "handin_accept", "fast_track", "item_move", "item_attention", "item_append"}
 POST_TOOL_MATCHER = ("^(ScheduleWakeup|mcp__sm__(" +
                      "|".join(sorted(WRITE_TOOLS | {"status", "packet_get", "service_status"})) + "))$")
 AUTOMATED = ("<task-notification>", "<channel ", "<teammate-message", "<tick>", "[sm timed check]")
@@ -73,10 +73,10 @@ def _remember_write(db: sqlite3.Connection, session: str, tool: str, result: dic
     # A fast track returns the proposal sequence. A resolution can create several
     # items. Only use the exact IDs in the response, never the surrounding range.
     seqs = set()
-    if tool not in ("fast_track", "lesson_decide"):
+    if tool != "fast_track":
         seqs.add(result.get("seq"))
     items = result.get("follow_up_ids", []) if tool == "tension_resolve" else []
-    if tool in ("fast_track", "lesson_decide") and result.get("item_id") and not result.get("already_decided"):
+    if tool == "fast_track" and result.get("item_id"):
         items = [result["item_id"]]
     for item in items:
         row = db.execute("SELECT created_seq FROM items WHERE id=?", (item,)).fetchone()

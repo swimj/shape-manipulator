@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from . import agents, headless_codex
 from .config import Config
 from .core import (
-    DIRECTION_INDEX_LINE, DIRECTION_PAGE, Caller, Core, HandleError, index_with_direction, publish_wiki_batch,
+    DIRECTION_PAGE, Caller, Core, HandleError, index_with_direction, publish_wiki_batch,
     validate_wiki_path,
 )
 from .harvest import export_merged_source
@@ -296,30 +296,4 @@ def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool 
     publish_wiki_batch(store, caller, through, _sourced_pages(candidate, audit.seq), removed, seqs,
                        f"Applied the independent wiki rebuild at {revision}.")
     print(f"Wiki applied to {cfg.name}. Wrote {len(candidate)} pages and removed {len(removed)}.")
-    return 0
-
-
-def unwrap(cfg: Config, store: Store, *, yes: bool = False) -> int:
-    caller = Caller.for_role("compactor", new_id("run"))
-    with store.transaction():
-        through = store.max_seq()
-        index = Core(store).wiki_read(caller)
-        pages = dict(store.query("SELECT path,content FROM wiki_pages"))
-        content = index["content"] or ""
-        if DIRECTION_PAGE in pages:
-            # The chief may have linked direction while the index was still wrapped.
-            content = content.removesuffix(DIRECTION_INDEX_LINE)
-        try:
-            unpacked = _validate_page_map(json.loads(content))
-        except ValueError:
-            print("Nothing to unwrap. index.md must contain a JSON page map including index.md.")
-            return 0
-    _keep_stored_direction(unpacked, pages)
-    changes = wiki_changes(pages, pages | unpacked)
-    print("".join(changes.values()), end="", flush=True)
-    if not yes and not _confirm(f"Publish the wiki pages unpacked from index.md for {cfg.name}?", "--yes"):
-        return 0
-    publish_wiki_batch(store, caller, through, _sourced_pages(unpacked, index["updated_seq"]), [], [],
-                       "Unpacked the wiki pages from index.md.", advance_cursor=False)
-    print(f"Repaired the wiki for {cfg.name}. Pages unpacked: {len(unpacked)}.")
     return 0

@@ -10,7 +10,7 @@ from threading import Event
 
 import pytest
 
-from shape_manipulator import agents, chief_digest, chief_events, cli, config, dispatch, launchd, lessons, merge_completion
+from shape_manipulator import agents, chief_digest, chief_events, cli, config, dispatch, launchd, merge_completion
 from shape_manipulator.core import Caller
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.overview import merge_page, snapshot
@@ -198,7 +198,6 @@ cli.main(["complete-merges"])
     digest = chief_digest.digest(store.conn, before, store.max_seq(), "test")
     assert "summary pending" in digest and pr["body"] not in digest
     assert len(chief_events.notice_page(cfg, before, 10)["notices"]) == 1
-    assert lessons.review_history(store, before, merge.seq)["events"][0]["payload"]["completion_pending"]
     assert not store.events(kinds=["handin_received"])
     pr["body"] = "Edited later"
     summary = "Delivered one export. " * 10
@@ -227,8 +226,6 @@ cli.main(["complete-merges"])
     delta, = core.wiki_pending(COMPACTOR)["deltas"]
     assert delta["seq"] == completed.seq and delta["wiki_delta"] == COMPLETION["wiki_delta"]
     assert core.followup_list(CHIEF)[0]["merged_at"] == merge.ts
-    assert lessons.review_history(store, before, merge.seq)["events"][0]["payload"]["completion_pending"]
-    assert lessons.review_history(store, before, completed.seq)["events"][0]["payload"]["summary"] == summary.strip()
     ready, = core.status(CHIEF)["completions_since_last_look"]
     assert core.status(CHIEF, notice_seq=ready["notice_seq"])["summary"] == summary.strip()
     assert not core.status(CHIEF)["completions_since_last_look"]

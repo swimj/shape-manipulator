@@ -227,12 +227,12 @@ def test_lock_is_exclusive(tmp_path):
 def test_implementer_codex_exec_gets_brief_and_merge_instruction(tmp_path):
     c = Config(project={"name": "demo"})
     c.agents["implementer"] = [
-        "codex", "exec", "--worktree", "-s", "workspace-write",
+        "codex", "exec", "-s", "workspace-write",
         "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-",
     ]
     packet = {"id": "pkt_1", "title": "T", "body_md": "## Goal\nx", "decision_note": "one commit"}
     plan = agents.plan_implementer(c, tmp_path, packet, tmp_path / "repo")
-    assert plan.argv[:3] == ["codex", "exec", "--worktree"]
+    assert plan.argv[:2] == ["codex", "exec"]
     assert "sandbox_workspace_write.network_access=true" in plan.argv
     assert plan.cwd == tmp_path / "repo" and plan.env == {} and plan.use_mcp is False
     assert plan.task == "# T\n\n## Goal\nx\n\none commit\n\n" + REVIEW_INSTRUCTION
@@ -241,9 +241,9 @@ def test_implementer_codex_exec_gets_brief_and_merge_instruction(tmp_path):
 
 def test_implementer_claude_alternative(tmp_path):
     c = Config(project={"name": "demo"})
-    c.agents["implementer"] = ["claude", "-p", "-w", "sm-{packet_id}", "--mcp-config", "{mcp_config}"]
+    c.agents["implementer"] = ["claude", "-p", "--mcp-config", "{mcp_config}"]
     plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "T", "body_md": "b"}, tmp_path)
-    assert plan.argv[3] == "sm-pkt_1" and plan.argv[-1] == str(plan.mcp_path)
+    assert plan.argv[-1] == str(plan.mcp_path)
     assert plan.task == "# T\n\nb\n\n" + REVIEW_INSTRUCTION
     assert not plan.use_mcp
 

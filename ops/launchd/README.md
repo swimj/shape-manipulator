@@ -64,10 +64,6 @@ The `research` job checks the chief’s question queue every minute. It runs one
 under the instance’s research lock. Read the outcome with `sm call research_get id=q-37`
 using the ID from `sm status`.
 
-The weekly `reviewer` job runs `sm tick reviewer` under its own role lock. It starts Claude
-only when there is an active lesson eligible for a proposal. Setup and upgrade provision its
-private MCP token. Review pending proposals with the chief or `sm status`.
-
 The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resumed chief sessions. If you keep Claude Code history in a custom `CLAUDE_CONFIG_DIR`, install the jobs with that variable set. Run `sm -i <project> runs` to see each interval's tokens, estimated cost and code reads.
 
 The chief host LaunchAgent (`chief-host`) uses the same Claude configuration directory

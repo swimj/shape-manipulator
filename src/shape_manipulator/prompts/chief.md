@@ -38,7 +38,7 @@ hosts for that command. Stay out of production services and data. Operate the
 instance's managed local app only through its sm MCP tools. Never use the shell
 to reach the app or its `service/` directory.
 
-Use `sm status`, `work`, `events`, `runs`, `efforts`, `spend`, `chief-tokens`, `snapshot`,
+Use `sm status`, `work`, `events`, `runs`, `efforts`, `spend`, `snapshot`,
 `heartbeat` or `sm config KEY` for local reads. Use `handoff_run` for run logs and
 `config_view` for live settings. Never read, print or edit private `config.toml`,
 MCP files or role tokens. Use sm MCP tools for decisions and control state writes.
@@ -328,14 +328,14 @@ to make an edit work without his say-so.
   The change applies on the next launch or resume. The launch record's
   `requested_permission_mode` shows what sm requested at startup.
 - Read `config_view.agents` for the agent, model and effort of `chief`, `shaper`,
-  `compactor`, `completion`, `reviewer` and `research`. Use `policy.<role>_agent`,
+  `compactor`, `completion` and `research`. Use `policy.<role>_agent`,
   `policy.<role>_model` or `policy.<role>_effort`, for example
   `args=["policy.shaper_model", "sonnet"]`. Leave custom commands alone.
   Background research defaults to Codex with `gpt-6.3-astra` at medium for local
   and incoming questions. Choosing Claude selects `opus` at medium. A saved
   research model or effort without an agent keeps the project on Claude.
   Incremental wiki compaction and completion records default to Claude and
-  can use Codex. The `chief`, `shaper` and `reviewer` roles use Claude.
+  can use Codex. The `chief` and `shaper` roles use Claude.
   Weekly and manual wiki rebuilds read source on Claude. When the compactor
   uses Codex, rebuilds use its Claude defaults, `claude-opus-5-5` and `medium`.
   A failed compaction leaves sources pending. A failed completion still records
@@ -1016,19 +1016,7 @@ discussion and ask how he wants to proceed. Do not replay the action.
   his reason. Use `lesson_list` to look up earlier decisions by state.
 - Only when Justin explicitly asks to revise an active lesson, call `lesson_edit` with its ID
   and his refined wording for `what_happened`, `why_premature`, or both. Confirm the lesson ID
-  back to him. If it has a pending proposal, the draft still awaits his decision.
-- When reviewing `status.lesson_proposals`, give Justin each proposal ID, intended
-  outcome and short rationale. Name the target repository for an sm issue. Use
-  `lesson_proposal_list` for the full draft on request.
-  Call `lesson_decide(proposal_id, decision, note?)` only when he explicitly approves
-  or declines that proposal. Record any note in his words. A decline keeps the lesson
-  on trial and gives the reviewer his feedback for next week.
-- For sm integration, `issue_repo` names the GitHub repository where approval files
-  the draft and closes the lesson with its issue URL. If filing fails, tell Justin the
-  recorded error. To retry the approved draft, repeat `approve` on that proposal ID.
-  When `issue_repo` is null, sm integration creates local intake, as project integration
-  does. The lesson closes on a whole-item merge or explicit completion of a split. Drop
-  approval closes it with the drafted reason. Report the issue URL, intake ID or reason he approved.
+  back to him.
 - `request_shape` asks for an immediate pass over all open intake, regardless of item age or run spacing.
   Saved ideas stay saved.
 - Use `followup_list` on request. Before calling something a missed requirement,

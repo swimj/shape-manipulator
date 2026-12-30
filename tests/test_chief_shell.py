@@ -422,7 +422,6 @@ def test_installed_sm_in_macos_sandbox(instance, tmp_path, monkeypatch, installe
         assert run([p for p in reads if p != str(alias)], "/bin/sh", "-c", "sm --version").returncode != 0
         for command, expected in [
             ("sm --version", "sm "), ("sm status", "demo: 0 ideas"),
-            ("sm chief-tokens --days 7 --json", '"summary"'),
         ]:
             result = run(reads, "/bin/sh", "-c", command)
             assert result.returncode == 0, result.stderr
@@ -453,7 +452,6 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
 
         assert sm("--version").startswith("sm ")
         assert "demo: 0 ideas" in sm("status")
-        assert json.loads(sm("chief-tokens", "--days", "7", "--json"))["summary"]["calls"] == 0
         assert "chief shell" in sm("record-chief", code=2)
         assert cli.main(["-i", "demo", "add", "from outside the shell"]) == 0
         assert "demo: 1 idea" in sm("-i", "demo", "status")

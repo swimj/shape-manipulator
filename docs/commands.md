@@ -42,8 +42,7 @@ sm -i <project> worktree-cleanup --preview  # next batch and reasons
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
-sm -i <project> chief-tokens     # main chief context and estimated cost (--days N, --calls, --json)
-sm -i <project> record-chief     # collect usage and backfill chief transcript measurements
+sm -i <project> record-chief     # record hourly chief usage
 sm -i <project> research-thread open "Storage options" --framing-file question.md --ref index.md
 sm -i <project> research-thread open "Storage options" --idle  # start from the terminal
 sm -i <project> research-thread open "Analytics" --framing-file question.md --browser
@@ -56,11 +55,9 @@ sm -i <project> research-thread open "Search notes" --framing-file question.md -
 sm -i <project> research-thread close <id>  # stop and retire an unjoined session
 sm -i <project> call research_ask 'question=Which options are supported?' agent=codex
 sm -i <project> call research_get id=q-37  # read the question and sourced report
-sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
 sm -i <project> wiki-rebuild --apply  # review and apply the diff to compactor-maintained pages
 sm -i <project> wiki-rebuild --apply --yes  # add --allow-removals if removing more than half the pages
-sm -i <project> wiki-unwrap      # review and unpack a page map stored in index.md (--yes skips the prompt)
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
 sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp

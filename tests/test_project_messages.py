@@ -67,7 +67,7 @@ def test_exchange_over_mcp(pair, capsys, monkeypatch):
 
         assert chief(a, "project_list") == {"projects": ["beta"], "total": 1, "next_after": None}
         assert chief(b, "project_list")["projects"] == ["alpha"]
-        for role in ("shaper", "reviewer", "compactor"):
+        for role in ("shaper", "compactor"):
             assert not TOOLS.intersection(t.name for t in call(a, role, "__list__").tools)
             for name in TOOLS:
                 assert call(a, role, name, SEND if name == "project_send" else {}).is_error

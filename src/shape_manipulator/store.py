@@ -158,13 +158,6 @@ CREATE TABLE IF NOT EXISTS chief_transcript_cursors (
     last_ts     TEXT
 );
 
-CREATE TABLE IF NOT EXISTS chief_context_cursors (
-    transcript_id TEXT PRIMARY KEY,
-    byte_offset   INTEGER NOT NULL,
-    chief_agent   INTEGER,
-    saw_call      INTEGER NOT NULL
-);
-
 -- Local boot diagnostics. These survive projection rebuilds and have no activity events.
 CREATE TABLE IF NOT EXISTS chief_launches (
     id         INTEGER PRIMARY KEY,

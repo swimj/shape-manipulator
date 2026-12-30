@@ -76,7 +76,6 @@ def _prepare_holds(cfg: config.Config) -> int:
 def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
     try:
         cfg = config.load(home / "config.toml")
-        config.ensure_reviewer_token(cfg, home, wait=wait)
         if home.name == "sm-dev" and "merge_policy" not in cfg.project:
             with config.edit_config(home / "config.toml", wait=wait) as doc:
                 if doc.get("policy", {}).get("handoff_lanes", 1) == 1:

@@ -4,7 +4,7 @@
 
 `2.1.326`:
 
-- Headless shaper/reviewer/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
+- Headless shaper/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
   --tools "" --allowedTools "mcp__sm"`. `--restricted` removes Bash/code-running tools and
   WebFetch and ignores user/project settings; `--tools ""` removes all built-in tools;
   `--strict-mcp-config` ignores every MCP server except the ones in `--mcp-config`.
@@ -220,18 +220,11 @@ The headless role settings below apply to separate workers.
 
 Codex CLI `0.167.2` (`codex exec`):
 
-- `codex exec --worktree -s workspace-write -c sandbox_workspace_write.network_access=true
-  --json -o <last message file> -` run in the codeline, prompt on stdin. `--worktree` creates the
-  worktree under `~/.codex/worktrees/<id>/<repo>` on a **detached HEAD**; it does not copy
-  untracked files (`.worktreeinclude` is Claude's), so the agent installs dependencies itself, which
-  needs network (off by default in `workspace-write`). Commits work inside the sandbox.
+- `codex exec -s workspace-write -c sandbox_workspace_write.network_access=true
+  --json -o <last message file> -` runs in the detached worktree sm prepares, with the prompt on stdin.
 - No system-prompt flag; sm needs none, since the implementer gets only the brief on stdin.
 - `--json` emits JSONL: `item.completed` items (`agent_message`, `command_execution`) and
   `turn.completed` with `usage` (input, cached input, output tokens; no cost).
-
-Claude Code as implementer (alternative): `claude -p -w sm-<packet id>` creates
-`<repo>/.claude/worktrees/sm-<packet id>` on branch `worktree-sm-<packet id>` and copies the
-files listed in the repo's `.worktreeinclude`; it does not report the path in its JSON output.
 
 ## Finding and reopening a Codex thread
 

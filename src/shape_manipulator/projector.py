@@ -393,12 +393,6 @@ CREATE TABLE IF NOT EXISTS chief_usage_receipts (
     id      TEXT PRIMARY KEY,
     counts  TEXT NOT NULL                -- JSON token counts for a response, empty object for a tool call
 );
-CREATE TABLE IF NOT EXISTS chief_context (
-    id        TEXT PRIMARY KEY,
-    first_seq INTEGER NOT NULL,
-    position  INTEGER NOT NULL,
-    data      TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
@@ -408,26 +402,12 @@ CREATE TABLE IF NOT EXISTS interventions (
     note          TEXT,
     closed_by     TEXT
 );
-CREATE TABLE IF NOT EXISTS lesson_proposals (
-    seq           INTEGER PRIMARY KEY,
-    lesson_id     INTEGER NOT NULL,
-    outcome       TEXT NOT NULL,
-    rationale     TEXT NOT NULL,
-    draft         TEXT NOT NULL,
-    issue_title   TEXT,
-    state         TEXT NOT NULL,
-    decision_note TEXT,
-    item_id       TEXT,
-    issue_repo    TEXT,
-    error         TEXT
-);
-CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, state);
 """
 
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 62
+INDEX_VERSION = 63
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -458,9 +438,7 @@ INDEX_TABLES: dict[str, str] = {
     "wiki_gaps": "seq",
     "runs": "run_id",
     "chief_usage_receipts": "id",
-    "chief_context": "id",
     "interventions": "seq",
-    "lesson_proposals": "seq",
 }
 
 
@@ -1377,17 +1355,6 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
                          ((key, _json(counts)) for key, counts in receipts.items() if isinstance(counts, dict)))
 
 
-@_on("chief_context_measured")
-def _chief_context(conn: sqlite3.Connection, e: Event) -> None:
-    # Corrections to provisional usage retain the response's original position.
-    conn.executemany("""
-        INSERT INTO chief_context (id, first_seq, position, data) VALUES (?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET data = excluded.data
-    """, ((f"{row['kind']}:{row['id']}", e.seq, i, _json(row))
-          for i, row in enumerate(_list(e.payload.get("records")))
-          if isinstance(row, dict) and _str(row.get("id")) and _str(row.get("kind"))))
-
-
 @_on("run_started")
 def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
@@ -1921,33 +1888,6 @@ def _lesson_edited(conn: sqlite3.Connection, e: Event) -> None:
     )
 
 
-@_on("lesson_proposed")
-def _lesson_proposed(conn: sqlite3.Connection, e: Event) -> None:
-    p = e.payload
-    conn.execute(
-        "INSERT INTO lesson_proposals (seq, lesson_id, outcome, rationale, draft, issue_title, state)"
-        " SELECT ?, seq, ?, ?, ?, ?, 'pending' FROM interventions WHERE seq = ? AND packet_id = ?",
-        (e.seq, _str(p.get("outcome")), _str(p.get("rationale")), _str(p.get("draft")),
-         _str(p.get("issue_title")) or None, _seq(p.get("lesson_id")), e.subject),
-    )
-
-
-@_on("lesson_proposal_decided")
-def _lesson_proposal_decided(conn: sqlite3.Connection, e: Event) -> None:
-    p = e.payload
-    conn.execute(
-        "UPDATE lesson_proposals SET state = ?, decision_note = ?, item_id = ?, issue_repo = ? WHERE seq = ?",
-        ("approved" if p.get("decision") == "approve" else "declined", _str(p.get("note")) or None,
-         _str(p.get("item_id")) or None, _str(p.get("issue_repo")) or None, _seq(p.get("proposal_id"))),
-    )
-
-
-@_on("lesson_issue_failed")
-def _lesson_issue_failed(conn: sqlite3.Connection, e: Event) -> None:
-    conn.execute("UPDATE lesson_proposals SET error = ? WHERE seq = ?",
-                 (_str(e.payload.get("error")), _seq(e.payload.get("proposal_id"))))
-
-
 @_on("lesson_integrated", "lesson_dropped")
 def _lesson_closed(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute(
@@ -1965,7 +1905,8 @@ for _kind in ("research_thread_opened", "research_thread_closed", "research_thre
               "service_deploy_started", "service_deploy_target", "service_restart_started", "service_rollback_started",
               "service_deploy_succeeded", "service_deploy_failed",
               "service_rolled_back", "service_rollback_failed", "service_restarted", "service_restart_failed",
-              "shape_requested", "compact_requested", "shaper_input_measured", "chief_limit_changed"):
+              "lesson_proposed", "lesson_proposal_decided", "lesson_issue_failed",
+              "shape_requested", "compact_requested", "shaper_input_measured", "chief_context_measured", "chief_limit_changed"):
     _HANDLERS[_kind] = lambda conn, e: None
 
 
@@ -1980,7 +1921,7 @@ def apply(conn: sqlite3.Connection, event: Event) -> None:
 
 
 def drop(conn: sqlite3.Connection) -> None:
-    for table in INDEX_TABLES:
+    for table in (*INDEX_TABLES, "lesson_proposals", "chief_context"):
         conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 

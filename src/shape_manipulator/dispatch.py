@@ -3,8 +3,7 @@
 Urgent hand-offs run independently. Ordinary hand-offs free their lane when blocked.
 Their queued replies get the next free lane before new work.
 The codeline's own guidance covers project context and governs how it works
-and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
-other harnesses make their own, found by comparing `git worktree list`), and finds
+and delivers PRs. sm prepares each run's worktree and finds
 the packet's PRs from the branches made in it. A run that ends without a PR needs
 Justin. An attached thread stops after planning so Justin can join it with
 `sm attach`. For a blocked hand-off he can also answer through the chief.
@@ -20,7 +19,7 @@ import subprocess
 import sys
 import time
 from _thread import LockType
-from collections.abc import Collection, Iterator
+from collections.abc import Collection
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
@@ -268,44 +267,6 @@ def worktrees(repo: Path, cmd: Cmd) -> set[str]:
     return {field.removeprefix("worktree ") for field in out.split("\0") if field.startswith("worktree ")}
 
 
-def find_run_worktree(proj: Project, trace: Path, packet_id: str, cmd: Cmd, *, exclusive: bool) -> str | None:
-    """Identify the new checkout from this harness's own Git processes.
-
-    The first line records the worktrees present at launch. Git appends its setup
-    trace, including the checkout used by worktree add, even for a detached HEAD.
-    """
-    with trace.open(errors="replace") as lines:
-        before = set(json.loads(lines.readline()))
-        observed = {line.partition(" setup: worktree: ")[2].rstrip("\n")
-                    for line in lines if " setup: worktree: " in line}
-    new = worktrees(proj.repo, cmd) - before
-    named = {w for w in new if packet_id in w or trace.stem in Path(w).parts}
-    candidates = named or (new & observed)
-    if len(candidates) == 1:
-        return candidates.pop()
-    if not exclusive:
-        return None
-    # Single hand-off harnesses that do not use the Git CLI have no setup trace.
-    if len(new) == 1:
-        return new.pop()
-    worked = [w for w in new if commits_ahead(proj, Path(w), cmd) > 0 or is_dirty(Path(w), cmd)]
-    return worked[0] if len(worked) == 1 else None
-
-
-def is_dirty(path: Path, cmd: Cmd) -> bool:
-    try:
-        return bool(cmd(["git", "-C", str(path), "status", "--porcelain"]).strip())
-    except CommandError:
-        return False
-
-
-def commits_ahead(proj: Project, path: Path, cmd: Cmd) -> int:
-    try:
-        return int(cmd(["git", "-C", str(path), "rev-list", "--count", f"origin/{proj.base}..HEAD"]).strip() or 0)
-    except CommandError:
-        return 0
-
-
 def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | None = None,
                       *, strict: bool = False) -> list[str]:
     """Branches made in a worktree: its current branch and every local branch whose tip is in
@@ -448,15 +409,10 @@ def _recover_guidance(cfg: Config, store: Store, instance_dir: Path, actor: str)
         print(f"Could not check Codex guidance receipts: {exc}", flush=True)
 
 
-def _orphaned_kickoffs(store: Store, instance_dir: Path) -> Iterator[tuple[Row, Path]]:
+def _orphaned_kickoffs(store: Store) -> list[Row]:
     # Replies and conflict turns have their own receipts in the claim loop.
-    for packet in store.query("SELECT * FROM packets WHERE execution='handoff' AND joined=0 AND state='running'"
-                              " AND blocked_seq IS NULL AND run_id IS NOT NULL"):
-        run_id = packet["run_id"]
-        if Path(run_id).name == run_id:
-            trace = instance_dir / "runs" / f"{run_id}.worktrees"
-            if packet["worktree"] or trace.is_file():
-                yield packet, trace
+    return store.query("SELECT * FROM packets WHERE execution='handoff' AND joined=0 AND state='running'"
+                       " AND blocked_seq IS NULL AND run_id IS NOT NULL AND worktree IS NOT NULL")
 
 
 def _review_branch(wt: str | None, base: str, cmd: Cmd) -> dict[str, str]:
@@ -489,7 +445,7 @@ def _recover_outcome(cfg: Config, instance_dir: Path, packet: Row) -> tuple[str,
 
 
 def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, cmd: Cmd,
-                     packet: Row, trace: Path, *, wait: bool) -> str:
+                     packet: Row, *, wait: bool) -> str:
     """Wait for a surviving harness, then settle its recorded run without sending the brief again."""
     pid = packet["id"]
     same_run = "SELECT 1 FROM packets WHERE id=? AND run_id=? AND state='running' AND joined=0"
@@ -500,8 +456,6 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
                 return f"{pid}: hand-off already settled or joined"
             proj = Project.from_config(cfg, instance_dir)
             wt = packet["worktree"]
-            if not wt:
-                wt = find_run_worktree(proj, trace, pid, cmd, exclusive=False)
             target = replace(proj, base=packet["base_branch"] or proj.base)
             reviewing = checkins.named(packet["body_md"])
             outcome = _recover_outcome(cfg, instance_dir, packet) if reviewing else None
@@ -510,7 +464,7 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
                                   **_review_branch(wt, target.base, cmd))
                 prs = []
             else:
-                prs = find_prs(target, pid, wt, [], cmd, base_commit=packet["base_commit"]) if wt else []
+                prs = find_prs(target, pid, wt, [], cmd, base_commit=packet["base_commit"])
                 if prs:
                     outcome = None
                 elif not reviewing:
@@ -527,7 +481,6 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
                 else:
                     kind, payload, wake = _record_turn_pr(cfg, store, pid, actor, prs, packet["merge_policy"],
                                                           {"worktree": wt})
-            trace.unlink(missing_ok=True)
         if kind == "packet_merged":
             _wake_after_merge(instance_dir, wake)
         if kind == "run_blocked" and payload.get("stop_reason") == "check_in":
@@ -701,11 +654,11 @@ def dispatch_once(
     # Threads are allocated on demand. Packet eligibility sets the concurrency limit.
     with ThreadPoolExecutor(max_workers=sys.maxsize) as workers:
         recover = partial(_recover_kickoff, cfg, store, instance_dir, actor, cmd, wait=drain)
-        for packet, trace in _orphaned_kickoffs(store, instance_dir):
+        for packet in _orphaned_kickoffs(store):
             if drain:
-                active[workers.submit(recover, packet, trace)] = packet["id"]
+                active[workers.submit(recover, packet)] = packet["id"]
             else:
-                print(recover(packet, trace), flush=True)
+                print(recover(packet), flush=True)
         while True:
             if drain:
                 cfg = config.load(instance_dir / "config.toml")
@@ -837,8 +790,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if strict_pr:
         from .restack import Restack
         stack = Restack(proj, store, instance_dir, cmd, actor)
-    before = None  # only harnesses that make their own worktree need a before/after comparison
-    exclusive = False
+    app_server = bool(amendment) or agents.is_app_server(cfg)
     queued_seq = None if amendment else packet["updated_seq"]
 
     def check_queue_claim() -> None:
@@ -856,7 +808,6 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if amendment:
         cwd = Path(packet["worktree"])
     else:
-        app_server = agents.is_app_server(cfg)
         try:
             if not app_server and packet["execution"] == "handoff" and checkins.named(packet["body_md"]):
                 raise _SetupError("a check-in needs the Codex app-server implementer")
@@ -864,22 +815,9 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 raise _SetupError("attached planning requires a resumable implementer (codex app-server)")
             with worktree_setup:
                 revision = proj.fetch_base(cmd)
-                auto = packet["execution"] == "handoff" and cfg.merge_policy == "auto"
-                if app_server or auto or packet["builds_on"]:
-                    cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision, trust=app_server)
-                else:
-                    cwd = proj.repo
-                    revision = cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd).strip()
+                cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision, trust=app_server)
                 if app_server and not run_agent:
                     git_dirs = proj.git_writable_roots(cwd, cmd)
-                if not app_server:
-                    # A harness making its own worktree inherits the launch checkout's base.
-                    # Even at one lane, an earlier worker may still be creating
-                    # its checkout when an urgent or ordinary hand-off starts.
-                    exclusive = cfg.handoff_lanes == 1 and not store.query_one(
-                        "SELECT 1 FROM packets WHERE id!=? AND state IN ('queued','running')"
-                        " AND execution='handoff' AND worktree IS NULL LIMIT 1", (packet["id"],))
-                    before = worktrees(proj.repo, cmd)
         except _SetupError as exc:
             with store.transaction():
                 check_queue_claim()
@@ -906,8 +844,6 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if amendment:
         plan.context_version = amendment["context_version"]
 
-    trace = plan.log_path.with_suffix(".worktrees")
-
     kickoff_settings = claim.kickoff
 
     def check_handback(*, claiming: bool = False) -> None:
@@ -924,7 +860,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         nonlocal queued_seq
         kickoff = None
         payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name,
-                                   "base_commit": plan.base_commit, **(effective or {})}
+                                   "base_commit": plan.base_commit, "worktree": str(cwd), **(effective or {})}
         if handback:
             # The app-server owns the writer and has ruled out a prior receipt.
             # Check Git and GitHub here, before the database write, even on retry.
@@ -945,8 +881,6 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             payload["stacked"] = bool(packet["base_commit"])
             if packet["execution"] == "handoff":
                 payload["merge_policy"] = cfg.merge_policy
-        if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
-            payload["worktree"] = str(cwd)
         if thread_id:
             payload["thread_id"] = thread_id
         with store.transaction():
@@ -960,10 +894,6 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                                           "branch": packet["branch"]})
             if not amendment and upgrade_pending.is_pending(instance_dir):
                 raise _UpgradePending
-            if before is not None:
-                trace.parent.mkdir(parents=True, exist_ok=True)
-                trace.write_text(json.dumps(sorted(before)) + "\n")
-                plan.env["GIT_TRACE_SETUP"] = str(trace.resolve())
             if not amendment:
                 plan.context_version = project_context.version(store)
                 # Only this transaction cuts off changes to the opening message.
@@ -1013,12 +943,12 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                         record_start(packet["thread_id"])
                 if run_agent:
                     joining.close()
-            kickoff = record_start() if not amendment and (run_agent or before is not None) else None
+            kickoff = record_start() if not amendment and (run_agent or not app_server) else None
             if run_agent:
                 result = run_agent(cfg, plan)
                 if kickoff and (result.turn_id or result.exit_code == 0):
                     kickoff.record("kickoff")
-            elif before is None:
+            elif app_server:
                 if amendment:
                     git_dirs = proj.git_writable_roots(plan.cwd, cmd)
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent, continuation=handback)
@@ -1057,16 +987,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                                       "question": question})
             return _check_in_message(cfg, packet, question)
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
-    worktree: str | None = str(plan.cwd) if before is None else None
-    try:
-        if before is not None:
-            # Preserve the legacy fallback only when no other startup overlapped
-            # this run, including a lane increase while the harness was working.
-            overlap = store.query_one("SELECT 1 FROM events WHERE seq>? AND kind IN ('packet_queued','run_started')"
-                                      " AND subject!=? LIMIT 1", (packet["updated_seq"], packet["id"]))
-            worktree = find_run_worktree(proj, trace, packet["id"], cmd, exclusive=exclusive and not overlap)
-    except (CommandError, ValueError, OSError):
-        pass
+    worktree = str(plan.cwd)
     planning = packet["execution"] == "attached"
     review = (checkins.stop(packet["body_md"], result.text)
               if not planning and not strict_pr and result.exit_code == 0 and result.thread_id and result.turn_id else None)
@@ -1077,7 +998,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         elif strict_pr:
             prs = checkins.delivery(stack, packet, finished=True)
         else:
-            prs = find_prs(proj, packet["id"], worktree, [], cmd, base_commit=packet["base_commit"]) if worktree else []
+            prs = find_prs(proj, packet["id"], worktree, [], cmd, base_commit=packet["base_commit"])
     except (CommandError, ValueError, OSError) as exc:
         lookup_error = str(exc)
         prs = []
@@ -1120,8 +1041,6 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             wake_dispatcher = kind == "run_blocked" and not planning and dispatch_waiting(store, lane_freed=True, lanes=cfg.handoff_lanes)
     if kind == "packet_merged":
         _wake_after_merge(instance_dir, wake_dispatcher)
-    if before is not None:
-        trace.unlink(missing_ok=True)
     if kind != "run_blocked":
         implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
         if kind == "packet_merged":
@@ -1138,10 +1057,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if result.thread_id:
         join = cfg.attach_command(packet["handle"])
         next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"
-    elif worktree:
-        next_step = f"continue in the worktree {worktree}"
     else:
-        next_step = f"worktree unidentified. Link the PR with sm -i {cfg.name} link {packet['handle']} <pr>"
+        next_step = f"continue in the worktree {worktree}"
     message = f"{_brief(question)} ({next_step})"
     return f"{packet['id']}: needs you: {message}"
 

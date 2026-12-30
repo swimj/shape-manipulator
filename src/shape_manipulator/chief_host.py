@@ -11,13 +11,12 @@ import shutil
 import signal
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack, ExitStack, redirect_stderr, suppress
-from datetime import UTC, datetime
+from contextlib import AsyncExitStack, ExitStack, redirect_stderr
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from . import chief_config, chief_limits, chief_reads, chief_shell, chief_uploads, config, inspection
+from . import chief_config, chief_reads, chief_shell, chief_uploads, config, inspection
 from .chief_attach import FRAME_LIMIT, decode, valid_request
 from .chief_timing import Timings
 
@@ -279,9 +278,9 @@ class Conversation:
             await client.interrupt()
         return "delivered"
 
-    async def receive(self, client, session_id, db_path: Path, writer: ThreadPoolExecutor):
+    async def receive(self, client, session_id):
         from claude_agent_sdk import (
-            AssistantMessage, RateLimitEvent, ResultMessage, SystemMessage, TextBlock, ToolUseBlock,
+            AssistantMessage, ResultMessage, SystemMessage, TextBlock, ToolUseBlock,
         )
         from claude_agent_sdk.types import StreamEvent
 
@@ -295,13 +294,6 @@ class Conversation:
                 self.initialized.set()
             elif not self.initialized.is_set() and isinstance(msg, (AssistantMessage, StreamEvent, ResultMessage)):
                 raise HostError("Missing Claude session authentication details.")
-            elif isinstance(msg, RateLimitEvent) and self.initialized.is_set():
-                # Queue only allowlisted values. Never wait for SQLite in the
-                # message loop or send recording failures down the chat stream.
-                with suppress(Exception):
-                    if msg.session_id == session_id:
-                        reading = chief_limits.hosted(msg.rate_limit_info)
-                        writer.submit(chief_limits.record, db_path, "hosted", reading, datetime.now(UTC))
             elif isinstance(msg, StreamEvent) and not msg.parent_tool_use_id:
                 event = msg.event
                 if event.get("type") == "message_start":
@@ -350,9 +342,8 @@ async def serve(launch: ChiefLaunch, conversation: Conversation, inputs):
                     or plan not in ("Claude Pro", "Claude Max", "Claude Team", "Claude Enterprise")):
                 raise HostError("No confirmed Claude subscription. Check the mini’s Claude Code login.")
         conversation.emit("ready", session=launch.session.id, plan=plan)
-        writer = ThreadPoolExecutor(max_workers=1)
         tasks = [asyncio.create_task(inputs(client)),
-                 asyncio.create_task(conversation.receive(client, launch.session.id, launch.db_path, writer))]
+                 asyncio.create_task(conversation.receive(client, launch.session.id))]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -362,7 +353,6 @@ async def serve(launch: ChiefLaunch, conversation: Conversation, inputs):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            writer.shutdown(wait=False)
 
 
 async def stdio(launch, tokens):

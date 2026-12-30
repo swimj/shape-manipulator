@@ -73,8 +73,7 @@ def test_list_order_budget_and_role_boundaries(tmp_path, monkeypatch):
         core.candidate_add(CHIEF, "project", text, "why", "asked")
         item = core.intake_add(CHIEF, text)
         p = core.packet_propose(SHAPER, text, "S", "Brief", [item["id"]], "Why")
-        lesson = core.intervention_log(CHIEF, p["id"], text, "why")
-        core.lesson_propose(Caller.for_role("reviewer"), lesson["id"], "drop", "Reason", text)
+        core.intervention_log(CHIEF, p["id"], text, "why")
         core.store.append("packet_merged", actor="harvester", subject=p["id"],
                           payload={"completion": {"follow_ups": [text]}})
         command_log._append(tmp_path, json.dumps({"command": "verify", "error": text}).encode() + b"\n")

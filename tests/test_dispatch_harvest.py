@@ -66,7 +66,7 @@ def world(tmp_path, monkeypatch, archive_codex):
     instance = tmp_path / "instance"
     cfg = Config(instance_dir=instance, db_path=instance / "state.db",
                  project={"name": "demo", "repo_path": str(repo), "github": "o/demo"})
-    cfg.agents["implementer"] = ["codex", "exec", "--worktree", "-"]  # harness-made worktrees
+    cfg.agents["implementer"] = ["codex", "exec", "-"]
     core = cli._core(cfg)
     (instance / "config.toml").write_text(config.render(cfg))
     monkeypatch.setenv("SM_HOME", str(instance))
@@ -134,27 +134,14 @@ def work_on(wt: Path, branch: str, name: str = "done.txt") -> None:
     git("-c", "user.email=a@example.com", "-c", "user.name=a", "commit", "-q", "-m", name, cwd=wt)
 
 
-plan_worktrees: list[Path] = []
-
-
 def fake_implementer(gh: FakeGh, text="Done; PR is up.", *, branches=("feature/done",), open_pr=True,
-                     claude_style=False, extra_worktree=False, exit_code=0, seen=None):
-    """Acts like a harness: creates its own worktree in the codeline, then works in it."""
+                     exit_code=0, seen=None):
     def run(cfg, plan):
         if seen is not None:
             seen.update(task=plan.task, cwd=plan.cwd, use_mcp=plan.use_mcp, env=plan.env)
-        repo = plan.cwd
-        if extra_worktree:  # Justin made an unrelated worktree meanwhile
-            run_cmd(["git", "-C", str(repo), "worktree", "add", "--detach", str(repo.parent / "unrelated")])
-        if claude_style:
-            wt = repo / ".claude" / "worktrees" / f"sm-{plan.subject}"
-            run_cmd(["git", "-C", str(repo), "worktree", "add", "-b", f"worktree-sm-{plan.subject}", str(wt)])
-        else:  # codex style: detached HEAD under its own folder
-            wt = repo.parent / "codex-wt" / plan.run_id
-            run_cmd(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt)])
-        plan_worktrees.append(wt)
+            seen["start"] = git("rev-parse", "HEAD", cwd=plan.cwd)
         for i, branch in enumerate(branches):
-            work_on(wt, branch, f"part{i}.txt")
+            work_on(plan.cwd, branch, f"part{i}.txt")
             if open_pr:
                 gh.open(branch, title=f"part {i}")
         return agents.RunResult(plan.run_id, exit_code, text, 12.0, {"cost_usd": 0.5, "output_tokens": 9})
@@ -203,22 +190,21 @@ def test_concurrent_manual_harvest_skips_busy_instance(tmp_path, monkeypatch, ca
         assert store.events() == []
 
 
-@pytest.mark.parametrize("claude_style", [False, True])
-def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style):
+def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world):
     cfg, core, instance, repo = world
     pid = approve(core)
     gh, seen, writer = FakeGh(), {}, Writer()
 
     msg = dispatch_once(cfg, core.store, instance, cmd=gh,
-                        run_agent=fake_implementer(gh, claude_style=claude_style, seen=seen))
+                        run_agent=fake_implementer(gh, seen=seen))
     assert "PR opened https://gh/pr/1" in msg
     assert seen["task"] == f"# T\n\n## Goal\nx\n\nuse the last paragraph\n\n{agents.PR_INSTRUCTION}\n\n{agents.CHECK_INSTRUCTION}\n\n" + REVIEW_INSTRUCTION
     assert core.handoff_run(CHIEF, pid)["instructions"] == seen["task"]
     assert seen["use_mcp"] is False and "SM_TOKEN" not in seen["env"]
-    assert seen["cwd"] == repo  # the harness starts in the codeline and makes its own worktree
+    assert seen["cwd"] == instance / "worktrees" / pid / repo.name
     p = core._packet(pid)
     assert p["state"] == "pr_open" and p["pr_url"] == "https://gh/pr/1" and p["branch"] == "feature/done"
-    assert p["worktree"] == str(plan_worktrees[-1])
+    assert p["worktree"] == str(seen["cwd"])
     assert core.status(CHIEF)["runs"]["recent"][0]["cost_usd"] == 0.5
 
     notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=writer)
@@ -237,15 +223,6 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     delta = core.wiki_pending(Caller.for_role("compactor", "c"))["deltas"][0]
     assert delta["wiki_delta"] == [{"page": "roadmap.md", "change": "Finished readings are marked done."}]
     assert core.store.verify() == []
-
-
-def test_finds_its_worktree_among_others(world):
-    cfg, core, instance, repo = world
-    pid = approve(core)
-    gh = FakeGh()
-    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, extra_worktree=True))
-    assert "PR opened" in msg
-    assert core._packet(pid)["worktree"] == str(plan_worktrees[-1])
 
 
 @pytest.mark.parametrize("offline_at_merge", [False, True])
@@ -387,7 +364,7 @@ def test_chief_publishes_first_copy_on_launch(world, monkeypatch, legacy):
     argv, = commands
     prompt = argv[argv.index("--append-system-prompt") + 1]
     assert "current/" in prompt and "chief_refresh" in prompt and "wiki_gap" in prompt
-    assert "Use code for precision" in prompt and "direction.md" in prompt
+    assert "direction.md" in prompt
 
 
 @pytest.mark.parametrize("client", ["chief", "chief-host"])
@@ -573,8 +550,8 @@ def test_shaper_reads_fetched_commit_through_two_publications(world, tmp_path, m
 
     def read_during_refresh(cfg, plan, **kwargs):
         prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
-        assert "read-only checkout" in prompt and "wiki_gap" in prompt and "Use code for precision" in prompt
-        assert "direction.md" in prompt and "Cite the path and commit" in prompt
+        assert "read-only checkout" in prompt and "wiki_gap" in prompt
+        assert "direction.md" in prompt
         assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
         published = chief_copy.current(instance)
         assert revision in plan.task and git("rev-parse", "HEAD", cwd=published).strip() == revision
@@ -646,7 +623,7 @@ def test_run_without_pr_needs_justin(world, monkeypatch):
     msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, text, open_pr=False))
     assert "needs you: Should the Library replace" in msg and gh.prs == []  # sm opens no PR itself
     p = core._packet(pid)
-    assert p["state"] == "blocked" and p["question"] == text and p["worktree"] == str(plan_worktrees[-1])
+    assert p["state"] == "blocked" and p["question"] == text and p["worktree"] == str(instance / "worktrees" / pid / "repo")
     assert "I traced" not in msg
 
     # Justin continues in the worktree; the agent opens the PR; the harvester finds it by branch.
@@ -663,13 +640,13 @@ def test_external_handoff_crash_records_failure_without_a_kill_timer(world, monk
     timer = Mock()
     monkeypatch.setattr("threading.Timer", timer)
     cfg.agents["implementer"] = [
-        "sh", "-ec", "cat >/dev/null\ngit worktree add -qb feature/done ../worker\nkill -TERM $$",
+        "sh", "-ec", "cat >/dev/null\ngit switch -qc feature/done\nkill -TERM $$",
     ]
     dispatch_once(cfg, core.store, instance, cmd=gh)
     timer.assert_not_called()
     p = core._packet(pid)
     assert p["state"] == "failed" and p["failure"].startswith("exit -15:")
-    assert p["worktree"] == str(repo.parent / "worker")
+    assert p["worktree"] == str(instance / "worktrees" / pid / repo.name)
 
     gh.open("feature/done")  # rescued by hand: the harvester still follows it
     harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
@@ -1898,9 +1875,9 @@ def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, mo
         assert (packet["state"], packet["branch"]) == ("pr_open", f"feature/{pid}")
 
 
-@pytest.mark.parametrize("harness_worktree", [False, True])
-def test_auto_handoff_starts_at_merged_staging_tip_without_harvest(world, monkeypatch, harness_worktree):
-    cfg, core, instance, repo = world if harness_worktree else app_world(world)
+@pytest.mark.parametrize("custom_command", [False, True])
+def test_auto_handoff_starts_at_merged_staging_tip_without_harvest(world, monkeypatch, custom_command):
+    cfg, core, instance, repo = world if custom_command else app_world(world)
     cfg.project.update(merge_policy="auto", base_branch="staging")
     first, second = approve(core), approve(core)
     store, gh, kicks = core.store, FakeGh(), []
@@ -1912,9 +1889,6 @@ def test_auto_handoff_starts_at_merged_staging_tip_without_harvest(world, monkey
 
     def run(c, plan):
         wt = plan.cwd
-        if harness_worktree:
-            wt = repo.parent / plan.run_id
-            git("worktree", "add", "--detach", str(wt), cwd=plan.cwd)
         starts.append(git("rev-parse", "HEAD", cwd=wt).strip())
         branch = f"feature/{plan.subject}"
         work_on(wt, branch, f"{plan.subject}.txt")
@@ -3112,9 +3086,9 @@ def test_stopped_dependency_needs_justin_and_can_be_revised(world, parent_state)
     assert next_packet(core.store)["id"] == child and digest != heartbeat(cfg)["needs_you"]
 
 
-@pytest.mark.parametrize("harness_worktree", [False, True])
-def test_review_stack_targets_parent_and_harvests_only_own_pr(world, harness_worktree):
-    cfg, core, instance, repo = world if harness_worktree else app_world(world)
+@pytest.mark.parametrize("custom_command", [False, True])
+def test_review_stack_targets_parent_and_harvests_only_own_pr(world, custom_command):
+    cfg, core, instance, repo = world if custom_command else app_world(world)
     gh, writer = FakeGh(), Writer()
     root = approve(core)
     child = propose(core, builds_on=root)
@@ -3129,9 +3103,6 @@ def test_review_stack_targets_parent_and_harvests_only_own_pr(world, harness_wor
         target = targets[pid]
         assert plan.task.endswith(REVIEW_INSTRUCTION.replace("main", target))
         cwd = plan.cwd
-        if harness_worktree:
-            cwd = repo.parent / plan.run_id
-            git("worktree", "add", "--detach", str(cwd), cwd=plan.cwd)
         assert git("rev-parse", "HEAD", cwd=cwd) == git("rev-parse", f"origin/{target}", cwd=repo)
         work_on(cwd, heads[pid], pid + ".txt")
         git("push", "origin", "HEAD", cwd=cwd)
@@ -3182,7 +3153,7 @@ def test_auto_dependency_waits_after_join_and_config_edit_then_fetches_merge(wor
     assert kicks == [instance]
     seen = {}
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
-    assert git("rev-parse", "HEAD", cwd=seen["cwd"]) == merged != git("rev-parse", "HEAD", cwd=repo)
+    assert seen["start"] == merged != git("rev-parse", "HEAD", cwd=repo)
     assert seen["task"].endswith(REVIEW_INSTRUCTION)
     assert core._packet(child)["merge_policy"] == "review"
 
@@ -3310,109 +3281,6 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert notes == publication_notes(instance)
     assert core._packet(child)["state"] == "failed"
-
-
-@pytest.mark.parametrize("other_result", ["packet_no_go", "packet_merged"])
-def test_split_lesson_waits_for_completion_and_records_last_merge(world, other_result):
-    cfg, core, instance, _ = world
-    lesson = core.intervention_log(CHIEF, propose(core), "Redo", "Missed release steps")["id"]
-    proposal = core.lesson_propose(Caller.for_role("reviewer"), lesson, "integrate-into-project",
-                                   "Prevent repeats", "Document and check release steps.")["proposal_id"]
-    item = core.lesson_decide(CHIEF, proposal, "approve")["item_id"]
-    first, last = [core.packet_propose(SHAPER, title, "S", title, [item], title, partial_item_ids=[item])["id"]
-                   for title in ("Document", "Check")]
-    # Merge the newest link first, so neither merge can rely on items.packet_id.
-    gh = FakeGh()
-    for index, pid in enumerate((last, first)):
-        assert core.lesson_list(CHIEF)[0]["id"] == lesson
-        if pid == first and other_result == "packet_no_go":
-            core.packet_decide(CHIEF, pid, "no_go")
-            break
-        core.packet_decide(CHIEF, pid, "go")
-        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"part/{index}",)))
-        gh.prs[-1]["state"] = "MERGED"
-        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-        assert core._packet(pid)["state"] == "merged"
-    assert core.shaper_context(SHAPER)["active_lessons"][0]["id"] == lesson
-    if other_result == "packet_merged":
-        core.store.append("run_joined", actor="human:attach", subject=last)
-        core.item_complete(SHAPER, item, "Documentation and checks both landed")
-        core.store.rebuild_index()
-        closed, = core.lesson_list(CHIEF, "integrated")
-        assert closed["id"] == lesson and closed["note"] == gh.prs[1]["url"]
-        assert closed["closed_by"] == SHAPER.actor
-        assert not core.shaper_context(SHAPER)["active_lessons"]
-    assert core.store.verify() == []
-
-
-def test_one_merge_can_finish_a_whole_lesson_and_contribute_to_two_splits(world):
-    cfg, core, instance, _ = world
-    lessons, items = [], []
-    for subject in ("Document", "Check", "Publish"):
-        lesson = core.intervention_log(CHIEF, propose(core), "Redo", subject)["id"]
-        proposal = core.lesson_propose(Caller.for_role("reviewer"), lesson, "integrate-into-project",
-                                       "Avoid repeats", subject)["proposal_id"]
-        lessons.append(lesson)
-        items.append(core.lesson_decide(CHIEF, proposal, "approve")["item_id"])
-    shared = core.packet_propose(SHAPER, "Release guide", "S", "Write guide", items, "Document the process",
-                                 partial_item_ids=items[1:])["id"]
-    core.packet_decide(CHIEF, shared, "go")
-    gh = FakeGh()
-    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
-    gh.prs[0]["state"] = "MERGED"
-    harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-    assert [l["id"] for l in core.lesson_list(CHIEF)] == lessons[1:]
-    retry = core.packet_propose(SHAPER, "Check", "S", "More checks", [items[1]], "Verify",
-                                partial_item_ids=[items[1]])["id"]
-    core.packet_decide(CHIEF, retry, "no_go")
-    core.item_complete(CHIEF, items[1], "Existing checks suffice with the guide")
-    assert [l["id"] for l in core.lesson_list(CHIEF)] == lessons[2:]
-    assert [l["note"] for l in core.lesson_list(CHIEF, "integrated")] == [gh.prs[0]["url"]] * 2
-    assert core.store.verify() == []
-
-
-@pytest.mark.parametrize("outcome, title", [("integrate-into-project", None), ("integrate-into-sm", "Release gates")])
-def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, monkeypatch, outcome, title):
-    cfg, core, instance, _ = world
-    path = instance / "config.toml"
-    with config.edit_config(path) as doc:
-        doc["policy"]["lesson_issue_repo"] = "O/Demo"
-    reviewer = Caller.for_role("reviewer")
-    source = propose(core)
-    lesson = core.intervention_log(CHIEF, source, "Had to redo packaging", "The project workflow was unclear")["id"]
-    draft = "Document when to package a release in docs/releasing.md."
-    proposed = core.lesson_propose(reviewer, lesson, outcome, "Clarify release gates.", draft, title)["proposal_id"]
-    assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] is None
-    assert core.status(CHIEF)["lesson_proposals"][0]["issue_repo"] is None
-    if title:
-        assert "integrate-into-sm (local intake)" in cli.board(config.load(path), core.store, instance)
-    with monkeypatch.context() as patch:
-        patch.setattr(subprocess, "run", Mock(side_effect=AssertionError("local approval invoked a subprocess")))
-        item = core.lesson_decide(CHIEF, proposed, "approve")["item_id"]
-        with config.edit_config(path) as doc:
-            doc["policy"]["lesson_issue_repo"] = "elsewhere/other"
-        assert core.lesson_decide(CHIEF, proposed, "approve")["item_id"] == item
-    assert core.item_get(CHIEF, item)["text"] == (f"{title}\n\n{draft}" if title else draft)
-    assert core.item_get(CHIEF, item)["refs"] == [f"lesson:{lesson}"]
-    assert core.review_context(reviewer)["lessons"] == []
-    assert core.lesson_proposal_list(CHIEF) == []
-    assert core.status(CHIEF)["lesson_proposals"] == []
-    assert core.shaper_context(SHAPER)["active_lessons"][0]["id"] == lesson
-    unrelated = core.intake_add(CHIEF, "Publish release notes", refs=[f"lesson:{lesson}"])["id"]
-    for index, item_id in enumerate([unrelated, item]):
-        pid = core.packet_propose(SHAPER, "Release guidance", "S", "Document it.", [item_id], "Release")["id"]
-        core.packet_decide(CHIEF, pid, "go")
-        gh = FakeGh()
-        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"fix/{index}",)))
-        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-        assert core.lesson_list(CHIEF)[0]["id"] == lesson
-        gh.prs[0]["state"] = "MERGED"
-        harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-    assert core.lesson_list(CHIEF) == []
-    closed, = core.lesson_list(CHIEF, "integrated")
-    assert closed["id"] == lesson and closed["note"] == gh.prs[0]["url"]
-    assert closed["closed_by"].startswith("harvester:")
-    assert core.store.verify() == []
 
 
 @pytest.mark.parametrize("failed", [False, True])

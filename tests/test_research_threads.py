@@ -243,11 +243,10 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert [event.subject for event in core.store.events(kinds=["handin_received"])] == [handin]
     guidance = seed["content"][0]["text"]
     gate = guidance.index("Only when Justin asks for a hand-in")
-    assert gate < guidance.index("wiki-worthy facts") < guidance.index("handoff --source")
+    assert gate < guidance.index("handoff --source")
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
                  '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "current sm state", opened.payload["commit"],
                  "without asking for more access", "retry the same command", "returns the original ID",
-                 "findings, sources, open points", "suggest a page",
                  "wiki text", "investigate expansion", "blocked personal MCP server", "chief to allow it",
                  rt.source_label(thread_id, "investigate expansion")]:
         assert text in seed["content"][0]["text"]

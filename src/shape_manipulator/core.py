@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import (
-    actions, arcs, checkins, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
+    actions, arcs, checkins, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection,
     merge_checks, pr_checks, project_context, release_visions, replies, upgrade_pending,
 )
 from .chief_events import APP_ACTION_BY_EVENT
@@ -620,7 +620,7 @@ def _check_index_link(store: Store, path: str, content: str) -> None:
 
 
 def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: list[dict],
-                       delete_paths: list[str], seqs: list[int], summary: str, *, advance_cursor: bool = True) -> int:
+                       delete_paths: list[str], seqs: list[int], summary: str) -> int:
     """Commit validated page operations and acknowledgements against their original snapshot."""
     with store.transaction():
         _check_compactor_paths({p["path"] for p in pages}.union(delete_paths))
@@ -635,8 +635,7 @@ def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: li
                                    "summary": summary, "delete_paths": delete_paths})
         for path in delete_paths:
             store.append("page_deleted", actor=caller.actor, subject=path)
-        if advance_cursor:
-            store.set_cursor("compactor", through_seq)
+        store.set_cursor("compactor", through_seq)
         return ev.seq
 
 
@@ -1846,7 +1845,6 @@ class Core:
             ] + [{**summary(p), "reply_label": p["question"]} for p in blocked if p["stop_reason"] == "handback"],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
-            "lesson_proposals": lessons.proposals(self.store, settings.policy["lesson_issue_repo"], self.project),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -1868,8 +1866,6 @@ class Core:
                 _preview(entry, "title")
             for entry in result["active_lessons"]:
                 _preview(entry, "what_happened", "why_premature")
-            for entry in result["lesson_proposals"]:
-                _preview(entry, "rationale", "error")
             for entry in result["recent_steers"]:
                 _preview(entry, "message", "reason")
             for entry in feedback or []:
@@ -2444,8 +2440,6 @@ class Core:
         if lesson is None:
             raise HandleError(f"no lesson with id {id}")
         _require(lesson["state"] == "active", f"lesson {id} is already {lesson['state']}")
-        approved = self.store.query_one("SELECT 1 FROM lesson_proposals WHERE lesson_id = ? AND state = 'approved'", (id,))
-        _require(approved is None, "this lesson is awaiting its approved issue or completion of its local item")
         return lesson
 
     @handle("chief", writes=True)
@@ -2472,57 +2466,6 @@ class Core:
             ev = self.store.append(f"lesson_{outcome}", actor=caller.actor, subject=lesson["packet_id"],
                                    payload={"lesson_id": id, "note": note})
         return {"id": id, "state": outcome, "seq": ev.seq}
-
-    @handle("reviewer")
-    def review_context(self, caller: Caller) -> dict[str, Any]:
-        return lessons.review_context(self.store)
-
-    @handle("reviewer")
-    def review_history(self, caller: Caller, after: int, through: int) -> dict[str, Any]:
-        _require(type(after) is int and type(through) is int and 0 <= after <= through < 2**63,
-                 "expected an event sequence range from after to through")
-        return lessons.review_history(self.store, after, through)
-
-    @handle("reviewer")
-    def review_guidance(self, caller: Caller, filename: str) -> str:
-        path = next((p for p in lessons.GUIDANCE.iterdir() if p.name == filename and p.name.endswith(".md")), None)
-        _require(path is not None, "choose a guidance file from review_context")
-        return path.read_text()
-
-    @handle("reviewer", writes=True)
-    def lesson_propose(self, caller: Caller, id: int, outcome: str, rationale: str, draft: str,
-                       issue_title: str | None = None) -> dict[str, Any]:
-        _require(type(id) is int and 0 < id < 2**63, "id must be a lesson ID")
-        _require(outcome in lessons.OUTCOMES, f"outcome must be one of {lessons.OUTCOMES}")
-        _nonempty(rationale, "rationale")
-        _nonempty(draft, "draft")
-        if outcome == lessons.SM:
-            _nonempty(issue_title, "issue_title")
-        else:
-            _require(issue_title is None, "only integrate-into-sm takes an issue_title")
-        with self.store.transaction():
-            lesson = self.store.query_one(f"SELECT i.packet_id {lessons.REVIEWABLE} AND i.seq = ?", (id,))
-            _require(lesson is not None, f"lesson #{id} is missing, closed, or already has a proposal")
-            ev = self.store.append("lesson_proposed", actor=caller.actor, subject=lesson["packet_id"],
-                                   payload={"lesson_id": id, "outcome": outcome, "rationale": rationale,
-                                            "draft": draft, "issue_title": issue_title})
-        return {"proposal_id": ev.seq, "lesson_id": id}
-
-    @handle("chief", "research")
-    def lesson_proposal_list(self, caller: Caller) -> list[dict[str, Any]]:
-        return lessons.proposals(self.store, self._settings().policy["lesson_issue_repo"], self.project, drafts=True)
-
-    @handle("chief", writes=True)
-    def lesson_decide(self, caller: Caller, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
-        _require(type(proposal_id) is int and 0 < proposal_id < 2**63, "expected a proposal ID")
-        _require(decision in ("approve", "decline"), "decision must be approve or decline")
-        if note is not None:
-            _nonempty(note, "note")
-        try:
-            return lessons.decide(self.store, caller.actor, proposal_id, decision, note,
-                                  self._settings().policy["lesson_issue_repo"], self.project, self.instance_dir)
-        except (ValueError, LockBusy) as exc:
-            raise HandleError(str(exc)) from exc
 
     @handle("chief", writes=True)
     def request_shape(self, caller: Caller) -> dict[str, Any]:
@@ -3057,13 +3000,12 @@ class Core:
             merge_seq = item["last_partial_merge_seq"]
             _require(merge_seq is not None, "completion requires at least one merged partial packet")
             # The last merge can differ from the latest link or the most recently updated PR.
-            packet_id, pr_url = self.store.query_one(
-                "SELECT subject, json_extract(payload, '$.pr_url') FROM events WHERE seq = ?", (merge_seq,))
+            pr_url, = self.store.query_one(
+                "SELECT json_extract(payload, '$.pr_url') FROM events WHERE seq = ?", (merge_seq,))
             now = utc_iso(self.clock())
             holds.observe(self.store, now)
             ev = self.store.append("item_completed", actor=caller.actor, subject=id, ts=now,
                                    payload={"reason": reason, "merge_seq": merge_seq})
-            lessons.close_merged_lessons(self.store, packet_id, pr_url, caller.actor, item_id=id)
         return {"id": id, "state": "in_packet", "seq": ev.seq, "pr_url": pr_url}
 
     @handle("chief", "sync", writes=True)

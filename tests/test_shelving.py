@@ -451,7 +451,6 @@ def test_real_terminal_sends_a_recap_request_before_more_work(instance, provider
         expect(b"state=done")
         wait_for(lambda: len(requests) > count)
         prompt = str(requests[count]["input"])
-        assert "first message" in prompt and "what changed in the code since" in prompt
         assert "plan_ready" in prompt and plan["start_commit"] in prompt
         wait_for(lambda: core._packet(pid)["state"] == "blocked")
     assert core._packet(pid)["question"] == plan["question"]

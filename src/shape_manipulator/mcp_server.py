@@ -893,41 +893,6 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "followup_list", after=after, limit=limit)
 
     @registry.add_tool
-    async def lesson_proposal_list(ctx: Context,
-                                   after: int | str = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any] | list[dict]:
-        """Read full pending drafts and approved issues awaiting filing.
-        Chiefs get 1–50 rows and a total. Oldest first. Pass next_after as after until null. [chief, research]"""
-        return await call(ctx, "lesson_proposal_list", after=after, limit=limit)
-
-    @registry.add_tool
-    async def lesson_decide(ctx: Context, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
-        """Approve or decline a specific proposal only on Justin's word. Repeat approve to retry filing. [chief]"""
-        return await call(ctx, "lesson_decide", proposal_id=proposal_id, decision=decision, note=note)
-
-    @registry.add_tool
-    async def review_context(ctx: Context) -> dict[str, Any]:
-        """List eligible lessons, prior declines, the history boundary and available sm guidance files. [reviewer]"""
-        return await call(ctx, "review_context")
-
-    @registry.add_tool
-    async def review_history(ctx: Context, after: int, through: int) -> dict[str, Any]:
-        """Read later interventions, lesson edits, decisions and work outcomes. Continue with next_after until null. [reviewer]"""
-        return await call(ctx, "review_history", after=after, through=through)
-
-    @registry.add_tool
-    async def review_guidance(ctx: Context, filename: str) -> str:
-        """Read an installed sm role prompt named in review_context. [reviewer]"""
-        return await call(ctx, "review_guidance", filename=filename)
-
-    @registry.add_tool
-    async def lesson_propose(ctx: Context, id: int, outcome: str, rationale: str, draft: str,
-                             issue_title: str | None = None) -> dict[str, Any]:
-        """Draft one integrate-into-sm, integrate-into-project or drop proposal for a lesson. Give a short
-        rationale and the issue body, intake text or drop reason. An sm issue also requires issue_title. [reviewer]"""
-        return await call(ctx, "lesson_propose", id=id, outcome=outcome, rationale=rationale,
-                          draft=draft, issue_title=issue_title)
-
-    @registry.add_tool
     async def request_shape(ctx: Context) -> dict[str, Any]:
         """Ask for a shaper run before the next timer. [chief]"""
         return await call(ctx, "request_shape")
@@ -1060,7 +1025,7 @@ def registered_tools() -> list[Tool]:
     async def item_complete(ctx: Context, id: str, reason: str) -> dict[str, Any]:
         """Finish an open, saved or held split item when the merged parts cover the entire request.
         Check packet_links first. Give a short reason. Requires a merged part and no live parts.
-        This releases waits and integrates linked lessons. Chief only on Justin's explicit word. [chief, shaper]"""
+        This releases waits. Chief only on Justin's explicit word. [chief, shaper]"""
         return await call(ctx, "item_complete", id=id, reason=reason)
 
     @registry.add_tool

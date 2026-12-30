@@ -178,7 +178,7 @@ Investigator usage appears under `chief` with subject `investigator` in `sm runs
 For a report to read later, ask the chief to research a question in the background.
 Say “have Codex research this” or name Claude to choose the agent for one question.
 Local questions and questions from other projects default to Codex with
-`gpt-6.3-astra` at medium effort. Choose **Project Settings → Lessons and research** or run
+`gpt-6.3-astra` at medium effort. Choose **Project Settings → Research** or run
 `sm -i <project> config policy.research_agent claude` to use Claude with `opus` at medium.
 If Codex is missing, signed out or lacks the model, sm reports the problem and leaves
 the choice of agent to you. `sm status` shows the agent
@@ -283,7 +283,7 @@ sm -i demo config policy.research_model
 | Role key | Default agent | Model | Effort |
 | --- | --- | --- | --- |
 | `chief`, `shaper` | Claude | `opus` | medium |
-| `compactor`, `completion`, `reviewer` | Claude | `claude-opus-5-5` | medium |
+| `compactor`, `completion` | Claude | `claude-opus-5-5` | medium |
 | `compactor`, `completion` when you choose Codex | Codex | `gpt-6.3-astra` | low |
 | `research` | Codex | `gpt-6.3-astra` | medium |
 | `research` when you choose Claude | Claude | `opus` | medium |
@@ -369,32 +369,10 @@ Ask the chief to record your preferences for working with sm and time-boxed expe
 
 To apply the comparison, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes replaces the compactor-maintained pages and acknowledges the pending sources included in the rebuild. Comparison and application preserve your stored direction page. If more than half of the existing pages would be removed, a warning lists their paths before the prompt. For noninteractive use, pass `--apply --yes` and add `--allow-removals` to authorize a removal of that size.
 
-If `index.md` contains the whole wiki as a JSON page map, run `sm -i <project> wiki-unwrap`. Review the diff and confirm to publish the unpacked pages in one batch, or use `--yes` for noninteractive repair. Running it on an ordinary wiki reports that there is nothing to unwrap.
-
 `sm -i <project> spend` shows 30 days of Claude spend by role, cache-hit rates and cost per
 merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The report also
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 input and output token totals for the window.
-
-Use `sm -i <project> chief-tokens --days 30` to see the main chief’s largest tool
-results in bytes, input tokens per call, estimated cost and compactions. The report
-groups large likely cache rewrites by UTC day and gap length and counts how many
-occurred at the Claude usage limit, below it or with unknown status. The timeline
-puts limit changes beside likely expiries, cache lifetime switches and rapid
-second writes. Timing alone can't explain a rewrite. Add `--calls` for every call
-or `--json` for all measurements.
-
-The terminal chief uses a silent, session-only status line to read five-hour and
-seven-day usage after a subscription response. The Mac chief host uses Claude
-Agent SDK limit events. Only an explicit SDK flag confirms usage credits are in
-use. sm records changes in available windows, resets, status, overage and usage
-bands (below 80%, near from 80%, full at 100%). An SDK warning also counts as near.
-
-Each reading applies to that client until the next change, the first reset or
-one hour, whichever comes first. A fresh observation can then renew it. Gaps and
-past days without readings stay unknown. sm never polls for limits. The hourly
-recorder can backfill calls from surviving transcripts. Run `sm -i <project> record-chief`
-to refresh those now. See [Chief context and cost](docs/spec.md#chief-context-and-cost).
 
 ### Shaper and hold rules
 
@@ -503,7 +481,7 @@ an idea from the answer or deliberately ask another question.
 If research cannot start, fails or times out, you get a short explanation.
 The receiving Inbox keeps the question for review. To have a project leave
 incoming questions for you, turn off **Answer questions from other projects**
-in **Project Settings → Lessons and research**, or run
+in **Project Settings → Research**, or run
 `sm -i <project> config policy.auto_answer_questions false`. This also covers
 questions still in the queue. Active runs finish. The sender learns that the
 question is waiting for you.
@@ -589,28 +567,6 @@ if the session supports approvals, or start a trusted thread with
 `codex --sandbox workspace-write --add-dir "$HOME/.shape-manipulator/my-project"`.
 That directory grant covers the entire selected instance. If the database is configured
 in a different directory, SQLite also needs write access there for its journal files.
-
-### Weekly lesson review
-
-Each instance runs `sm -i <project> tick reviewer` weekly. The reviewer considers active
-intervention lessons and recent work. If every lesson already has a proposal or an approved
-change underway, the tick exits before starting Claude. An empty instance also skips the run.
-
-`sm status` shows each proposal ID, outcome and rationale. Ask the chief for the full draft,
-then approve or decline a specific proposal through the chief. A decline keeps the lesson
-on trial and makes your note available at the next review.
-
-| Approved outcome | Artifact | When the lesson closes |
-| --- | --- | --- |
-| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | On a whole-item merge or explicit completion of a split, with the last merged PR URL |
-| Integrate into sm on other instances | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
-| Integrate into the project | Intake item linked to the lesson in this instance | On a whole-item merge or explicit completion of a split, with the last merged PR URL |
-| Drop | The drafted reason in the lesson record | On approval |
-
-The upstream target is `swimj/shape-manipulator`. Set `lesson_issue_repo = "owner/repo"`
-under `[policy]` in the instance's `config.toml` to override it. If filing fails, status
-shows the approved proposal and error. The chief can retry the same approval after the
-problem is resolved.
 
 ### Run a local project server
 
