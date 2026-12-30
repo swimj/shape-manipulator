@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shlex
 import subprocess
 import sys
 import time
@@ -38,6 +40,7 @@ from .config import Config
 from .core import HOLDS_HANDOFF_LANE, NEEDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row, holds_handoff_lane
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets
 from .ids import new_id
+from .inspection import pr_secrets, redact_pr
 from .steering import STEERS_WITH_ACTOR, Kickoff, Steering
 from .store import Store, now_iso
 
@@ -49,11 +52,15 @@ class CommandError(RuntimeError):
         self.stdout = stdout
 
 
+class _SetupError(CommandError):
+    """Incompatible implementer or Codex configuration."""
+
+
 class _QueueClaimLost(Exception):
     """The packet changed during startup. Select again before sending a brief."""
 
 
-class _SettingsWait(Exception):
+class _DispatchWait(Exception):
     def __init__(self, packet_id: str, reason: str):
         self.packet_id = packet_id
         super().__init__(f"{packet_id}: {reason}")
@@ -151,7 +158,7 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str |
         try:
             trust_worktree(path)
         except (OSError, ValueError) as exc:
-            raise CommandError(f"could not trust worktree in Codex: {exc}") from exc
+            raise _SetupError(f"could not trust worktree in Codex: {exc}") from exc
     return path
 
 
@@ -557,7 +564,7 @@ def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd
         return False
     try:
         prs = find_prs(claim.project, parent_id, None, [parent["branch"]], cmd)
-    except CommandError:
+    except (CommandError, OSError, subprocess.TimeoutExpired):
         return False
     finished = next((pr for pr in prs if pr["url"] == parent["pr_url"] and pr["state"] in ("MERGED", "CLOSED")), None)
     if not finished:
@@ -669,7 +676,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
             return claim
         if reason != packet["settings_wait"]:
             store.append("packet_route_waiting", actor=actor, subject=packet["id"], payload={"reason": reason})
-    raise _SettingsWait(packet["id"], reason)
+    raise _DispatchWait(packet["id"], reason)
 
 
 def _queue(store: Store, packet: dict, actor: str) -> None:
@@ -697,7 +704,7 @@ def dispatch_once(
     attempted: set[int] = set()
     review_retries: dict[int, tuple[str, float]] = {}
     retry_later: set[str] = set()
-    settings_retries: dict[str, float] = {}
+    startup_retries: dict[str, float] = {}
     conflict_retries: dict[str, tuple[float, float]] = {}  # packet -> (deadline, delay)
     # Threads are allocated on demand. Packet eligibility sets the concurrency limit.
     with ThreadPoolExecutor(max_workers=sys.maxsize) as workers:
@@ -722,7 +729,7 @@ def dispatch_once(
                 unavailable.update(pid for pid, (deadline, _) in conflict_retries.items() if deadline > now)
                 claim = _claim_next(cfg, store, instance_dir, actor, unavailable, attempted,
                                     check_settings=run_agent is None and agents.is_app_server(cfg),
-                                    skipped={pid for pid, deadline in settings_retries.items() if deadline > now})
+                                    skipped={pid for pid, deadline in startup_retries.items() if deadline > now})
                 if claim:
                     if not drain:
                         return run(claim, cfg)
@@ -741,9 +748,9 @@ def dispatch_once(
                         if claim.amendment.get("is_handback"):
                             review_retries[claim.amendment["seq"]] = (pid, now + 30)
                     continue
-            except _SettingsWait as exc:
+            except _DispatchWait as exc:
                 print(exc, flush=True)
-                settings_retries[exc.packet_id] = time.monotonic() + 60
+                startup_retries[exc.packet_id] = time.monotonic() + 60
                 continue
             except _QueueClaimLost:
                 continue
@@ -764,6 +771,10 @@ def dispatch_once(
                 busy = False
                 try:
                     print(future.result(), flush=True)
+                except _DispatchWait as exc:
+                    print(exc, flush=True)
+                    startup_retries[packet_id] = time.monotonic() + 60
+                    continue
                 except (_QueueClaimLost, _UpgradePending):
                     continue  # select the revised brief or honor the upgrade mark
                 except agents.LockBusy as exc:
@@ -781,6 +792,30 @@ def dispatch_once(
                     conflict_retries[packet_id] = (time.monotonic() + delay, delay)
                 elif busy or job:
                     retry_later.add(packet_id)
+
+
+CHECKOUT_ATTEMPTS = 3
+
+
+def _checkout_failure(cfg: Config, store: Store, packet: dict, actor: str, error: Exception) -> tuple[bool, str]:
+    # Count only completed failures under this go or explicit retry, across restarts.
+    pid = packet["id"]
+    attempt = 1 + store.query_one("""
+        SELECT count(*) FROM events WHERE subject=? AND kind='packet_checkout_waiting'
+        AND seq > ? AND seq > coalesce((SELECT max(seq) FROM events
+            WHERE subject=? AND kind='packet_retried'), 0)
+    """, (pid, packet["approved_seq"], pid))[0]
+    detail = re.sub(r"\w+://\S+", "[remote]", str(error))
+    detail = redact_pr(pr_secrets(cfg), detail.encode()).decode()
+    reason = f"Checkout failed ({attempt}/{CHECKOUT_ATTEMPTS}): {_brief(detail)}"
+    if attempt < CHECKOUT_ATTEMPTS:
+        reason = f"Will retry. {reason}"
+        store.append("packet_checkout_waiting", actor=actor, subject=pid, payload={"reason": reason})
+        return True, reason
+    command = shlex.join(["sm", "-i", cfg.name, "call", "packet_retry", f"id={packet['handle']}"])
+    failure = f"codeline: Ask Chief to retry {packet['handle']} or run {command}\n{reason}"
+    store.append("run_failed", actor=actor, subject=pid, payload={"reason": failure})
+    return False, failure
 
 
 def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: Path, actor: str, cmd: Cmd,
@@ -829,20 +864,22 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if amendment:
         cwd = Path(packet["worktree"])
     else:
+        app_server = agents.is_app_server(cfg)
         try:
-            if packet["execution"] == "handoff" and checkins.named(packet["body_md"]) and not agents.is_app_server(cfg):
-                raise CommandError("a check-in needs the Codex app-server implementer")
-            if packet["execution"] == "attached" and not agents.is_app_server(cfg):
-                raise CommandError("attached planning requires a resumable implementer (codex app-server)")
+            if not app_server and packet["execution"] == "handoff" and checkins.named(packet["body_md"]):
+                raise _SetupError("a check-in needs the Codex app-server implementer")
+            if not app_server and packet["execution"] == "attached":
+                raise _SetupError("attached planning requires a resumable implementer (codex app-server)")
             with worktree_setup:
                 revision = proj.fetch_base(cmd)
-                app_server = agents.is_app_server(cfg)
                 auto = packet["execution"] == "handoff" and cfg.merge_policy == "auto"
                 if app_server or auto or packet["builds_on"]:
                     cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision, trust=app_server)
                 else:
                     cwd = proj.repo
                     revision = cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd).strip()
+                if app_server and not run_agent:
+                    git_dirs = proj.git_writable_roots(cwd, cmd)
                 if not app_server:
                     # A harness making its own worktree inherits the launch checkout's base.
                     # Even at one lane, an earlier worker may still be creating
@@ -851,13 +888,21 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                         "SELECT 1 FROM packets WHERE id!=? AND state IN ('queued','running')"
                         " AND execution='handoff' AND worktree IS NULL LIMIT 1", (packet["id"],))
                     before = worktrees(proj.repo, cmd)
-        except CommandError as exc:
+        except _SetupError as exc:
+            with store.transaction():
+                check_queue_claim()
+                store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": str(exc)})
+            return f"{packet['id']}: failed: {exc}"
+        except (CommandError, OSError, subprocess.TimeoutExpired) as exc:
             if packet["parent_pr_branch"] and _parent_pr_finished(store, claim, actor, cmd):
                 raise _QueueClaimLost from exc
             with store.transaction():
                 check_queue_claim()
-                store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
-            return f"{packet['id']}: failed: {exc}"
+                waiting, failure = _checkout_failure(cfg, store, packet, actor, exc)
+            if waiting:
+                raise _DispatchWait(packet["id"], failure) from exc
+            agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {failure}")
+            return f"{packet['id']}: failed: {failure}"
 
     if not amendment:
         packet["base_branch"] = proj.base
@@ -983,7 +1028,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 if kickoff and (result.turn_id or result.exit_code == 0):
                     kickoff.record("kickoff")
             elif before is None:
-                git_dirs = proj.git_writable_roots(plan.cwd, cmd)
+                if amendment:
+                    git_dirs = proj.git_writable_roots(plan.cwd, cmd)
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent, continuation=handback)
                             if packet["execution"] == "handoff" else None)
                 if handback:

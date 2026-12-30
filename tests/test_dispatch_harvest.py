@@ -1207,6 +1207,91 @@ def test_revision_wins_while_dispatch_is_opening_attached_thread(world, monkeypa
     assert core.store.verify() == []
 
 
+@pytest.mark.parametrize("execution", ["handoff", "attached"])
+def test_fetch_wait_preserves_kickoff(world, execution):
+    cfg, core, instance, _ = app_world(world)
+    pid = propose(core, execution)
+    choice = {"model": "gpt-6.3-astra", "reasoning_effort": "high"}
+    core.packet_decide(CHIEF, pid, "go", implementer=choice)
+    core.guidance_add(CHIEF, pid, "Keep the blue border")
+    original = core._packet(pid)
+    gh = FakeGh()
+    starts = []
+
+    def cmd(argv, **kwargs):
+        if "fetch" in argv and not core.store.events(kinds=["packet_checkout_waiting"]):
+            raise CommandError("cannot lock ref origin/main")
+        return gh(argv, **kwargs)
+
+    def run(cfg, plan):
+        starts.append(plan.subject)
+        assert "Keep the blue border" in plan.task
+        return agents.RunResult(plan.run_id, 0, "Ready?", 1, thread_id="test")
+
+    dispatch_once(cfg, core.store, instance, cmd=cmd, run_agent=run)
+    waiting = core._packet(pid)
+    assert waiting["state"] == "approved" and waiting["approved_seq"] == original["approved_seq"]
+    assert waiting["implementer"] == choice
+    assert "cannot lock ref" in waiting["settings_wait"]
+    assert waiting["settings_wait"] in cli.board(cfg, core.store, instance)
+    assert snapshot(cfg, view="live")["packets"][0]["settings_wait"] == waiting["settings_wait"]
+    assert not starts
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    assert starts == [pid] and not core._packet(pid)["settings_wait"]
+    assert core.store.verify() == []
+
+
+def test_persistent_checkout_failure_and_retry(world, monkeypatch):
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core)
+    other = approve(core)
+    original = core._packet(pid)
+    notify = Mock()
+    monkeypatch.setattr(agents, "notify", notify)
+    gh = FakeGh()
+
+    def cmd(argv, **kwargs):
+        if "worktree" in argv and "add" in argv and pid in " ".join(argv):
+            raise CommandError("no space left")
+        return gh(argv, **kwargs)
+
+    def run(cfg, plan):
+        assert plan.subject == other
+        return agents.RunResult(plan.run_id, 1, "failed", 1)
+
+    for attempt in range(1, 5):
+        dispatch_once(cfg, core.store, instance, cmd=cmd, run_agent=run, drain=True)
+        assert core._packet(other)["run_started_at"]
+        assert core._packet(pid)["state"] == ("approved" if attempt < 3 else "failed")
+    notify.assert_called_once()
+    message = notify.call_args.args[-1]
+    assert "no space left" in message and f"packet_retry id={original['handle']}" in message
+    core.call(CHIEF, "packet_retry", id=original["handle"])
+    assert next_packet(core.store)["approved_seq"] == original["approved_seq"]
+    dispatch_once(cfg, core.store, instance, cmd=cmd, run_agent=run)
+    assert "1/3" in core._packet(pid)["settings_wait"]
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_retry_legacy_checkout_failure(world, started):
+    _, core, _, _ = world
+    pid = approve(core)
+    core.guidance_add(CHIEF, pid, "Keep the blue border")
+    core.store.append("packet_queued", actor="dispatcher:test", subject=pid)
+    if started:
+        core.store.append("run_started", actor="dispatcher:test", subject=pid, payload={"run_id": "run_test"})
+    core.store.append("run_failed", actor="dispatcher:test", subject=pid, payload={"reason": "codeline: fetch failed"})
+    if started:
+        with pytest.raises(HandleError):
+            core.packet_retry(CHIEF, pid)
+    else:
+        assert core.packet_retry(CHIEF, pid)["state"] == "approved"
+        assert not core._packet(pid)["failure"]
+        assert core.store.query_one("SELECT status FROM kickoff_guidance")[0] == "waiting"
+    assert core.store.verify() == []
+
+
 @pytest.mark.parametrize("failure", ["fetch", "thread"])
 def test_withdrawn_packet_ignores_failure_of_old_startup(world, monkeypatch, failure):
     from shape_manipulator import codex_app

@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS packets (
     steer_turn_id TEXT,                  -- turn currently owned by a hand-off dispatcher
     harness       TEXT NOT NULL DEFAULT 'codex',
     joined        INTEGER NOT NULL DEFAULT 0,
-    route_wait    TEXT,                  -- approved, awaiting Codex settings
+    route_wait    TEXT,                  -- approved, awaiting settings or checkout
     stop_reason   TEXT,
     handback      TEXT,                  -- JSON: review owner and continuation receipt
     question      TEXT,                  -- what a blocked run asks Justin
@@ -1306,8 +1306,14 @@ def _packet_dismissed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="dismissed", decision_note=_str(e.payload.get("note")) or None)
 
 
-@_on("packet_route_waiting")
-def _packet_route_waiting(conn: sqlite3.Connection, e: Event) -> None:
+@_on("packet_retried")
+def _packet_retried(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, state="approved", failure=None)
+    _restore_guidance(conn, e)
+
+
+@_on("packet_route_waiting", "packet_checkout_waiting")
+def _packet_waiting(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="approved", route_wait=_str(e.payload.get("reason")))
 
 
@@ -1315,13 +1321,16 @@ def _packet_route_waiting(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_queued(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     _set_packet(conn, e, state="queued")
-    # Only a fresh queue attempt can reuse a definitively unsent kickoff.
-    conn.execute("UPDATE kickoff_guidance SET status='waiting', reason=NULL, run_id=NULL, thread_id=NULL"
-                 " WHERE packet_id=? AND status='undelivered'", (e.subject,))
+    _restore_guidance(conn, e)
     if p.get("worktree"):
         _set_packet(conn, e, worktree=_str(p.get("worktree")))
     if p.get("branch"):
         _set_packet(conn, e, branch=_str(p.get("branch")))
+
+
+def _restore_guidance(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE kickoff_guidance SET status='waiting', reason=NULL, run_id=NULL, thread_id=NULL"
+                 " WHERE packet_id=? AND status='undelivered'", (e.subject,))
 
 
 @_on("run_recorded")

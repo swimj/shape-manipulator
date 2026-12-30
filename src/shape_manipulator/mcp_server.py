@@ -782,6 +782,11 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "merge_check_dismiss", seq=seq)
 
     @registry.add_tool
+    async def packet_retry(ctx: Context, id: str) -> dict[str, Any]:
+        """On Justin's request, retry a failed pre-start checkout by handle or ID with its original go. [chief]"""
+        return await call(ctx, "packet_retry", id=id)
+
+    @registry.add_tool
     async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
         """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
         was closed deliberately. Record his reason in note. This leaves other parts alone. [chief]"""

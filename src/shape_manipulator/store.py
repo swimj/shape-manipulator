@@ -52,10 +52,10 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
         }
     ),
     "decision": frozenset({"packet_go", "packet_no_go", "packet_discuss", "packet_routed",
-                           "packet_deferred", "packet_undeferred", "packet_dismissed", "packet_reprioritized",
+                           "packet_deferred", "packet_undeferred", "packet_dismissed", "packet_retried", "packet_reprioritized",
                            "packet_shelved"}),
     "dispatch": frozenset(
-        {"packet_route_waiting", "packet_queued", "run_started", "run_resumed", "run_handback_requested", "run_joined",
+        {"packet_route_waiting", "packet_checkout_waiting", "packet_queued", "run_started", "run_resumed", "run_handback_requested", "run_joined",
          "pr_opened", "pr_merge_blocked", "run_failed", "run_blocked",
          "pr_landing_approved", "pr_landing_cancelled", "pr_landing_progress",
          "pr_branch_created", "pr_conflict_changed", "pr_rebase_requested", "pr_restack_pending",

@@ -250,7 +250,7 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
         return
     try:
         changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None
-        affects_dispatch = changes_parent or name in ("packet_decide", "packet_review", "packet_prioritize")
+        affects_dispatch = changes_parent or name in ("packet_decide", "packet_review", "packet_prioritize", "packet_retry")
         if affects_dispatch and result["state"] == "approved":
             launchd.kick_dispatcher(instance_dir)
         if name == "request_compact":

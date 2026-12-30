@@ -1050,6 +1050,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
     and unstarted. The move preserves each packet's urgency.
   Read back the queue by handle and title. Mention urgent work and any parent,
   `settings_wait` or `upgrade_pending` that prevents a start.
+- When Justin asks to retry a failed checkout before the agent started, call
+  `packet_retry(id)` with the handle or full ID. This keeps the original go.
 - Call `packet_dismiss(id, note)` only when Justin explicitly says a failed packet's PR
   was closed on purpose. Use the packet's handle or full id and record his reason in his
   words. Confirm the handle and title. Dismissal is terminal. Whole items stay with

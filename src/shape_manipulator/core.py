@@ -2097,6 +2097,21 @@ class Core:
                 "handle": failure["handle"], "pr_url": failure["pr_url"]}
 
     @handle("chief", writes=True)
+    def packet_retry(self, caller: Caller, id: str) -> dict[str, Any]:
+        with self.store.transaction():
+            p = self._packet(id)
+            # Older dispatchers recorded only the codeline prefix. Never reuse a go
+            # for work that reached an agent, even if its error has the same text.
+            _require(p["state"] == "failed" and p["approved_seq"] and not p["run_started_at"]
+                     and not p["thread_id"] and not p["pr_url"] and (p["failure"] or "").startswith("codeline: ")
+                     and not self.store.query_one(
+                         "SELECT 1 FROM events WHERE subject=? AND kind IN ('run_started','run_resumed','run_joined')",
+                         (p["id"],)),
+                     "Retry requires a failed checkout before the agent started")
+            ev = self.store.append("packet_retried", actor=caller.actor, subject=p["id"], payload={})
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "approved", "seq": ev.seq}
+
+    @handle("chief", writes=True)
     def packet_dismiss(self, caller: Caller, id: str, note: str, *, seen_through: int | None = None) -> dict[str, Any]:
         _nonempty(note, "note")
         with self.store.transaction():
