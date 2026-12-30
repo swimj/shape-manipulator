@@ -2,7 +2,7 @@
 
 Work on the shape-manipulator framework itself, roughly in priority order. One person develops
 this repo, so the backlog lives here rather than in a tracker. Move an item into `docs/spec.md`
-(or AGENTS.md, for experiments) when it is built.
+or the relevant area doc when it is built.
 
 ## Next
 

@@ -18,7 +18,10 @@ Change `-n` to adjust either command. For a serial comparison use
 Explicit paths or node IDs default to serial timing. To run a single file
 without recording, use `uv run --frozen pytest tests/test_core.py`.
 Leave parallel options out of `PYTEST_ADDOPTS` and pytest configuration.
-The Mac recovery runner disables third-party plugins.
+The Mac recovery runner disables third-party plugins. Test the runner itself
+with `uv run --frozen pytest tests/mac_recovery_check.py`. In an agent sandbox
+use `--environment sandbox --root DIR` for timing runs with a private,
+writable directory outside the checkout.
 
 The timing command prints the record directory at startup and returns
 pytest’s exit status. If it cannot open the destination, it warns and
@@ -196,7 +199,7 @@ initial guarantees. No whole test stood out as safe to delete.
 
 All 14 skips are listed below. The agent sandbox refused nested macOS
 sandboxes in 12 cases. The two app browser cases require a separate
-disposable environment. Run the [release commands](../AGENTS.md#releasing)
+disposable environment. Run the [release commands](releasing.md)
 outside the agent sandbox on the mini. The ordinary release command
 excludes the browser file and deselects exactly ten shared recovery cases.
 In the sandbox it reported 3,045 passed, 12 skipped and 10 deselected.
