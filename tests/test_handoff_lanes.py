@@ -1,7 +1,5 @@
 """Ordinary and urgent hand-offs share a dispatcher. Each owns its checkout, turn and outcome."""
 
-import os
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -437,54 +435,29 @@ def test_upgrade_drains_every_active_lane(lanes):
     assert [core._packet(pid)["state"] for pid in ids] == ["blocked", "blocked", "blocked", "approved"]
 
 
-def test_parallel_external_harnesses_find_their_own_anonymous_worktrees(world, tmp_path, monkeypatch):
+def test_parallel_custom_commands_keep_their_own_prs(world, monkeypatch):
     cfg, core, home, _ = world
     cfg.policy["handoff_lanes"] = 2
     (home / "config.toml").write_text(config.render(cfg))
     first, second = approve(core), approve(core)
     gh, barrier = FakeGh(), Barrier(2)
-    paths = {first: tmp_path / "one", second: tmp_path / "two"}
+    branches = {first: "one", second: "two"}
     # Both branches point to the very same commit. Each PR belongs to its own checkout.
     for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
         monkeypatch.setenv(key, "2026-12-01T00:00:00Z")
 
     def run(_, plan):
-        barrier.wait(timeout=10)  # both before-snapshots include only the project checkout
-        wt = paths[plan.subject]
-        subprocess.run(["git", "worktree", "add", "--detach", str(wt)], cwd=plan.cwd,
-                       env={**os.environ, **plan.env}, capture_output=True, check=True)
-        work_on(wt, wt.name)
-        gh.open(wt.name)
+        barrier.wait(timeout=10)
+        branch = branches[plan.subject]
+        work_on(plan.cwd, branch)
+        gh.open(branch)
         barrier.wait(timeout=10)  # both checkouts have commits and open PRs
         return agents.RunResult(plan.run_id, 0, "PR opened", 1)
 
     dispatch.dispatch_once(cfg, core.store, home, cmd=gh, run_agent=run, drain=True)
-    for pid, wt in paths.items():
+    for pid, branch in branches.items():
         p = core._packet(pid)
-        assert (p["state"], p["worktree"], p["branch"]) == ("pr_open", str(wt), wt.name)
-    assert not list((home / "runs").glob("*.worktrees"))
-
-
-def test_urgent_external_harness_cannot_claim_a_slower_workers_checkout(world, tmp_path):
-    cfg, core, home, repo = world
-    store, gh = core.store, FakeGh()
-    slow = approve(core)
-    store.append("run_started", actor="dispatcher", subject=slow)
-    urgent = approve(core, urgent=True)
-
-    def fail_before_checkout(_, plan):
-        assert plan.subject == urgent
-        # The earlier harness creates its anonymous checkout after this
-        # worker's initial worktree list. Only that harness has its Git trace.
-        wt = tmp_path / "other"
-        git("worktree", "add", "--detach", str(wt), cwd=repo)
-        work_on(wt, "feature/slow")
-        gh.open("feature/slow")
-        return agents.RunResult(plan.run_id, 1, "No checkout", 1)
-
-    dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=fail_before_checkout)
-    p = core._packet(urgent)
-    assert p["state"] == "failed" and not p["worktree"] and not p["pr_url"]
+        assert (p["state"], p["worktree"], p["branch"]) == ("pr_open", str(home / "worktrees" / pid / "repo"), branch)
 
 
 def test_restart_recovers_only_as_many_queued_startups_as_fit(lanes):

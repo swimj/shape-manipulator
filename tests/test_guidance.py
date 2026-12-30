@@ -157,7 +157,10 @@ def test_cli_harness_receives_the_saved_kickoff_on_stdin(world, route):
     core.guidance_add(CHIEF, pid, message)
     dispatch.dispatch_once(cfg, core.store, home, cmd=FakeGh())
     saved, = (home / "runs").glob("*.kickoff.txt")
-    assert saved.read_bytes() == (repo / "received").read_bytes()
+    checkout = home / "worktrees" / pid / repo.name
+    assert core._packet(pid)["worktree"] == str(checkout)
+    assert saved.read_bytes() == (checkout / "received").read_bytes()
+    assert not (repo / "received").exists()
     assert saved.read_bytes().count(message.encode()) == 1
     assert guidance(core, pid)[0]["status"] == "kickoff"
     with pytest.raises(HandleError, match="blocked without a resumable thread"):

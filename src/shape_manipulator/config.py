@@ -133,11 +133,6 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
     ],
     # sm starts a resumable thread with the brief. Attached work opens with a planning turn.
     # The codeline's own guidance governs setup, verification, commits and PRs.
-    # Alternatives (set under [agents] in config.toml); these harnesses make their own worktree:
-    #   ["codex", "exec", "--worktree", "-s", "workspace-write",
-    #    "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-"]
-    #   ["claude", "-p", "-w", "sm-{packet_id}", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-    #    "--permission-mode", "auto", "--output-format", "json"]
     "implementer": ["codex", "app-server", "--listen", "stdio://"],
 }
 
