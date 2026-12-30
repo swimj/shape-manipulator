@@ -1546,10 +1546,10 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     git_dir = (worktree / ".git").read_text().removeprefix("gitdir: ").rstrip("\n")
-    roots = json.dumps([str(repo / ".git"), git_dir], ensure_ascii=False)
+    roots = json.dumps([str(repo / ".git"), git_dir, str(sm_home / "artifacts")], ensure_ascii=False)
     assert result.stdout.splitlines() == [
         str(worktree), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-        "-c", f"sandbox_workspace_write.writable_roots={roots}", "thread",
+        "-c", f"sandbox_workspace_write.writable_roots={roots}", "-c", artifact_option(sm_home, pid, store), "thread",
     ]
     assert (archive_codex / "calls").read_text().splitlines() == (
         ["thread/unarchive thread"] * 2 if state == "pr_open" else [])
@@ -1587,14 +1587,14 @@ def test_terminal_attach_leaves_settings_to_the_thread(sm_home, tmp_path, archiv
     # A reply claim clears the packet projection before Codex reports the next turn's settings.
     store.append("run_resumed", actor="dispatcher", subject=pid, payload={"run_id": "reply"})
 
-    roots = json.dumps([str(repo / ".git")] * 2)
+    roots = json.dumps([str(repo / ".git")] * 2 + [str(sm_home / "artifacts")])
     for _ in range(2):  # First join and hand-off rejoin.
         result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
                                 capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines() == [
             str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-            "-c", f"sandbox_workspace_write.writable_roots={roots}", "thread",
+            "-c", f"sandbox_workspace_write.writable_roots={roots}", "-c", artifact_option(sm_home, pid, store), "thread",
         ]
 
 
@@ -1626,9 +1626,9 @@ def test_attached_first_join_and_rejoin_after_replay(sm_home, tmp_path, archive_
     assert "route" not in packet and packet.get("model") == settings.get("model")
     assert packet["model"] == settings.get("model")
 
-    roots = json.dumps([str(repo / ".git")] * 2)
+    roots = json.dumps([str(repo / ".git")] * 2 + [str(sm_home / "artifacts")])
     base = [str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-            "-c", f"sandbox_workspace_write.writable_roots={roots}"]
+            "-c", f"sandbox_workspace_write.writable_roots={roots}", "-c", artifact_option(sm_home, pid, store)]
     for _ in range(2):
         result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
                                 capture_output=True, text=True, check=True)
@@ -1752,3 +1752,9 @@ def test_slim_snapshot_keeps_selected_no_go_outside_work(capsys, monkeypatch):
     assert packet["body_md"] == "Include the date." and "app_actions" not in packet
     monkeypatch.setenv("SM_SNAPSHOT_PACKET", "pkt_other")
     assert "selected_rejection" not in json.loads(run(capsys, "snapshot")[1])
+
+
+def artifact_option(home, pid, store):
+    run_id, = store.query_one("SELECT run_id FROM packets WHERE id=?", (pid,))
+    context = dict(path=str(home / "artifacts"), packet=pid, run_id=run_id, role="implementer")
+    return "shell_environment_policy.set.SM_RUN_ARTIFACTS=" + json.dumps(json.dumps(context))

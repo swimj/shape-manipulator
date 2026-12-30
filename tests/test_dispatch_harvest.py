@@ -2281,6 +2281,7 @@ def test_handoff_follows_builtins_and_records_thread_readback_on_start_and_resum
     tier = "default" if expires_before_start else "fast"
     expected["service_tier"] = "priority" if tier == "fast" else "default"
     methods = []
+    contexts = []
     worker = Mock(spec=codex_app.AppServer)
 
     def request(method, params, **kwargs):
@@ -2298,11 +2299,13 @@ def test_handoff_follows_builtins_and_records_thread_readback_on_start_and_resum
                               "serviceTiers": [{"id": "priority"}], "additionalSpeedTiers": ["fast"]}]}
         if method in ("thread/start", "thread/resume"):
             methods.append(method)
+            contexts.append(json.loads(params["config"]["shell_environment_policy.set.SM_RUN_ARTIFACTS"]))
             cwd = instance / "worktrees" / pid / repo.name
             assert params["cwd"] == str(cwd)
             assert params["config"]["sandbox_workspace_write"] == {
                 "network_access": True,
-                "writable_roots": [str(repo.resolve() / ".git"), git("rev-parse", "--absolute-git-dir", cwd=cwd).strip()],
+                "writable_roots": [str(repo.resolve() / ".git"), git("rev-parse", "--absolute-git-dir", cwd=cwd).strip(),
+                                   str(instance / "artifacts")],
             }
             if method == "thread/start":
                 assert params["model"] == "initial-model"
@@ -2354,6 +2357,8 @@ def test_handoff_follows_builtins_and_records_thread_readback_on_start_and_resum
     reported["reasoningEffort"] = expected["reasoning_effort"] = "medium"
     assert "needs you" in dispatch_once(cfg, store, instance, cmd=gh)
     assert methods == ["probe", "thread/start", "thread/resume"]
+    assert contexts == [dict(path=str(instance / "artifacts"), packet=pid, run_id=e.payload["run_id"],
+                             role="implementer") for e in store.events(kinds=["run_started"])]
     assert len(store.events(kinds=["run_started"])) == 2
     store.rebuild_index()
     assert {k: core._packet(pid)[k] for k in expected} == expected

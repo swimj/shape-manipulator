@@ -220,7 +220,7 @@ def test_archived_handoff_restores_settings_and_git_access(instance, provider, c
     policy = contexts[-1]["sandbox_policy"]
     assert policy["type"] == "workspace-write" and policy["network_access"] is True
     project = dispatch.Project.from_config(cfg, cfg.instance_dir)
-    assert policy["writable_roots"] == project.git_writable_roots(worktree)
+    assert policy["writable_roots"] == [*project.git_writable_roots(worktree), str(cfg.instance_dir / "artifacts")]
     assert core._packet(pid)["joined"] and core.store.verify() == []
 
 
@@ -313,3 +313,35 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
         expect(b"state=done")
     assert codex_config.read_bytes() == before
     assert core.store.verify() == []
+
+
+@CODEX
+def test_handoff_shell_can_record_but_not_write_instance(instance, provider, tool_calls, codex_config):
+    from test_research_turn import shell_output
+
+    cfg, core = instance
+    requests, progress, release = provider
+    pid = propose(core, "handoff")
+    core.packet_decide(CHIEF, pid, "go")
+    outside = cfg.instance_dir / "outside"
+    personal = tomlkit.loads(codex_config.read_text())
+    del personal["notify"]
+    codex_config.write_text(tomlkit.dumps(personal))
+    repo = Path(__file__).resolve().parents[1]
+    tool_calls[1] = "exec_command", {"cmd": f"""unset PYTEST_CURRENT_TEST
+mkdir ops
+cp '{repo}/ops/pytest_timings.py' ops/
+cp '{repo}/conftest.py' .
+echo 'def test_ok(): pass' > test_example.py
+'{sys.executable}' -m pytest test_example.py
+touch '{outside}'"""}
+    progress.set()
+    release.set()
+    dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=FakeGh())
+    started, = core.store.events(kinds=["run_started"])
+    assert not outside.exists()
+    assert "1 passed" in shell_output(requests)
+    record, = (cfg.instance_dir / "artifacts/test-times").glob("*/run.json")
+    meta = json.loads(record.read_text())
+    assert meta["packet"] == pid and meta["run_id"] == started.payload["run_id"]
+    assert meta["source"] == "agent" and meta["role"] == "implementer"
