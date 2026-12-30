@@ -821,16 +821,16 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         assert view["project"]["merge_policy"] == "review" and view["project"]["base_branch"] == "main"
         assert view["agents"]["shaper"] == {"harness": "custom"}
         assert view["agents"]["implementer"]["harness"] == "codex app-server"
-        assert view["implementer"] == {"service_tier": "priority"}
-        assert view["routes"]["default"] == {"model": "test-model", "reasoning_effort": "high", "source": "saved"}
+        assert view["implementer"] == {"model": "test-model", "service_tier": "priority"}
+        assert view["guide_warning"] and "routes" not in view
         assert view["timer_seconds"]["shaper"] == 12 * 3600 and view["policy"]["notify_command_configured"]
         assert view["timer_seconds"]["harvester"] == 90
         with config.edit_config(path) as doc:
             doc["project"]["merge_policy"] = "auto"
             del doc["implementer"]
         updated = payload(call(cfg, "chief", "config_view"))
-        assert updated["project"]["merge_policy"] == "auto" and updated["routes"]["default"] == {
-            **config.BUILTIN_ROUTES["default"], "source": "built-in"}
+        assert updated["project"]["merge_policy"] == "auto"
+        assert updated["implementer"] == {"model": config.DEFAULT_MODEL, "service_tier": None}
         assert config.load(path).implementer == {}
 
         filters = {"subject": packet["handle"].upper(), "kinds": ["item_added", "packet_proposed", "packet_go"]}
@@ -1064,37 +1064,37 @@ def test_shaper_is_refused_packet_decide(server):
 
 
 @pytest.mark.parametrize("execution", ["handoff", "attached"])
-def test_packet_routing_through_mcp(tmp_path, monkeypatch, execution):
+def test_packet_effort_through_mcp(tmp_path, monkeypatch, execution):
     from unittest.mock import Mock
     from shape_manipulator import codex_app
 
     low = {"reasoning_effort": "low"}
     cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path, db_path=tmp_path / "state.db",
                  implementer={"model": "test", "reasoning_effort": "high", "service_tier": "default"})
-    cfg.routes = {"light": {"model": "test", **low}}
+    monkeypatch.setitem(config.EFFORT_GUIDES, "test", "Choose medium")
     cfg.policy["shape_on_request"] = False
     (tmp_path / "config.toml").write_text(config.render(cfg))
     server = Mock(spec=codex_app.AppServer)
     server.request.return_value = {"data": [{"model": "test", "supportedReasoningEfforts": [
-        {"reasoningEffort": "high"}, {"reasoningEffort": "low"}]}]}
+        {"reasoningEffort": "medium"}, {"reasoningEffort": "low"}]}]}
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
     monkeypatch.setattr(launchd, "kick_dispatcher", lambda home: None)
     with serving(cfg, cli._core(cfg)):
         item = payload(call(cfg, "chief", "intake_add", {"text": "Rename a label"}))["id"]
         proposal = {"title": "Rename", "body_md": "Rename a label.", "size": "S",
-                    "item_ids": [item], "rationale": "One literal", "route": "light", "execution": execution}
+                    "item_ids": [item], "rationale": "One literal", "effort": "low", "execution": execution}
         ref = {"id": payload(call(cfg, "shaper", "packet_propose", proposal))["handle"]}
-        assert payload(call(cfg, "chief", "status"))["awaiting_decision"][0]["route"] == "light"
-        revision = {**ref, "body_md": "Rename the menu label.", "rationale": "One menu", "route": "default"}
+        assert payload(call(cfg, "chief", "status"))["awaiting_decision"][0]["reasoning_effort"] == "low"
+        revision = {**ref, "body_md": "Rename the menu label.", "rationale": "One menu", "effort": "medium"}
         payload(call(cfg, "shaper", "packet_revise", revision))
-        assert payload(call(cfg, "chief", "packet_get", ref))["implementer"] == {}
-        payload(call(cfg, "chief", "packet_route", {**ref, "route": "light"}))
-        assert payload(call(cfg, "chief", "packet_get", ref))["route"] == "light"
-        assert call(cfg, "chief", "packet_decide", {**ref, "decision": "go", "route": "light", "implementer": low}).is_error
-        payload(call(cfg, "chief", "packet_route", {**ref, "implementer": {"model": "test"}}))
+        assert payload(call(cfg, "chief", "packet_get", ref))["reasoning_effort"] == "medium"
+        payload(call(cfg, "chief", "packet_settings", {**ref, "implementer": low}))
+        assert payload(call(cfg, "chief", "packet_get", ref))["reasoning_effort"] == "low"
+        assert call(cfg, "chief", "packet_decide", {**ref, "decision": "go", "implementer": {"model":"unknown"}}).is_error
+        payload(call(cfg, "chief", "packet_settings", {**ref, "implementer": {"model": "test"}}))
         payload(call(cfg, "chief", "packet_decide", {**ref, "decision": "go", "implementer": low}))
         pinned = payload(call(cfg, "chief", "packet_get", ref))
-        assert pinned["implementer"] == low and pinned["route"] == "pinned"
+        assert pinned["implementer"] == {"model": "test", **low} and "route" not in pinned
 
 
 def test_guidance_add_by_handle_uses_the_authenticated_role(server):

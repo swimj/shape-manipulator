@@ -41,7 +41,6 @@ PUBLIC_SETTINGS = {
     "policy.max_hands_on": ("none",),
     "policy.max_pending_proposals": ("none",),
     "policy.research_agent": RESEARCH_AGENTS,
-    "implementer.reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
     "implementer.service_tier": ("default", "priority", "fast", "flex"),
 }
 
@@ -67,8 +66,6 @@ def _arguments(args: argparse.Namespace, code: int) -> dict:
                            for name, edit in args._edits.items()]
         elif args.command == "config" and key == "remove" and hasattr(args, "_edits"):
             result[key] = list(args._edits)  # Only after matching public cleanup candidates.
-        elif args.command == "config" and key == "key" and value.startswith("routes."):
-            result[key] = "routes.[redacted]"
         elif key in CHOICE_FIELDS.get(args.command, ()) or type(value) is bool or (numeric_option and value.bit_length() <= 63):
             result[key] = value
         elif args.command == "config" and key == "value" and value in PUBLIC_SETTINGS.get(args.key, ()):

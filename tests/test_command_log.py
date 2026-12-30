@@ -44,6 +44,7 @@ def test_arguments_and_errors_cannot_echo_secrets(tmp_path, monkeypatch, capsys)
     config.init(home / "config.toml")
     # A generated token can start with "-", which argparse treats as an option.
     secret = "test-chief-token"
+    monkeypatch.setitem(config.EFFORT_GUIDES, secret, "Test model")
     with config.edit_config(home / "config.toml") as doc:
         doc["roles"]["chief"] = secret
         doc["implementer"] = {"model": "demo", "reasoning_effort": "low", "service_tier": "default"}

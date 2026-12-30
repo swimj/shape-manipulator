@@ -111,7 +111,7 @@ def _markdown(source: str) -> list:
 def _packet(db: sqlite3.Connection, packet: str) -> dict | None:
     shelf = ",shelved_at,shelve_reason" if db.execute("PRAGMA user_version").fetchone()[0] >= 51 else ""
     row = db.execute(f"""
-        SELECT id,handle,title,state,size,execution,updated_seq,body_md,rationale,decision_note,review_note,
+        SELECT id,handle,title,state,size,execution,implementer,model,reasoning_effort,updated_seq,body_md,rationale,decision_note,review_note,
                waiting_on,parent_state,dependency_issue,stop_reason{shelf},
                question,feedback_question,feedback_reply,failure,reply_deferred,restack_note,check_fix,
                {replies.stage_sql(db)} AS reply_stage
@@ -157,6 +157,9 @@ def read(cfg: config.Config, view: str) -> dict | None:
                 data = _packet(db, match[1])
                 if not data:
                     return None
+                choice = json.loads(data.pop("implementer"))
+                if data["state"] in ("proposed", "discuss", "deferred", "approved", "queued"):
+                    data.update(cfg.packet_choice({"implementer": choice}))
             else:
                 return None
             data["through_seq"] = through

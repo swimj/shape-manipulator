@@ -53,7 +53,7 @@ class _QueueClaimLost(Exception):
     """The packet changed during startup. Select again before sending a brief."""
 
 
-class _RouteWait(Exception):
+class _SettingsWait(Exception):
     def __init__(self, packet_id: str, reason: str):
         self.packet_id = packet_id
         super().__init__(f"{packet_id}: {reason}")
@@ -570,7 +570,7 @@ def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd
 
 
 def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
-                active: Collection[str], attempted: Collection[int], *, check_route: bool = False,
+                active: Collection[str], attempted: Collection[int], *, check_settings: bool = False,
                 skipped: Collection[str] = ()) -> DispatchClaim | None:
     with ExitStack() as locks, store.transaction():
         if upgrade_pending.is_pending(instance_dir):
@@ -647,7 +647,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
         if packet["parent_pr_branch"]:
             proj = replace(proj, base=packet["parent_pr_branch"])
         claim = DispatchClaim(packet, proj)
-        if not check_route:
+        if not check_settings:
             _queue(store, packet, actor)
             return claim
 
@@ -655,7 +655,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
     reason = None
     try:
         claim.kickoff = implementer.kickoff_settings(cfg, instance_dir, packet, proj.repo)
-    except implementer.RouteUnavailable as exc:
+    except implementer.SettingsUnavailable as exc:
         reason = str(exc)
     with store.transaction():
         if upgrade_pending.is_pending(instance_dir):
@@ -667,9 +667,9 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
         if reason is None:
             _queue(store, packet, actor)
             return claim
-        if reason != packet["route_wait"]:
+        if reason != packet["settings_wait"]:
             store.append("packet_route_waiting", actor=actor, subject=packet["id"], payload={"reason": reason})
-    raise _RouteWait(packet["id"], reason)
+    raise _SettingsWait(packet["id"], reason)
 
 
 def _queue(store: Store, packet: dict, actor: str) -> None:
@@ -697,7 +697,7 @@ def dispatch_once(
     attempted: set[int] = set()
     review_retries: dict[int, tuple[str, float]] = {}
     retry_later: set[str] = set()
-    route_retries: dict[str, float] = {}
+    settings_retries: dict[str, float] = {}
     conflict_retries: dict[str, tuple[float, float]] = {}  # packet -> (deadline, delay)
     # Threads are allocated on demand. Packet eligibility sets the concurrency limit.
     with ThreadPoolExecutor(max_workers=sys.maxsize) as workers:
@@ -721,8 +721,8 @@ def dispatch_once(
                         del review_retries[seq]
                 unavailable.update(pid for pid, (deadline, _) in conflict_retries.items() if deadline > now)
                 claim = _claim_next(cfg, store, instance_dir, actor, unavailable, attempted,
-                                    check_route=run_agent is None and agents.is_app_server(cfg),
-                                    skipped={pid for pid, deadline in route_retries.items() if deadline > now})
+                                    check_settings=run_agent is None and agents.is_app_server(cfg),
+                                    skipped={pid for pid, deadline in settings_retries.items() if deadline > now})
                 if claim:
                     if not drain:
                         return run(claim, cfg)
@@ -741,9 +741,9 @@ def dispatch_once(
                         if claim.amendment.get("is_handback"):
                             review_retries[claim.amendment["seq"]] = (pid, now + 30)
                     continue
-            except _RouteWait as exc:
+            except _SettingsWait as exc:
                 print(exc, flush=True)
-                route_retries[exc.packet_id] = time.monotonic() + 60
+                settings_retries[exc.packet_id] = time.monotonic() + 60
                 continue
             except _QueueClaimLost:
                 continue
@@ -904,7 +904,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             payload["resumed"] = True
         else:
             if kickoff_settings:
-                payload.update(applied_route=kickoff_settings.applied_route, requested_implementer=kickoff_settings.requested)
+                payload["requested_implementer"] = kickoff_settings.requested
             payload["base_branch"] = packet["base_branch"]
             payload["stacked"] = bool(packet["base_commit"])
             if packet["execution"] == "handoff":

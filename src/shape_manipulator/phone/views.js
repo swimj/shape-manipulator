@@ -196,7 +196,8 @@ function packetList(p) {
 const elsewhere = () => el("p", "hint", "Continue with Chief or on the Mac.");
 function packetPage(packet, item) {
   const page = el("section", "detail",
-    el("p", "meta", [route.project, packet.handle, packet.size, packet.execution === "attached" ? "Attached" : "Hand-off"].filter(Boolean).join("  ·  ")),
+    el("p", "meta", [route.project, packet.handle, packet.size, packet.execution === "attached" ? "Attached" : "Hand-off",
+      packet.model, packet.reasoning_effort && packet.reasoning_effort + " effort", packet.guide_warning].filter(Boolean).join("  ·  ")),
     el("h1", "", packet.title), el("div", "detail-actions", el("span", "state", stateName(packet.state)),
       discuss("Packet " + packet.handle + " (" + packet.id + ")")));
   const problem = item && (item.type !== "packet" || item.problem);
@@ -300,7 +301,8 @@ function confirmAction(action) {
     input.oninput = () => { send.disabled = !input.value.trim(); };
   }
   const labels = { note: "Note (optional)", reason: "Reason (required)", summary: "Intake summary (optional edit)" };
-  showSheet(label + "?", el("p", "meta", [project, detail.handle].filter(Boolean).join("  ·  ")),
+  showSheet(label + "?", el("p", "meta", [project, detail.handle,
+    action === "go" && detail.reasoning_effort && detail.reasoning_effort + " effort"].filter(Boolean).join("  ·  ")),
     el("strong", "", detail.title || detail.summary), el("p", "", effect),
     field && el("label", "", labels[field], input), send, button("secondary", () => sheet.close(), "Cancel"));
 }

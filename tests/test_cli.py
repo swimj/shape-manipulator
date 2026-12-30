@@ -1628,7 +1628,7 @@ def test_attached_first_join_and_rejoin_after_replay(sm_home, tmp_path, archive_
     store.append("run_blocked", actor="dispatcher", subject=pid, payload={"stop_reason": "plan_ready"})
     store.rebuild_index()
     packet, = snapshot(cfg)["packets"]
-    assert packet["route"] == ("default" if legacy else "complex")
+    assert "route" not in packet and packet.get("model") == settings.get("model")
     assert packet["model"] == settings.get("model")
 
     roots = json.dumps([str(repo / ".git")] * 2)

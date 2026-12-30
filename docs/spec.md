@@ -868,7 +868,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **project_messages** links each local sent message or received project hand-in to its thread and creation event. Store question state on the original and a unique `answer_for` on each automatic reply. Sent rows track the unique local request ID, delivery confirmation, last error and any retry exhaustion sequence. Review state belongs to the recipient's hand-in.
 - **collection_state** tracks the last successful check, last receipt sequence, consecutive failures, current problem and active notice sequence by collection name. A unique event index on the receipt's collection and entry ID preserves delivery identity through review, file expiry and index replay.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route (default, light, complex, an existing custom name or pinned), route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, optional reviewed head, pinned head, project base, optional parent approval sequence, stage, reason, checked head, per-head wait times and any missing-check timeout or retry permission), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), shelved_seq, shelved_from, shelved_at, shelve_reason, shelf_place, shelf_due_seq, execution, hands_on, route_wait (reason an approval awaits Codex settings), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), landing (approval sequence, selected packet, position, PR identity, optional reviewed head, pinned head, project base, optional parent approval sequence, stage, reason, checked head, per-head wait times and any missing-check timeout or retry permission), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_front, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering. `queue_front` places an approval ahead of ordinary dependency chains. Only `urgent` makes a hand-off independent of ordinary lanes.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved, shelved, withdrawn), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **merge_watches** holds each recorded PR's project branch, merge time, final head, landing, prior base and checks still outstanding on each commit.
@@ -1134,7 +1134,7 @@ revisit time and idle time.
 
 The server checks current labels in the transaction that adds items to a packet. If any
 item carries `attached`, `packet_propose` requires `execution="attached"` for the whole
-packet. All three routes are available. A hand-off refusal names the labelled items.
+packet. A hand-off refusal names the labelled items.
 Without that label the shaper chooses execution. `packet_revise` can add an item labelled `attached`
 only to an attached packet, before or after go. Label edits on existing packet members
 leave the packet unchanged. Justin can override execution on go with `packet_decide`.
@@ -1424,17 +1424,17 @@ if a ref is unknown, the question lacks a final answer or the hand-in is pending
 dismissed. Name the ref and reason.
 
 New threads use `policy.research_thread_model` and `policy.research_thread_effort`.
-They start with the saved default hand-off route’s model and effort. If either pin
+They start with the saved implementer model and effort. If either pin
 is missing, use the Codex catalog’s default for that field at open. Select the
 model before resolving its default effort. Ignore all temporary overrides and use
 the instance’s saved service tier. Open, join and archive use the standard Codex
 app-server command even with a custom implementer.
 
-Read the starting pair without writing. Before sm changes either saved route pin,
+Read the starting pair without writing. Before sm changes the saved implementer model,
 including during bootstrap or offline edits, preserve the starting pair under
 the same config lock. An empty thread model requests the catalog default and
 an absent effort requests the selected model’s default. A thread settings edit
-stores both resolved values and leaves all routes, pins and overrides alone.
+stores both resolved values and leaves implementer pins and overrides alone.
 Use the Codex adapter’s public model choices and effort validation. Changing
 the model without specifying effort selects its default. If effort is supported
 without a default, require an explicit choice. For a model without effort, store
@@ -2203,11 +2203,11 @@ After go, the shaper can revise an approved or queued packet up to the atomic `r
 
 Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-off questions outside a check-in.
 
-For both hand-offs and attached packets, the shaper chooses a route name from `shaper_context.routes`, which lists `default`, `light` and `complex`. Proposals use the default when omitted. Revisions keep the existing route when omitted. A route change after approval requires a fresh go. On Justin’s word the chief can use `packet_route` before go or supply an override on go. The `route` argument selects a name. The `implementer` argument pins a catalog-valid model, reasoning effort or both. An empty pin restores the default. Changing execution on go keeps the route or pin unless the same decision overrides it. A shaper pair in an existing log reads as light when it matches the current light entry. Other pairs retain their explicit values, including chief pins that coincide with the light entry.
+For either mode the shaper chooses `effort` using `shaper_context.effort_guide` for `implementer_model`. Omission means medium on proposal and keeps the selection on revision. An approved effort change requires a fresh go. On Justin’s word the Chief can use `packet_settings` before go or pass `implementer` on go. Change model, reasoning_effort or both. An empty object restores the project model and medium effort. Changing execution alone keeps the selection.
 
-The chief’s proposal summary, `packet_get` and `sm status` show the packet’s route. Version 1 full and live snapshots include `route` on packets and `implementer_routes` at the project level. The latter maps all three routes and any saved custom names to their effective pairs. Waiting packets retain the requested model and effort fields for older clients. The Mac Work list marks named routes and pins in both modes. Opening a waiting packet shows the named route’s current resolution from the same snapshot or the chief’s pinned values. After kickoff the packet page shows the recorded settings. For attached work these describe the planning turn, even after Justin changes the model.
+Show the resolved model and effort before go in Chief reads, `sm status`, Mac Work and the phone packet page. Version 1 snapshots carry them in the existing optional model and reasoning_effort fields. After kickoff show the recorded settings. For attached work these describe planning.
 
-Before queueing a Codex packet, dispatch checks the resolved model, effort and shared tier against the mini’s catalog outside the database writer. On a missing entry or failed lookup, record `packet_route_waiting` only when the reason changes. Keep the packet approved at its existing priority, including a recovered startup. Surface `route_wait` in Chief status, packet reads, `sm status` and Mac Work. Skip the packet without consuming a lane. Retry on later dispatch passes and periodically while other workers remain active. Clear the reason at queueing or when the packet leaves approval. Custom implementer commands bypass the Codex check.
+Before queueing a Codex packet, dispatch checks the resolved model, effort and shared tier against the mini’s catalog outside the database writer. On a missing entry or failed lookup, record `packet_route_waiting` only when the reason changes. Keep the packet approved at its existing priority, including a recovered startup. Surface `settings_wait` in Chief status, packet reads, `sm status` and Mac Work. Skip the packet without consuming a lane. Retry on later dispatch passes and periodically while other workers remain active. Clear the reason at queueing or when the packet leaves approval. Custom implementer commands bypass the Codex check.
 
 A shaper can set `builds_on` on a proposal or revision when its code needs another packet. The tool resolves a parent handle or full id and stores its full id. Unknown parents, self-references and cycles are refused. Omitting the field on a revision keeps the parent. An empty string clears it.
 
@@ -3303,7 +3303,7 @@ original hold sequence. A full digest has the same cursor rules as a compact one
 
 Skip packet lookup when catch-up, `status` or the result of a write already answers
 the question. For progress use `packet_get(id, view="current")`. It returns identity,
-title, state, execution and route settings, parent ID, PR link and state, relevant
+title, state, execution and packet settings, parent ID, PR link and state, relevant
 worktree and any active stop or failure. A blocked packet includes its question,
 stop sequence and `reply_queued` using the same rule as `status.awaiting_resume`.
 Show the answer's label or delivery issue when present. Mark shortened prose
@@ -3368,7 +3368,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `open_sync_thread(topics?)` | chief | Prepare a Codex sync or return the open one. Pass optional topics in Justin's own words. |
 | `sync_schedule(at?, outcome?, gist?)` | chief, sync | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"` (chief only). Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. Only held accepts a nonblank gist up to 8 KiB and returns its event `seq` when supplied. |
 | `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
-| `config_view(after?)` | chief, research, sync | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex packet settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. Each route has a built-in or saved `source`. An unset service tier is null. Notification commands appear only as enabled or disabled. `policy_sources` maps policy names, including role fields, to `default` or `saved`. |
+| `config_view(after?)` | chief, research, sync | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex packet settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset service tier is null. Notification commands appear only as enabled or disabled. `policy_sources` maps policy names, including role fields, to `default` or `saved`. |
 | `command_history(command?, limit?, after?)` | chief, research, sync | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?, payload_seq?)` | chief, research, sync | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Research and sync event queries skip the candidate ledger. Syncs use `candidate_list` for candidate history. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. Chiefs can page the original JSON with `payload_seq` alone. |
 | `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
@@ -3423,8 +3423,8 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research, implementer, sync | Read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default. Implementers can only read open questions and get no follow-ups |
 | `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Implementers get the [limited packet view](#hand-ins-from-implementers). Other roles use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
 | `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research, implementer, sync | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes. Implementers get previews only |
-| `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
-| `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred packet in either execution mode before go. |
+| `packet_decide(id, decision, note?, execution?, implementer?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
+| `packet_settings(id, implementer)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred packet in either execution mode before go. |
 | `packet_prioritize(id, urgent?, before?, run_next?)` | chief | On Justin’s word, use one option. “Run next” means `run_next=true` for first place among ordinary approvals. “Urgent” or “right now” means `urgent=true` for an independent start. Clear with `urgent=false`. Use `before` to move without changing urgency. Both packets in a move must be approved and unstarted. Returns the ordered queue with handles, titles, urgency and any waiting parent. |
 | `handoff_control(id, action)` | chief | On Justin's explicit word, `step_in` to a live Codex hand-off or `hand_back` after review. Return the thread link or queue state. |
 | `packet_shelve(id, reason, place?)` | chief | On Justin’s explicit word shelve started attached work or a joined hand-off, with an optional reminder at a later stage or after the arc. Return the attach command and PR warnings |
@@ -3444,9 +3444,9 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `followup_list(limit?, after?)` | chief, research, sync | Missed requirements and historical follow-ups as recorded, newest merge first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
 | `shaper_context()` | shaper | Short active arc and up to eight saved previews, new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
-| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?, early_reason?)` | shaper | packet_proposed moves items to in_packet. Saved intake requires a reason to start early. Mark shared items partial on every packet. Refused at or above a numeric `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
+| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, effort?, partial_item_ids?, early_reason?)` | shaper | packet_proposed moves items to in_packet. Saved intake requires a reason to start early. Mark shared items partial on every packet. Refused at or above a numeric `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens items without another live part. Accepts only blocked or failed packets. |
-| `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
+| `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, effort?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
 | `run_steer(packet_id, message)` | shaper | Queues a clarification or correction for the active hand-off turn. The message must fit the approved goal and acceptance. |
 | `guidance_add(packet_id, message)` | chief | Add Justin's words after go by packet ID or handle. Returns the request sequence, delivery path and waiting status. |
@@ -3493,7 +3493,7 @@ Each role has a defined trigger, input and output. The Chief uses different role
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
-- **Urgent hand-offs.** A cleared fast-lane hand-off or an approval explicitly marked urgent runs in a lane of its own under both merge policies. Several may run at once. Leave all running work alone. Urgent startups, running turns, replies, PR feedback and PRs awaiting auto merge never take or require an ordinary lane. Apply the same rule at wake, claim, kickoff and recovery. Preserve dependency, route and upgrade checks and show their reasons. Fresh urgent starts can proceed while harvest holds the lock for other work. Replies and PR turns still require safe access to their packet worktree.
+- **Urgent hand-offs.** A cleared fast-lane hand-off or an approval explicitly marked urgent runs in a lane of its own under both merge policies. Several may run at once. Leave all running work alone. Urgent startups, running turns, replies, PR feedback and PRs awaiting auto merge never take or require an ordinary lane. Apply the same rule at wake, claim, kickoff and recovery. Preserve dependency, model and upgrade checks and show their reasons. Fresh urgent starts can proceed while harvest holds the lock for other work. Replies and PR turns still require safe access to their packet worktree.
 - **Ordinary hand-offs.** Each ordinary unjoined hand-off occupies one of the instance’s `policy.handoff_lanes` during eligible startup and while running. A stop for a question or check-in frees the lane under either merge policy. Recording a PR releases a review hand-off. An unjoined auto hand-off holds the lane in `pr_open` and `merge_blocked` until sm records a merge or closure. Joining releases the lane immediately in either merge policy.
 - **Attached work.** Every eligible approved attached packet can start its own planning turn, including while other packets are starting, planning, waiting for Justin or running with him.
 - **Dispatch order.** Dispatch recovers existing claims first. Fill ordinary lanes with queued replies in reply order, then queued open PR feedback, then eligible approvals. Post-merge questions run independently of lanes. Rebase turns and check fixes share three independent slots, with rebases first. List urgent approvals first. Keep ordinary work moving even when urgent work is waiting. The queue key defaults to the approval sequence, with creation as the fallback. A fresh go gets a new place in the queue.
@@ -3568,17 +3568,9 @@ Readiness signals weigh on proposals; none is a hard gate:
 - serves the current priority, if the wiki records one
 - accounts for any conditions in `active_lessons` that made similar work premature
 
-S, M and L describe the delivery. S touches one file or narrow surface, M spans several related files or surfaces, and L coordinates several distinct surfaces. The rationale gives a short difficulty judgment, names the packet route and explains the choice.
+S, M and L describe the delivery. S touches one narrow surface, M spans related surfaces and L coordinates distinct ones. The shaper may choose any supported effort for code or other work. Give a specific reason in the rationale for anything besides medium. Resolve unsettled goals during shaping or raise a tension.
 
-- The shaper uses `default` for everyday work that takes thought or when in doubt.
-- The shaper chooses `complex` when any of these conditions hold.
-  - The brief leaves design choices that affect invariants in the event model, projector, dispatch or permissions.
-  - Correctness depends on investigating behavior during the run, such as how an outside tool handles a request or how concurrent operations interact.
-  - This is a second attempt after a failed run or one that needed rework.
-  - The shaper judges the problem hard. Size alone doesn't qualify.
-
-  The strongest model at max effort can adjust its approach as it learns what the goal requires. Max runs are slower. Only hand-offs occupy a hand-off lane. The shaper still resolves open questions or raises tensions before handing off the work.
-- The shaper chooses `light` only when the brief fully determines the diff, a mechanical check catches mistakes, the blast radius is small and there are no cross-surface interactions. Event schema or projector changes, concurrency, async code, locks, permissions, security, Git, dispatch and merge paths are never light.
+Lead ordinary and fast-lane briefs with what should feel different for Justin in his words. Say what would be too much. Keep acceptance to the few observable outcomes that matter. Deeper reasoning grants no additional authority to complicate the product or implementation. Before opening a PR, implementers check the result against intent, fix shortfalls and remove unnecessary checks, rules and tests they added. Never weaken existing tests to pass. Report important discoveries beyond intent briefly, biggest first, for Justin to decide.
 
 Weigh the active arc's scope and current stage against the linked release
 vision. The vision takes precedence. Flag conflicts for the Chief to resolve with Justin.
@@ -3914,7 +3906,7 @@ alerts in this release. The bar stays the same.
 ### Wiki layout
 
 - `index.md` describes the project and its current priority, with one line per maintained page. Roles with wiki access start there. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
-- `direction.md` records Justin's **Standing principles** and **Attitudes** about working with sm, including routes, syncs and delegation. **Experiments** record what to try, for how long and how to judge it. On the first write the Chief includes these three headings even if some are empty. The Chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the Chief. Each write records a normal `page_written` and ensures the index links to it. The chief, sync, shaper, reviewer, compactor and research roles can read it with `wiki_read`.
+- `direction.md` records Justin's **Standing principles** and **Attitudes** about working with sm, including effort, syncs and delegation. **Experiments** record what to try, for how long and how to judge it. On the first write the Chief includes these three headings even if some are empty. The Chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the Chief. Each write records a normal `page_written` and ensures the index links to it. The chief, sync, shaper, reviewer, compactor and research roles can read it with `wiki_read`.
 - `architecture/<area>.md`: how each area works now.
 - `decisions.md` explains current choices and why alternatives were rejected.
 - `open-questions.md` describes open tensions and known unverified points.
@@ -4520,7 +4512,7 @@ still visible. Mark the opened event read. Never change SSH hosts from a notific
 **Project Settings** reads the service's settings endpoint or `sm -i <instance> config --json`
 on opening, on project switch and on Reload settings. This separate read uses the same public view as
 `config_view`. It never queries the Codex catalog or writes pins. An unset service tier appears as
-unpinned. Unsaved route fields show the release values. Each row includes a timing note. The editable keys share their timing table
+unpinned. The unsaved model follows releases. Each row includes a timing note. The editable keys share their timing table
 with `sm config --help`. The response includes no role credentials, MCP configuration,
 notification command or agent command lines. A mini without this command leaves Settings
 unavailable unless a saved view exists. While visible, Settings retries transient failures after 15 seconds and reloads on connection changes. Local drafts stay in memory. Both Save buttons require a live settings read matching the draft revision. The other views use their usual protocols.
@@ -4530,7 +4522,7 @@ The app shows the groups from `settings_view.py` in order. **Hand-offs and imple
 **Harvest and dispatch**, **Project** and **Server and notifications** each describe
 their purpose and when changes apply. Each setting appears once, with models first
 and timers last in the part they serve. The shaper and harvest intervals use their
-policy rows. Temporary overrides appear on the default route and service tier. Grouping
+policy rows. Temporary overrides appear on the implementer model and service tier. Grouping
 and display text stay outside the revision.
 
 Policy rows with built-in defaults include optional `source` and, when editable,
@@ -4563,19 +4555,12 @@ including the default model when unpinned. Show model and effort without an
 agent picker. Use the same draft preview and explicit edit rules.
 Other Claude roles use text entry for the model and a list of efforts. Other
 Codex roles use the project catalog and each role’s own draft model.
-List the three routes once, with `default` first. Show model, effort and `routeSource`.
-Offer **Reset to built-in** for saved pairs, previewing the mini’s `builtIn` pair.
-Ignore any Add route row from an older mini. Legacy custom rows are read-only.
-**Service tier (all routes)** uses the draft’s effective default model for its menu.
-The default route offers **Overrides** for temporary model and effort edits.
-Show the effective values, expiries and saved values. **Edit…** starts
-from the saved pair. When an older mini sends separate editable aliases, show them
-and hide the duplicate read-only route. The editor flags conflicts and lets Justin
-stage a model before choosing its compatible effort and tier.
+Show the implementer model and service tier, including effective values, expiries and saved values.
+The tier menu follows the draft model. Flag conflicts before confirmation.
 
 Justin can edit merge policy, hand-off lanes, each role’s agent, model and effort,
 the chief’s starting permission mode, shell access and idle timeout,
-the project context folder, the runbook path under **Managed service**, routes, service tier
+the project context folder, the runbook path under **Managed service**, implementer model, service tier
 and temporary overrides. Under **Shaper**, offer a positive whole number or **No limit**
 for the proposal limit, whole hours for build bias, whole minutes for intake age and
 run spacing, and a boolean for checks after writes. Show both editable hold intervals
@@ -4830,11 +4815,11 @@ Backlog lists open and held intake items newest first, with their age since capt
 
 Work displays Needs you, Open questions, In progress, Queued, Shelved, Deferred and Recently merged in that order. Shelved and Deferred start collapsed. To keep version 1 readers from treating an unknown state as Needs you, the Mac snapshot encodes shelved rows as `deferred` with `shelved_at`, `shelve_reason` and an empty `app_actions`. Decode rows with a shelf timestamp as `shelved` and show the reason and time on the row and page. The phone reads `shelved` directly and offers no decisions on it. Work hides empty packet groups and hides Open questions when there are no open tensions.
 
-Each packet row is a compact summary. Clicking it opens the packet page within Work. The page shows the handle, size, title, state, execution, route and settings, parent and dependency status, decision note, question or failure, attach command, run activity, PR links and state, failed checks, check-fix stage and diagnosis, feedback stage, outcome and reply or failure, restack note and full Markdown brief as available. Packet decisions live on this page.
+Each packet row is a compact summary. Clicking it opens the packet page within Work. The page shows the handle, size, title, state, execution and settings, parent and dependency status, decision note, question or failure, attach command, run activity, PR links and state, failed checks, check-fix stage and diagnosis, feedback stage, outcome and reply or failure, restack note and full Markdown brief as available. Packet decisions live on this page.
 
 Opening a packet by ID selects Work. Switching projects or views and returning restores that project’s open page. Each refresh resolves the ID against the current snapshot while keeping the page’s scroll position. The app passes the open packet ID as `selected_packet` on service reads or `SM_SNAPSHOT_PACKET` on slim SSH reads. After a no-go the snapshot returns that packet as a read-only `selected_rejection` with its brief and decision note, outside the Work list. If the packet leaves the snapshot, the page says it is no longer available. Back to Work or Esc returns to the list at its previous position with the same sections and questions expanded.
 
-Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted ordinary packets offer Run next to move to the front of the ordinary queue. Omit Run next on the first ordinary approval when ready, regardless of lane count. A parent or route wait leaves Run next available on the approvals behind it. Mark urgent work in Work, Chief status and `sm status`. Offer Clear urgent on unclaimed urgent approvals. Chief status supplies `can_clear_urgent`. A pending upgrade appears as `upgrade_pending` in status and `dispatch_wait` on waiting packets in Work.
+Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted ordinary packets offer Run next to move to the front of the ordinary queue. Omit Run next on the first ordinary approval when ready, regardless of lane count. A parent or model wait leaves Run next available on the approvals behind it. Mark urgent work in Work, Chief status and `sm status`. Offer Clear urgent on unclaimed urgent approvals. Chief status supplies `can_clear_urgent`. A pending upgrade appears as `upgrade_pending` in status and `dispatch_wait` on waiting packets in Work.
 
 Snapshot version 1 lists buttons in the optional per-packet `app_actions`
 field. An absent field leaves the page without decision buttons. Omit `rebase`
@@ -5103,21 +5088,17 @@ are unknown. A reading arriving after a call cannot classify that call.
   `kind="limit"` timeline rows with `valid_until`, call and reading `limit_state`
   and `near_limit`, and `by_limit` counts in `rewrites.range` and each daily summary.
 
-### Comparing hand-off routes
+### Comparing hand-off effort
 
-`sm -i <project> routes --since YYYY-MM-DD` includes hand-offs whose first recorded
+`sm -i <project> efforts --since YYYY-MM-DD` includes hand-offs whose first recorded
 start falls on or after that UTC date. A failure before the thread opens uses the failure
 date. The default window starts 29 days before today. Each row shows the handle, title,
-size, kickoff route, current packet state and lifetime totals. The report reads the local
+size, kickoff settings, current packet state and lifetime totals. The report reads the local
 event log and its projections. `--json` also gives the requested settings and recorded
 kickoff model and effort.
 
-Text and `--json` label each hand-off and group totals by `route · model/effort` at kickoff.
-For example, `default · gpt-6.2-astra/xhigh`, `default · gpt-6.3-astra/high` and
-`complex · gpt-6.3-astra/max` form separate groups. The model and effort include inherited
-settings. Explicit choices without a recorded route name count as `pinned`. Dispatch
-fallbacks and settings that differ from the request count as `default` with the settings
-that ran. A missing model or effort puts the hand-off in `unverified`.
+Text and `--json` group hand-offs by kickoff model and effort. Keep historical labels for older runs.
+A missing model or effort puts the hand-off in `unverified`.
 
 Later replies and PR turns contribute to the same hand-off. Input counts
 uncached tokens and cache counts reads plus writes. Token sums include only recorded
@@ -5208,7 +5189,7 @@ and service tier. On first join these are the settings from dispatch recorded
 in `run_started`, including standard speed (`default`). Later joins retain
 in-thread changes such as `/model`. Even if the event lacks some or all
 settings, use the saved Codex thread and Codex's own defaults for anything
-it cannot restore. Never apply the current sm route or instance overrides
+it cannot restore. Never apply the current project model or instance overrides
 on join. sm leaves the user's Codex `config.toml` alone. Codex itself can
 save first-use preferences and explicit choices in the terminal.
 
@@ -5278,7 +5259,7 @@ Only on Justin's explicit word, the chief changes named settings for its own ins
 through the local `mcp__chief_settings__change` tool. It reads the key with
 `sm config KEY`, shows the value when useful, requests approval for the edit
 and reads it back to report `old -> new`. Sync frequency uses
-`sync_set_interval`. Routes, service tier, merge policy, hand-off lanes,
+`sync_set_interval`. The implementer model, service tier, merge policy, hand-off lanes,
 shaper rules and hold defaults require no restart. For a required server restart the chief warns Justin about
 the interruption and uses `sm config KEY [VALUE] --restart`. If the restart fails,
 the chief checks which value was saved and reports the failure separately.
@@ -5294,7 +5275,7 @@ custodial interval, other values supply it unless the current key is set).
 Settings identify each public policy value as `default` or `saved`, including
 read-only rows and role settings. Include source in the public revision.
 Only expose the configured flag for notifications. Custom commands, merge policy,
-implementer pins, routes and interactive research pins keep separate rules.
+implementer pins and interactive research pins keep separate rules.
 `sm config KEY --clear` removes just the selected editable policy key. Validate
 the final combination before replacing the file. In particular, clearing an agent
 preserves saved model and effort keys. Setting a different agent explicitly
@@ -5303,7 +5284,7 @@ a change. Clearing the proposal limit restores the default limit.
 
 `sm config cleanup` lists saved matches to present and historical policy defaults
 beside current defaults, including read-only matches. Include the two retired
-timer names and exclude route migrations. Keep earlier values in
+timer names. Keep earlier values in
 `policy_cleanup.EARLIER_DEFAULTS`. Listing performs no writes or catalog calls.
 Use `sm config cleanup --if-current REVISION --remove KEY [--remove KEY ...]`
 to clear a selection. Recheck the list and its revision under the config lock,
@@ -5323,8 +5304,8 @@ there are matches. Never prompt or clear matches as part of upgrade.
 | Next background question | Use `policy.research_agent` unless the local Chief names the agent. `policy.auto_answer_questions` applies on receipt and before starting an outside question. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Hosted Chief automatically reloads changes when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | App diagnostics | The server rechecks approvals on each call. Adding or removing the declaration changes the chief tool version. Chief discovers tools on hosted or terminal resume. New research runs and threads pick up the current grant. |
-| Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_hands_on`, `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
-| Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
+| Next server call that uses the setting | `shaper_context` and proposal validation read the current model and policy. Shaping uses `max_hands_on`, `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
+| Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
 | Refresh LaunchAgents | launchd reads `harvest_interval_seconds` and `shaper_custodial_interval_hours` from installed plists. Run `sm -i <project> install-launchd` or `sm upgrade --finish` to refresh them. Upgrading to a new release with `sm upgrade` also refreshes them. Restarting the server alone leaves the schedule unchanged. |
 
@@ -5346,11 +5327,9 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - Use `sm config policy.auto_answer_questions false` to keep incoming questions for review. The default is true.
 - Use `sm config policy.research_thread_model MODEL [--effort LEVEL]` for interactive Codex research or `sm config policy.research_thread_effort LEVEL` to change effort alone. Read the choices with `sm config --json --catalog policy.research_thread_model`. Offline settings reads identify unpinned fields as catalog defaults.
 - Use `sm config policy.research_thread_timeout_seconds 1800` to set the unattended first-turn limit for new interactive research threads. Use a positive whole number of seconds.
-- Every project has `default` (gpt-6.3-astra, high), `light` (gpt-6.2-sol, high) and `complex` (gpt-6.3-astra, max). Unsaved settings follow the release pairs in `config.BUILTIN_ROUTES`. The shaper and Chief can select only these names. The name `pinned` identifies a packet-specific choice. Check explicit packet pins at selection and recheck every route and pin at kickoff.
-- `sm config routes` lists model, reasoning effort and source (`built-in` or `saved`) with `default` first. Read one with `sm config routes.default`. Set any pair with `sm config routes.default MODEL --effort high`, substituting its name. Omitting effort saves the model’s catalog default. Validate against the inherited tier. With `--offline`, supply both fields. `--clear` restores the release pair for any of the three. Editing or clearing the saved default preserves temporary overrides and detaches interactive research from the pair before changing it.
-- Keep every saved choice on upgrade, including copied defaults. Save complete named pairs under `[routes.light]` and `[routes.complex]`. Load legacy custom pairs for existing packets, preserving historical route names on replay. Refuse new selections and edits. Upgrade and config identify each legacy name as no longer offered and show `sm config routes.NAME --clear` for removal after waiting packets start.
+- `sm config implementer.model MODEL` selects one model per project, built in as `gpt-6.3-astra`. Require an exact hand-written entry in the shared, packaged `src/shape_manipulator/effort.toml` for new project and packet model choices, including offline edits. Warn about a missing guide for an existing selection and keep running. Never synthesize advice or substitute a guide.
+- Ignore saved named pairs, project effort and temporary effort overrides. Resolve waiting work from the project model at medium, honoring each explicit packet field. Preserve saved implementer values for interactive research before changing the model.
 - Any `sm config` key accepts an optional `--restart` on a read or edit. With `--all-instances`, each instance whose configuration changed gets a restart, including servers that share a config file. If nothing changed, sm requests a restart for every selected instance.
-- Config reads recognize a single `policy.light_implementers` entry as `light`. Upgrade or the next locked config edit saves it under `[routes.light]` and removes the list. A partial legacy entry inherits its missing key from the effective instance settings. For a missing inherited field, discover the Codex value during upgrade or first online resolution and save it only on light.
 - For a requested restart, sm releases the config locks, marks each targeted managed instance pending and polls its server role locks, reporting the busy role while active work finishes. The dispatcher leaves new work queued. As each instance becomes idle, sm holds all six locks through `launchctl kickstart -k` on its serve job, clears its mark and kicks its dispatcher. If the serve LaunchAgent is missing, sm asks Justin to restart `sm serve` himself. A requested restart that cannot run gives the command a nonzero exit status. An error or interrupt cleans up the command's pending marks.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
@@ -5361,13 +5340,13 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. It counts only ordinary hand-offs. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer. A whole command overrides the built-in launch for that role.
-- Store the default route only in `[implementer]`. The aliases `implementer.model` and `implementer.reasoning_effort` read and edit the two fields individually. Service tier (`implementer.service_tier`) applies to all routes. Run `sm -i <project> config` to see effective settings alongside the models from Codex's `model/list` and the selected model's efforts and tiers. A single-key read prints the current value.
+- Run `sm -i <project> config` to see the effective model and service tier alongside Codex choices. A single-key read prints the current value.
 - Set a pin with a command such as `sm -i <project> config implementer.service_tier priority`. The model must appear in the project provider's catalog and support the selected effort. Tier choices include `default` for standard speed, the model's catalog tiers and any advertised speed aliases. A catalog that omits tier metadata allows any printable, nonempty tier identifier without whitespace. A model switch that conflicts with the selected effort or tier fails and lists the target model's choices. Set a compatible value first or include it in the same batch.
-- Only the three implementer pins accept a temporary override. For example, `sm config --all-instances implementer.service_tier fast --until 23:59` applies the fast tier until 23:59 today on the host. The single-instance form accepts the same option. An ISO datetime can specify another day and a UTC offset. A datetime without an offset uses local time. The expiry must be in the future.
-- Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` and `sm config routes` show the effective pair under `default`, with `until` and saved `pinned` values per active field under `overrides`. The shared service tier and its override appear in `config_view.implementer` and `config_view.implementer_overrides`.
+- Only the model and service tier accept a temporary override. For example, `sm config --all-instances implementer.service_tier fast --until 23:59` applies the fast tier until 23:59 today on the host. The single-instance form accepts the same option. An ISO datetime can specify another day and a UTC offset. A datetime without an offset uses local time. The expiry must be in the future.
+- Each `[implementer.overrides.<key>]` table stores a `value` and absolute `until`. Read the override strictly before expiry and the saved value thereafter. A replacement override keeps the saved value. Show effective settings in `config_view.implementer` and deadlines and fallback values in `config_view.implementer_overrides`.
 - A plain set through an implementer key replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
-- A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for a missing service tier. The flag accepts the chief permission mode, live notices, shell and idle settings, role settings, shaper rules and hold defaults, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with syntax and guide checks, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for a missing service tier. The flag accepts the chief permission mode, live notices, shell and idle settings, role settings, shaper rules and hold defaults, merge policy, hand-off lane count, service runbook, and both implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -5382,12 +5361,8 @@ sm -i demo config --if-current "$revision" --batch '{"project.merge_policy":{"va
 
 The JSON object maps each edited public key to one operation. It must be nonempty
 and contain unique keys. Each set has a string `value`. Implementer keys also
-accept a string `until` with the same syntax as `--until`. For `routes.NAME`,
-`value` is the model and optional `effort` defaults to the model’s catalog choice.
-Accept the default route aliases from older clients. When the same batch also sets
-`routes.default`, accept only matching plain alias values. Reject conflicts in either
-key order before saving. Reject aliases combined with a reset of the default pair.
-Use `{"clear":true}` alone to inherit an editable policy default, restore the default context path, reset a route, remove a service declaration or restore
+accept a string `until` with the same syntax as `--until`.
+Use `{"clear":true}` alone to inherit an editable policy default, restore the default context path, remove a service declaration or restore
 an active override’s pin.
 Read-only and redacted rows, private identifiers, offline edits and multi-instance
 batches are refused. The single-key forms remain available.
@@ -5395,7 +5370,7 @@ batches are refused. The single-key forms remain available.
 Under one config lock, sm checks the revision, stages the edits and validates
 the resulting settings. It checks the final merge policy and lane count together.
 Resolve interactive research edits against the original pair even in a batch that
-changes the default route. Unrelated edits and route resets skip implementer discovery.
+changes the implementer model. Unrelated edits skip implementer discovery.
 One Codex catalog supplies the model, effort and tier checks for affected pairs, including each
 combination that will take effect as overrides expire. Failed validation or a
 stale revision leaves the file intact. On success sm atomically replaces a changed
@@ -5774,11 +5749,11 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 
 ### Agent configuration
 
-- Upgrade, plain `sm config` and Codex packet kickoff may discover and save a missing service tier with an ephemeral thread. Keep release model and effort defaults in memory. Each hand-off or attached plan uses the effective route pair. A chief pin overrides its explicit keys on the effective default. See the [packet lifecycle](#packet-lifecycle) for catalog waits. For a routed hand-off, replies and PR turns reuse the latest recorded run settings. Unrouted packets read current instance settings for a new turn. Expiry takes effect on the next read and requires no scheduled job. A running turn keeps the settings it started with.
-- On attached planning, hand-off start and hand-off resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. Each kickoff records the model and effort requested by the route or pin in `requested_implementer` and the route used in `applied_route`. The `sm routes` comparison includes only hand-offs. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. For interactive joins, see [Joining implementation work](#joining-implementation-work).
+- Upgrade, plain `sm config` and Codex packet kickoff may discover and save a missing service tier with an ephemeral thread. Keep built-in defaults in memory. Resolve the project model, packet effort and explicit overrides at kickoff. Replies and PR turns reuse recorded settings. Expiry requires no scheduled job.
+- On attached planning, hand-off start and hand-off resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. Each kickoff records the requested packet fields in `requested_implementer`. The `sm efforts` comparison includes only hand-offs. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. For interactive joins, see [Joining implementation work](#joining-implementation-work).
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Background research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
 - `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` control each managed launch. The chief and shaper independently default to Claude with `--model opus --effort medium`. The compactor (including rebuilds), completion writer and lesson reviewer default to Claude with `--model claude-opus-5-5 --effort medium`. Choosing Codex for `compactor` or `completion` selects `gpt-6.3-astra` at `low`. Background `research` defaults to Codex with `gpt-6.3-astra` at `medium`. Choosing Claude selects `opus` at `medium`.
-- `sm config`, the chief’s approved settings tool and Project Settings use the same edit validation. `config_view.agents` groups the effective fields by role. A custom role command appears as `custom` and disables role edits. Never infer settings from its private arguments. Packet routes and their shared service tier have their own controls.
+- `sm config`, the chief’s approved settings tool and Project Settings use the same edit validation. `config_view.agents` groups the effective fields by role. A custom role command appears as `custom` and disables role edits. Never infer settings from its private arguments. The packet model and service tier have their own controls.
 - An agent switch clears the model and effort before applying explicit edits in the same batch. An agent-only change selects its built-in pair. For roles other than research, validate Codex against its catalog. For their Claude choices check model syntax (a `claude-` ID or `opus`, `sonnet`, `haiku`, optionally with `[1m]`) and the CLI effort levels `low`, `medium`, `high`, `xhigh`, `max`.
 - For research, a model change selects and saves that model’s default effort unless the edit also supplies an effort. Validate an explicit choice against the final model regardless of batch order. If levels exist without a default, require an explicit choice. With no effort setting, store an empty TOML string, return null in public settings and omit the launch option. Reject explicit efforts for that model. Loading the config file, reading a single key and reading `sm config --json` perform no discovery. Retain saved pairs, including explicit pins and the built-in effort for a missing key.
 - The Claude Code adapter reads `initialize.models` without a model override. Use advertised IDs and aliases, resolved models and supported effort levels. Query the applied effort with `apply_flag_settings` and `get_settings` in a disposable session without a user turn, personal settings, project tools or the environment effort override. Reject unlisted models. The Codex adapter uses the headless worker’s provider catalog in an empty directory for settings and checks the same model and effort vocabulary at preflight and worker start. Expose only public identifiers. No discovery call receives the assignment credential.
@@ -5963,7 +5938,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   including uv's minor-version alias. Keep neighboring versions and other
   tools outside the grant.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
-  `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config`, `config KEY` and `config cleanup`.
+  `efforts`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config`, `config KEY` and `config cleanup`.
   The launcher validates every request, including those sent directly by
   project code. It runs the installed CLI for the fixed instance, redacts
   role tokens in the response and preserves the usual CLI history with

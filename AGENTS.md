@@ -158,17 +158,11 @@ project codebases ("codelines") and manages the work that flows into them:
   For one quick choice, suggest a Codex hand-off with a `## Check-in`
   section naming the stop and what to show. Reserve attached for ongoing
   collaboration or Justin's explicit choice. See [check-ins](docs/spec.md#codex-check-ins).
-  S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
-  For both modes, the rationale names the route and explains why. Use `default` for everyday
-  work or when in doubt. Choose `complex` when design choices affect invariants such as
-  permissions or event replay, correctness requires investigating behavior during the run,
-  a failed or reworked run needs
-  a second attempt, or the problem is hard. Size alone doesn't qualify. Max effort holds a
-  hand-off lane longer. Resolve open questions during shaping or raise a tension.
-  Choose `light` only when the brief determines the diff, a mechanical check
-  catches mistakes, the blast radius is small and the change stays within one surface.
-  Event schema, projector, concurrency, async code, locks, permissions, security, Git,
-  dispatch and merge work are never light.
+  S/M/L describes the files and surfaces touched. Follow `shaper_context.effort_guide`
+  for either mode. Give a specific reason for any effort besides medium. Lead briefs
+  with Justin's intent, bound complexity and keep acceptance short. Extra reasoning
+  grants no extra decision authority. Before a PR check the result against intent,
+  remove unnecessary additions and leave important discoveries to Justin.
 - **Chief**: the project's general intelligence. Justin works with one Chief in the
   main chat (Terminal or the hosted conversation shared by Mac and phone),
   in review beside a proposal in Work and in Codex syncs.
@@ -364,9 +358,9 @@ project codebases ("codelines") and manages the work that flows into them:
   question IDs or IDs of hand-ins he accepted or filed as references.
   Check refs before starting Codex. Include the report or the brief with attachment metadata.
   Use `policy.research_thread_model` and `policy.research_thread_effort` for new
-  threads. Start from the saved default route, taking missing values from the
+  threads. Start from the saved implementer settings, taking missing values from the
   Codex adapter’s catalog. Keep reads offline. Preserve the starting pair under
-  the config lock before changing either saved route pin. A model change uses
+  the config lock before changing the saved implementer model. A model change uses
   its default effort unless Justin supplies one. Use the saved service tier and
   ignore temporary overrides. Open, join and archive use standard Codex even
   with a custom implementer. Serialize join checks before terminal handover.
@@ -656,7 +650,7 @@ Both chief launch paths use the same settings. Include only the chief’s own
 selection in its launch fingerprint. Workers read settings at launch. Record
 reported models when available and requested values otherwise. Match chief
 transcript usage to the launch for that session and time. Keep replay compatible
-with records without settings. Packet routes and their shared service tier are separate from role settings.
+with records without settings. The implementer model and service tier are separate from role settings.
 
 ## Repo layout
 
@@ -988,21 +982,18 @@ public Codex choices. Read research models independently with
 the draft model. Interactive research always uses the Codex entry with no
 agent picker. Preview the model default without posting a derived effort
 as an explicit pin. Disable the editor for a model without effort.
-List `default`, `light` and `complex` with their source and a **Reset to built-in** action
-for saved pairs. Keep custom routes read-only. Show **Service tier (all routes)** separately.
-The default route offers **Overrides** for model and effort. Show the
-effective values, expiries and saved values. Start the route editor from the saved pair.
+Show the implementer model and service tier, including active overrides, expiries and saved values.
 Menus narrow by model and flag conflicting efforts or tiers before confirmation. Missing catalog choices leave text entry available.
 Shaper rules, hold defaults, merge policy, lanes, role agents, models and efforts,
 chief permission mode, live notices, shell and idle settings,
-the runbook path, project context folder, routes, service tier
+the runbook path, project context folder, implementer model, service tier
 and temporary overrides share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
 and offers one server restart for the marked rows on managed instances.
 Send one settings POST or one `sm config --if-current REVISION --batch JSON`
-over SSH. Check the revision and validate the final policy, pins, overrides and
-routes under the config lock before one atomic write. Keep rejected drafts
+over SSH. Check the revision and validate the final policy, pins and overrides
+under the config lock before one atomic write. Keep rejected drafts
 and display the public error. Report service saves and restarts separately.
 The project picker flags drafts and More views
 shows the selected project's save status. Hosted Chief reloads changed launch settings
@@ -1114,7 +1105,7 @@ under both policies. Honor saved Mac requests and their receipts. Show the stop 
 Under `review`, offer to land again or ask Chief for a rebase. Under `auto`, point to Chief.
 Use the optional `rebase_stage` to show active rebases in In progress even under `auto`.
 Work hides Run next on the first ordinary approval in queue order if it is ready.
-When it waits on a parent or route, Run next stays available behind it.
+When it waits on a parent or model, Run next stays available behind it.
 Mark urgent packets and offer Clear urgent on unclaimed approvals.
 Keep the v1 Mac action `urgent` for Run next. Map it to `run_next=true` over HTTPS
 and SSH with `--seen-through`, including offline decisions. A plain terminal
@@ -1211,7 +1202,7 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
 It accepts shaper rules, hold defaults, chief permission mode, live notices,
 shell and idle settings, role settings, merge policy, hand-off lane count,
-the service runbook, named routes and public implementer keys. Each instance validates an edit
+the service runbook, and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 For an implementer key, add `--until 23:59` for local time today or supply a future ISO
@@ -1219,26 +1210,15 @@ datetime. Each read checks expiry. An active override appears as `fast (until 23
 Use `sm config <key> --clear-override` to restore the pin early, or set a new pin to replace
 the override. Both forms accept `--all-instances`.
 
-`sm config routes` lists packet models and efforts, with `default` first.
-Use `sm config routes.default MODEL --effort high` for any route, substituting its name.
-Omit the effort to store the catalog default. An offline set requires both values.
-Read a route with its key alone. Use `--clear` to return to the built-in pair on any of
-the three. Route edits accept `--all-instances`. Service tier applies to all routes.
-Keep all saved choices on upgrade, including defaults copied from Codex. Warn about custom
-names on upgrade and in config. Keep their labels and resolve them for existing packets.
-Remove one with `sm config routes.NAME --clear` once no waiting packet needs it.
-
-Store the default pair only in `[implementer]`. Editing `routes.default` preserves
-temporary overrides. Read their expiry and saved values in `config_view.routes.default.overrides`.
-The aliases `implementer.model` and `implementer.reasoning_effort` also work in batches.
-Refuse conflicting edits before saving. Reserve `pinned` for packet-specific choices.
-
-`sm routes` labels each hand-off and groups totals by the route and settings recorded at
-kickoff, such as `default · gpt-6.3-astra/high` or `complex · gpt-6.3-astra/max`.
+Set the project model with `sm config implementer.model MODEL`. Require a hand-written
+entry in `src/shape_manipulator/effort.toml` for new model choices, even offline.
+Warn about missing guides on existing selections without blocking work. Ignore saved
+effort for packets. Preserve the original saved values for interactive research.
+`sm efforts` groups hand-offs by kickoff model and effort, retaining historical labels.
 Missing model or effort gives `unverified`. Text and `--json` use the same labels.
 
-The running server reads routes for each shaping context and route check. Dispatch
-resolves them again at kickoff. Shaping limits, build bias, hold defaults, lesson
+The running server reads the model at shaping and dispatch resolves it at kickoff.
+Shaping limits, build bias, hold defaults, lesson
 targets and shaper wake checks also read `config.toml` on use. They fall back to
 startup policy if the file cannot be read. Existing deadlines and approved issue
 targets stay fixed.
@@ -1455,23 +1435,17 @@ use `human:service` and automatic recovery uses `system:service`.
 ## Execution modes
 
 The shaper chooses `handoff` or `attached` unless any item has the `attached` label.
-Then the server requires an attached proposal on any route. Only attached
+Then the server requires an attached proposal. Only attached
 packets can take new items with that label on revision. Editing labels leaves existing
 packets unchanged. Justin can always override execution on go.
-Choose a route from `shaper_context.routes` in either mode. Changing execution at go
-keeps the route or pin unless the same decision overrides it.
-Keep release pairs in `config.BUILTIN_ROUTES`. Use gpt-6.3-astra at high for `default`,
-gpt-6.2-sol at high for `light` and gpt-6.3-astra at max for `complex`. Store saved
-named pairs under `[routes.light]` or `[routes.complex]`. On Justin's word the chief can
-select a route by name or pin model or effort with `packet_route` or the go decision.
-An empty `implementer` object restores the default.
-The Mac Work list marks named routes and pinned packets. Open a waiting packet to see what
-its route currently resolves to or which keys the chief pinned. After kickoff the page shows
-recorded settings. For attached work the list and page label these as Planning.
-Before claiming a Codex kickoff check the route or packet pin against the mini’s catalog.
+Pass `effort` in either mode. Omission means medium on proposal and preserves effort on revision.
+An approved effort change requires a fresh go. On Justin's word use `packet_settings`
+or the go decision to change model or reasoning_effort. An empty object resets both.
+Show the selection before go in Chief, status, Mac Work and phone. Show recorded settings
+after kickoff. Label attached settings as Planning. Check against the mini’s catalog.
 On failure record `packet_route_waiting`, keep the packet approved without a lane, and
-show `route_wait` in Chief status and Work. Retry automatically. Skip custom commands.
-Replies and PR resumes on named or pinned packets use the recorded
+show `settings_wait` in Chief status and Work. Retry automatically. Skip custom commands.
+Replies and PR resumes use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase.
 Tell the agent to use `gh` for GitHub work in Codex app-server hand-off kickoffs,
@@ -1485,7 +1459,7 @@ in reply order, then open PR feedback, then eligible approvals.
 Under either merge policy, every urgent hand-off starts in its own lane as soon as ready.
 Keep ordinary lanes independent at startup, during runs, on reply and feedback turns
 and while awaiting merge. Use `NEEDS_HANDOFF_LANE` for ordinary capacity checks.
-Keep parent, model route and upgrade waits visible. Preserve worktree locks and recover
+Keep parent, model and upgrade waits visible. Preserve worktree locks and recover
 existing claims, including urgent ones, without repeating the kickoff.
 Dispatch rebase turns and automatic check fixes independently, up to three
 combined per instance. Take rebases first after existing claims. A review PR
@@ -1500,7 +1474,7 @@ only urgency. Preserve approval history. Record the action on `packet_reprioriti
 Replay ambiguous priority flags as ordinary front positions in their original order.
 Only fast-lane proposals and explicit urgent actions grant independent starts.
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
-thread reads the code and stops with its plan and questions. Record the route,
+thread reads the code and stops with its plan and questions. Record the
 request and effective settings through the same kickoff path as a hand-off. Keep
 steering and the implementer hand-in grant off for planning.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
@@ -1529,7 +1503,7 @@ its turn to open or joins the active turn's queue alongside the shaper's in-brie
 An unsent steer ends with its run. Check lost acknowledgements against turn
 history without resending. The completion pass reads confirmed kickoff guidance,
 Justin's delivered steers, PR feedback and amendments. Exclude verified no-change
-answers and all post-merge questions from completion guidance and the PR feedback count in `sm routes`.
+answers and all post-merge questions from completion guidance and the PR feedback count in `sm efforts`.
 
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
@@ -1875,7 +1849,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   uv's minor-version alias and its target separate. Never grant the parent
   directory of all Python versions or tools.
   The launcher's private Unix socket accepts `sm status`, `work`,
-  `events`, `runs`, `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat` and `config [KEY]` for
+  `events`, `runs`, `efforts`, `spend`, `chief-tokens`, `snapshot`, `heartbeat` and `config [KEY]` for
   this instance. Shell status preserves cursors. Help and `sm --version` run locally.
   Use the chief's MCP tools for decisions. No shell command can request a state change
   on the socket or write the live database.
@@ -1885,7 +1859,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   for sync frequency. The chief never reads, prints or edits `config.toml`. Only the
   main shell-enabled chief gets the stdio tool. It runs the installed CLI for this
   instance even when `sm serve` is down.
-  Shaper rules, hold defaults, routes, service tier, merge policy and lane counts take effect without
+  Shaper rules, hold defaults, implementer model, service tier, merge policy and lane counts take effect without
   a restart. When a restart is needed, use `sm config KEY [VALUE] --restart`.
   HTTP tools and any live stream recover automatically. Read `status` to
   catch up on missed events. If the connection stays down after the server is back,
@@ -2097,9 +2071,8 @@ sm -i <project> config policy.chief_live_notices true  # opt in on the next term
 sm -i <project> config policy.chief_permission_mode manual  # start the chief in manual on launch or resume
 sm -i <project> config policy.research_agent codex  # default for new background questions
 sm -i <project> config policy.research_thread_model MODEL --effort high  # new interactive threads
-sm -i <project> config routes.default MODEL --effort high
-sm -i <project> config routes.light MODEL --effort high  # use this route at the next kickoff
-sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
+sm -i <project> config implementer.model MODEL
+sm -i <project> efforts --since YYYY-MM-DD --json  # hand-offs by model and effort
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
@@ -2316,19 +2289,17 @@ Codex app-server (the default implementer):
   totals. `tests/test_headless_codex.py` checks resumed compaction with a local
   provider. Run `uv run --frozen python ops/test-completion-memory.py --gap-seconds 1200`
   for four live synthetic merges, a cache check and a forced compaction.
-- **Packet settings (0.167.2).** The instance's `[implementer]` table holds `model`,
-  `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
-  packet kickoff can discover a missing service tier with an ephemeral `thread/start`.
-  Never copy the Codex model and effort into the default route. For a partial
-  `policy.light_implementers` entry, preserve its inherited fields in `[routes.light]`.
+- **Packet settings (0.167.2).** The instance's `[implementer]` table selects `model`
+  and `service_tier`. Upgrade, config or kickoff can discover a missing tier with an
+  ephemeral `thread/start`. Keep the built-in model and medium effort in memory.
   A null `serviceTier` uses standard speed, pinned as `default`.
   `sm -i <project> config` shows the catalog's model IDs and the effective model's supported
-  efforts and service tiers. Set the pair with `sm -i <project> config routes.default MODEL --effort EFFORT`.
+  service tiers. Set the model with `sm -i <project> config implementer.model MODEL`.
   A model switch requires a compatible effort and tier, including as overrides expire. A rejection lists the choices
   for the target model. Tier choices include `default`, catalog tier IDs and advertised speed
   aliases such as `fast`. When the catalog omits tier metadata, sm checks the identifier's syntax.
   If Codex is unavailable, `sm -i <project> config --offline implementer.<key> <value>`
-  explicitly saves that identifier with only the syntax check.
+  explicitly saves that identifier after checking syntax and model guidance.
 - On `thread/start` and `thread/resume`, sm sends top-level `model` and `serviceTier` plus
   `config.model_reasoning_effort`. The following `turn/start` inherits all three. A scratch
   provider received the selected model, effort and tier on both paths. Codex normalizes the
@@ -2483,7 +2454,7 @@ Codex CLI 0.179.0 refuses `--add-dir` on these resumes. Keep the network and Git
 options. On all joins let Codex resume the thread's model, effort and service tier,
 including `default` and later `/model` choices. With incomplete or missing
 `run_started` settings, use the thread and Codex's defaults for missing values.
-Keep current sm routes and overrides out of terminal joins.
+Keep current project settings and overrides out of terminal joins.
 
 For local packet and research joins check the required `-c` keys before
 handover. Use `codex_resume.local_command` with an isolated non-terminal

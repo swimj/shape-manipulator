@@ -17,7 +17,7 @@ from . import command_log, config
 
 SOCKET_ENV = "_SM_CHIEF_READ_SOCKET"
 CHANGE_TOOL = "mcp__chief_settings__change"
-READ_COMMANDS = frozenset({"status", "work", "events", "runs", "routes", "spend", "chief-tokens", "snapshot", "heartbeat"})
+READ_COMMANDS = frozenset({"status", "work", "events", "runs", "efforts", "spend", "chief-tokens", "snapshot", "heartbeat"})
 
 
 def split_instance(words: list[str]) -> tuple[str | None, list[str]]:
@@ -124,8 +124,7 @@ def server(home: Path):
     def change(args: list[str]) -> dict:
         """On Justin's explicit request, run sm config with these arguments on this instance.
         Supply the key, value and any flags as separate strings. Read the key before and after.
-        Routes are routes.default, routes.light and routes.complex. Use --clear to reset a pair
-        to built-in or remove a legacy custom entry.
+        Set the packet model with implementer.model.
         """
         code, out, err = _run(home, ["config", *args])
         return {"exit_code": code, "stdout": out, "stderr": err}

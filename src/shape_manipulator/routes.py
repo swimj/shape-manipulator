@@ -63,19 +63,22 @@ def report(path: Path, since: date) -> dict:
     for record in rows:
         row = dict(record)
         legacy_choice = row.pop("implementer")
-        requested = json.loads(row.pop("requested") or legacy_choice)
+        request = row.pop("requested")
+        requested = json.loads(request or legacy_choice)
         packet_route = row.pop("packet_route")
-        name = row.pop("applied_route") or packet_route
-        # Older kickoffs can record explicit settings without a route name.
-        if not name:
-            name = "pinned" if requested else "default"
-        if any(row.get(k) != v for k, v in requested.items()):
-            name = "default"
+        applied = row.pop("applied_route")
         model, effort = row["model"], row["reasoning_effort"]
-        route = f"{name} · {model}/{effort}" if model and effort else "unverified"
-        row.update(route=route, requested=requested)
+        label = f"{model}/{effort}"
+        # Named kickoffs recorded both fields. Earlier ones recorded neither.
+        if applied or request is None:
+            name = applied or packet_route or ("pinned" if requested else "default")
+            if any(row.get(k) != v for k, v in requested.items()):
+                name = "default"
+            label = f"{name} · {label}"
+        route = label if model and effort else "unverified"
+        row.update(settings=route, requested=requested)
         handoffs.append(row)
-        group = totals.setdefault(route, {"route": route, "handoffs": 0, "outcomes": Counter()})
+        group = totals.setdefault(route, {"settings": route, "handoffs": 0, "outcomes": Counter()})
         group["handoffs"] += 1
         group["outcomes"][row["state"]] += 1
         for key, _ in METRICS:
@@ -95,11 +98,11 @@ def render(report: dict) -> str:
         return [row[key] if row[key] is not None else "—" for key, _ in METRICS]
 
     labels = [label for _, label in METRICS]
-    packets = table(("Handle", "Size", "Route", *labels, "State", "Title"),
-                    ((p["handle"], p["size"], p["route"], *metrics(p), p["state"], p["title"])
+    packets = table(("Handle", "Size", "Settings", *labels, "State", "Title"),
+                    ((p["handle"], p["size"], p["settings"], *metrics(p), p["state"], p["title"])
                      for p in report["handoffs"]))
-    totals = table(("Route", "Hand-offs", *labels, "Outcomes"),
-                   ((g["route"], g["handoffs"], *metrics(g),
+    totals = table(("Settings", "Hand-offs", *labels, "Outcomes"),
+                   ((g["settings"], g["handoffs"], *metrics(g),
                      ", ".join(f"{count} {state}" for state, count in sorted(g["outcomes"].items())))
                     for g in report["totals"]))
-    return f"{title}\n{packets}\n\nTotals by route\n{totals}"
+    return f"{title}\n{packets}\n\nTotals by settings\n{totals}"

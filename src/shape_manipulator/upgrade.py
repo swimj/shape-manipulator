@@ -115,8 +115,8 @@ def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
     from .policy_cleanup import notice
 
     notice(home, cfg)
-    for warning in cfg.route_warnings():
-        print(warning, file=sys.stderr)
+    if warning := cfg.packet_choice({}).get("guide_warning"):
+        print(f"{home.name}: {warning}", file=sys.stderr)
     failed = False
     try:
         if count := _prepare_holds(cfg):

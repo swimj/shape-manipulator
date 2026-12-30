@@ -316,9 +316,8 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def config_view(ctx: Context,
                           after: int | str = 0) -> dict[str, Any]:
-        """Read effective settings, agent models, policy and timer intervals. Packet models and efforts
-        and sources (built-in or saved) are in routes. See routes.default for active overrides.
-        Choose default, light or complex. Service tier applies to all routes.
+        """Read effective settings, agent models, policy and timer intervals.
+        See implementer and implementer_overrides for packet defaults.
         Chiefs pass next_after as after for the rest of a large result. [chief, research]"""
         return await call(ctx, "config_view", after=after)
 
@@ -750,7 +749,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def packet_decide(
         ctx: Context, id: str, decision: str, note: str | None = None, execution: str | None = None,
-        implementer: dict[str, str] | None = None, route: str | None = None,
+        implementer: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Record Justin's explicit decision. Use go or no_go on a proposed, discuss or deferred packet.
         Use discuss on a proposed or deferred packet.
@@ -758,17 +757,15 @@ def registered_tools() -> list[Tool]:
         id: the packet's handle as he said it, or its full id; matched exactly, never guessed.
         Returns the packet's handle and title: repeat them back to him.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
-        attached (the agent plans and waits for Justin to join). Changing execution keeps the route
-        or pin. To override it on go, set route to default, light or complex or use
-        implementer to pin model and/or reasoning_effort. An empty pin restores the default. [chief]"""
+        attached (the agent plans and waits for Justin to join). Use implementer to change model
+        and/or reasoning_effort. An empty object restores project model and medium effort. [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution,
-                          implementer=implementer, route=route)
+                          implementer=implementer)
 
     @registry.add_tool
-    async def packet_route(ctx: Context, id: str, implementer: dict[str, str] | None = None, route: str | None = None) -> dict[str, Any]:
-        """On Justin's word, choose a pending packet's route before go in either mode. Supply default, light or complex,
-        or use implementer to pin model and/or reasoning_effort. An empty pin restores the default. [chief]"""
-        return await call(ctx, "packet_route", id=id, implementer=implementer, route=route)
+    async def packet_settings(ctx: Context, id: str, implementer: dict[str, str]) -> dict[str, Any]:
+        """On Justin's word, change model and/or reasoning_effort before go. Use {} to reset. [chief]"""
+        return await call(ctx, "packet_settings", id=id, implementer=implementer)
 
     @registry.add_tool
     async def packet_prioritize(ctx: Context, id: str, urgent: bool | None = None,
@@ -979,7 +976,7 @@ def registered_tools() -> list[Tool]:
         execution: str = "handoff",
         supersedes: str | None = None,
         builds_on: str | None = None,
-        route: str = "default",
+        effort: str = "medium",
         partial_item_ids: list[str] | None = None,
         early_reason: str | None = None,
     ) -> dict[str, Any]:
@@ -992,15 +989,13 @@ def registered_tools() -> list[Tool]:
         relied on in wiki_refs. An L packet's rationale must say why it can't be split.
         If any item has the "attached" label, use execution="attached".
         Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
-        In either mode choose default, light or complex from shaper_context.routes. Dispatch resolves it at kickoff.
-        For attached work it applies to planning and Justin's first join.
-        Omit route for default.
+        Use shaper_context.effort_guide. Give a specific reason in rationale for effort other than medium.
         Set builds_on to the handle or id of a packet whose code this one needs.
         For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
             rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
-            route=route, partial_item_ids=partial_item_ids, early_reason=early_reason,
+            effort=effort, partial_item_ids=partial_item_ids, early_reason=early_reason,
         )
 
     @registry.add_tool
@@ -1018,7 +1013,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def packet_revise(
         ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None, builds_on: str | None = None, route: str | None = None,
+        minor: bool | None = None, builds_on: str | None = None, effort: str | None = None,
         partial_item_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """Supply the full revised body and rationale, optionally adding open or held items.
@@ -1027,13 +1022,13 @@ def registered_tools() -> list[Tool]:
         unfinished in_packet item when every live packet covers it in part.
         Items labelled "attached" can only join an attached packet. Revisions keep execution fixed.
         Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
-        Omit route to keep the packet’s routing, or set it to default, light or complex. A change after go requires minor=false.
+        Omit effort to keep it. Changing effort after go requires minor=false.
         Omit minor on proposed/discuss packets. On approved/queued packets before run start,
         minor=true keeps Justin's go for changes within the goal and acceptance. Set minor=false
         for changes to scope or acceptance that need a fresh go. Use packet_review for pending
         fast-lane review and run_steer for an active Codex hand-off. [shaper]"""
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale,
-                          item_ids=item_ids, minor=minor, builds_on=builds_on, route=route,
+                          item_ids=item_ids, minor=minor, builds_on=builds_on, effort=effort,
                           partial_item_ids=partial_item_ids)
 
     @registry.add_tool

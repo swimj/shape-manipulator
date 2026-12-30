@@ -537,7 +537,6 @@ def test_route_snapshot_before_and_after_version_33_replay(tmp_path):
 
     cfg = Config(db_path=tmp_path / "old.db")
     light = {"model": "sol", "reasoning_effort": "high"}
-    cfg.routes = {"light": light}
     store = Store(cfg.db_path)
     store.append("packet_proposed", actor="shaper", subject="match", payload={"implementer": light})
     store.append("packet_proposed", actor="shaper", subject="unmatched", payload={"implementer": {"model": "other"}})
@@ -548,7 +547,9 @@ def test_route_snapshot_before_and_after_version_33_replay(tmp_path):
     store.close()
 
     before = snapshot(cfg)["packets"]
-    assert {p["id"]: p["route"] for p in before} == {"match": "light", "unmatched": "pinned", "chief": "pinned"}
+    assert {p["id"]: (p["model"], p["reasoning_effort"]) for p in before} == {
+        "match": ("sol", "high"), "unmatched": ("other", "medium"), "chief": ("sol", "high")}
+    assert all("route" not in p and p["guide_warning"] for p in before)
     rebuilt = Store(cfg.db_path)
     assert snapshot(cfg)["packets"] == before
     assert rebuilt.verify() == []

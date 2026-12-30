@@ -171,7 +171,7 @@ def test_current_packet_size_and_queries():
             assert omitted not in sql
         assert len(json.dumps(current, indent=2)) <= 2048
         assert current["state"] == state and current["worktree"] == worktree
-        assert current["id"] == pid and current["route"] == "default" and current["execution"] == "handoff"
+        assert current["id"] == pid and "route" not in current and current["execution"] == "handoff"
         assert "packet_get" in current["more"]
         assert not {"body_md", "items", "rationale", "guidance", "steers", "amendments", "pr_feedback"} & current.keys()
         if state in ("blocked", "failed"):
