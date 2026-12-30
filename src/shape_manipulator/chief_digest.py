@@ -162,7 +162,7 @@ def _syncs(db: sqlite3.Connection, after: int):
 
 
 def _outcomes(db: sqlite3.Connection, after: int, through: int):
-    kinds = ("packet_merged", "completion_recorded", "pr_feedback_finished", "research_finished", "research_thread_finished",
+    kinds = ("packet_merged", "completion_recorded", "check_in_reply", "pr_feedback_finished", "research_finished", "research_thread_finished",
              "item_revisit_due", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
     rows = db.execute(f"""
         SELECT e.seq, e.kind, e.subject, e.actor, coalesce(h.id, p.handle) AS handle,
@@ -170,7 +170,7 @@ def _outcomes(db: sqlite3.Connection, after: int, through: int):
                CASE WHEN e.kind='completion_recorded' THEN json_extract(e.payload,'$.merge_seq') END AS merge_seq,
                CASE WHEN e.kind IN ('packet_merged','completion_recorded') THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
-               CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
+               CASE WHEN e.kind IN ('check_in_reply','pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
                     THEN e.payload WHEN e.kind='handin_received' THEN json_extract(e.payload,'$.project_message.answer') END AS detail,
                CASE WHEN e.kind='packet_merged' THEN json_type(e.payload,'$.completion_input')='object'
                     WHEN e.kind='pr_feedback_finished' AND p.feedback_question IS NOT NULL AND p.joined=0
@@ -219,7 +219,7 @@ def _outcomes(db: sqlite3.Connection, after: int, through: int):
         elif label := chief_events.notice_label(row):
             if kind in ("handin_received", "project_message_result"):
                 yield Notice(seq, label, subject, needs_justin=kind == "project_message_result")
-            elif kind == "pr_feedback_finished":
+            elif kind in ("check_in_reply", "pr_feedback_finished"):
                 yield Notice(seq, label, handle, title, bool(row["pending"]))
             else:
                 yield Notice(seq, label, subject, needs_justin="failed" in label)

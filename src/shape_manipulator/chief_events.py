@@ -109,7 +109,7 @@ def _selection(after: int, through: int) -> tuple[str, tuple]:
         ORDER BY j.seq DESC LIMIT 1) IS NOT 'run_joined'"""
     sql = f"""
         SELECT e.seq, e.ts, e.kind, e.actor, p.handle, p.title, p.execution, e.subject,
-               CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished','merge_check_failed') OR e.kind LIKE 'service_%'
+               CASE WHEN e.kind IN ('check_in_reply','pr_feedback_finished','research_thread_finished','merge_check_failed') OR e.kind LIKE 'service_%'
                     THEN e.payload WHEN e.kind='handin_received' THEN json_extract(e.payload,'$.project_message.answer') END AS detail,
                CASE WHEN e.kind='packet_proposed' THEN json_extract(e.payload,'$.go_on_clear') END AS fast,
                CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question,
@@ -124,6 +124,7 @@ def _selection(after: int, through: int) -> tuple[str, tuple]:
              AND json_extract(e.payload,'$.prior_failure') IS NULL) OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
              (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
+            (e.kind='check_in_reply' AND json_extract(e.payload,'$.status') IN ('answered','failed')) OR
             (e.kind='pr_feedback_finished' AND p.execution='handoff' AND {unjoined}) OR
             (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered')
             {extra})
@@ -162,6 +163,8 @@ def notice_label(row: sqlite3.Row) -> str | None:
         return "Service " + service_outcome(kind, json.loads(row["detail"]))
     if not row["handle"] or not is_handle(row["handle"]):
         return None
+    if kind == "check_in_reply":
+        return {"answered": "Check-in answered", "failed": "Check-in reply failed"}.get(json.loads(row["detail"])["status"])
     if kind == "pr_feedback_finished":
         return _feedback_notice(json.loads(row["detail"]))
     if kind == "run_blocked" and row["stop_reason"] == "check_in":
