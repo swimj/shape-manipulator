@@ -134,7 +134,8 @@ def test_partial_comparison_and_safe_retention(tmp_path):
     output = invoke(tmp_path, *args, test)
     assert "coverage=partial-" in output and "No comparable run" in output
     assert "Compared with" in invoke(tmp_path, *args, test)
-    assert not first.exists()
+    assert not (first / "results.xml").exists()
+    assert (first / "run.json").is_file() and (first / "phases.jsonl").is_file()
     assert (stray / "run.json").read_text() == "{}" and (root / "notes").read_text() == "safe"
     assert (root / ("timing-" + "b" * 32)).is_symlink()
     assert "No comparable run" in invoke(tmp_path, *args, "test_compare.py::test_two")
@@ -183,3 +184,44 @@ def test_saved_junit_comparison_skips_different_outcomes(tmp_path):
     assert "Compared with run-0" in output
     assert "45.000s (+40.000s)     1  demo.test.ts" in output
     assert "phases unknown" in output
+
+
+def test_plain_pytest_agent_release_and_nested_runs(tmp_path):
+    from shape_manipulator.agents import run_artifacts
+
+    (tmp_path / "ops").mkdir()
+    for file in ("ops/pytest_timings.py", "conftest.py"):
+        (tmp_path / file).write_bytes((COMMAND.parents[1] / file).read_bytes())
+    (tmp_path / "test_example.py").write_text("def test_one(): pass\ndef test_two(): pass")
+    home = tmp_path / "instance"
+    home.mkdir()
+    folder, context = run_artifacts(home, "pkt_test", "run_test")
+    root = Path(folder) / "test-times"
+
+    def plain(*args, artifacts=context, nested=False):
+        env = dict(os.environ, SM_RUN_ARTIFACTS=artifacts)
+        env.pop("PYTEST_ADDOPTS", None)
+        if not nested:
+            env.pop("PYTEST_CURRENT_TEST", None)
+        result = subprocess.run([sys.executable, "-m", "pytest", "-q", *args], cwd=tmp_path,
+                                env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "generated xml" not in result.stdout and not result.stderr
+        return result.stdout
+
+    assert "2 passed" in plain("test_example.py")
+    agent, = root.iterdir()
+    meta = json.loads((agent / "run.json").read_text())
+    assert meta["source"] == "agent" and meta["role"] == "implementer"
+    assert meta["packet"] == "pkt_test" and meta["run_id"] == "run_test"
+    assert meta["coverage"].startswith("partial-") and meta["finished"]
+    assert meta["commit"] is None and meta["dirty"] is None
+    assert "2 passed" in plain(nested=True)
+    assert "2 passed" in plain(artifacts=str(tmp_path / "test_example.py"))
+    assert "1 passed" in plain("--release-timing", "-n", "2", "--deselect=test_example.py::test_two", artifacts=folder)
+    release, = set(root.iterdir()) - {agent}
+    meta = json.loads((release / "run.json").read_text())
+    assert meta["source"] == meta["coverage"] == "release"
+    assert meta["concurrency"] == 2 and meta["finished"] and meta["packet"] is None
+    rows = (release / "phases.jsonl").read_text().splitlines()
+    assert json.loads(rows[0])["selected"] == ["test_example.py::test_one"]

@@ -1,20 +1,113 @@
-"""Opt-in pytest detail. No wrapping test functions or replacing process APIs."""
+"""Local pytest timing records. No wrapping test functions or replacing process APIs."""
 
+import hashlib
 import json
 import os
+import platform
+import re
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 
+def git(*args):
+    try:
+        return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, timeout=3).decode().strip()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+
+
+def describe(environment):
+    status = git("status", "--porcelain")
+    return dict(project="shape-manipulator", runner="pytest", commit=git("rev-parse", "HEAD"),
+                dirty=None if status is None else bool(status), started=datetime.now(UTC).isoformat(),
+                machine=f"{platform.node()} {platform.system()} {platform.release()} {platform.machine()}",
+                environment=environment, concurrency=None, coverage=None, finished=False)
+
+
+def save(path, meta):
+    tmp = path / "run.tmp"
+    with tmp.open("x") as stream:
+        stream.write(json.dumps(meta, indent=2) + "\n")
+    tmp.replace(path / "run.json")
+
+
+def prune(root, keep):
+    """Expire only raw output from recognizable, finalized records."""
+    files = {"run.json", "results.xml", "phases.jsonl"}
+    owned = []
+    for path in root.iterdir():
+        if path.is_symlink() or not re.fullmatch(r"timing-[0-9a-f]{32}", path.name):
+            continue
+        try:
+            if not (path / "results.xml").is_file() or not (path / "phases.jsonl").is_file():
+                continue
+            if any(p.name not in files or p.is_symlink() or not p.is_file() for p in path.iterdir()):
+                continue
+            meta = json.loads((path / "run.json").read_text())
+            if not isinstance(meta, dict):
+                continue
+            if (meta.get("record") == path.name and "exit_code" in meta
+                    and isinstance(meta.get("started"), str)):
+                owned.append((meta["started"], path))
+        except (OSError, ValueError, KeyError):
+            continue
+    for _, path in sorted(owned, reverse=True)[keep:]:
+        (path / "results.xml").unlink(missing_ok=True)
+
+
 def pytest_configure(config):
-    # Load by name (-p) so the monitoring hooks also run in local xdist
-    # workers. Only the process that called pytest.main owns the Recorder.
-    config.pluginmanager.register(Costs())
+    if hasattr(config, "workerinput"):
+        config.pluginmanager.register(Costs())
+        return
+    explicit = getattr(config, "timing_command", None)
+    if os.getenv("PYTEST_CURRENT_TEST") and not (explicit and explicit.args.root):
+        return
+    if config.option.collectonly or config.option.help:
+        return
+    try:
+        recorder = start_recording(config, explicit)
+        config.pluginmanager.register(recorder)
+        config.pluginmanager.register(Costs())
+        recorder.register_xml(config)
+    except Exception as exc:
+        if explicit:
+            print(f"Cannot save timings: {exc}", file=sys.stderr)
+
+
+def start_recording(config, command):
+    value = os.getenv("SM_RUN_ARTIFACTS", "")
+    context = json.loads(value) if value.startswith("{") else {}
+    folder = context["path"] if context else value
+    root = Path(folder) / "test-times" if folder else Path.home() / ".local/share/test-times"
+    environment = "github" if os.getenv("GITHUB_ACTIONS") else (
+        "sandbox" if os.getenv("CODEX_SANDBOX") else "local")
+    if command:
+        root = command.args.root or root
+        environment = command.args.environment or environment
+    root = root.expanduser().absolute()
+    if folder and (root.is_symlink() or root.parent.is_symlink()):
+        raise ValueError("Refusing a symlink in the project timing destination")
+    path = root / ("timing-" + uuid.uuid4().hex)
+    path.mkdir(mode=0o700, parents=True)
+    meta = describe(environment)
+    release = config.getoption("release_timing", False)
+    agent = context or os.getenv("CODEX_SANDBOX")
+    meta.update(record=path.name, source="release" if release else "agent" if agent else "person",
+                packet=context.get("packet"), run_id=context.get("run_id"), role=context.get("role"))
+    save(path, meta)
+    recorder = Recorder(path, meta, command)
+    if command:
+        command.path = path
+        print(f"Saving timings in {path}", flush=True)
+    return recorder
 
 
 def process_kind(args):
@@ -124,26 +217,74 @@ class Costs:
 
 
 class Recorder:
-    def __init__(self, stream):
-        self.stream = stream
+    def __init__(self, path, meta, command):
+        self.path = path
+        self.meta = meta
+        self.keep = command.args.keep if command else 20
+        self.start = time.perf_counter()
+        self.stream = (path / "phases.jsonl").open("x")
         self.workers = 0
         self.selected = None
         self.completed = Counter()
-        self.partial = bool(os.getenv("PYTEST_ADDOPTS"))
+        self.partial = False
+        self.collection_failed = False
+
+    def register_xml(self, config):
+        # A private JUnit writer leaves the user's --junitxml and terminal alone.
+        from _pytest.junitxml import LogXML
+
+        class RawResults(LogXML):
+            def pytest_terminal_summary(self):
+                pass
+
+            def pytest_sessionfinish(self):
+                try:
+                    super().pytest_sessionfinish()
+                except OSError:
+                    pass
+
+        config.pluginmanager.register(RawResults(str(self.path / "results.xml"), None, family="xunit2"))
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, session, exitstatus):
+        config = session.config
+        options = config.option
+        partial = (self.partial or config.args_source == config.ArgsSource.ARGS
+                   or options.keyword or options.markexpr or options.ignore or options.ignore_glob
+                   or options.deselect or getattr(options, "lf", False))
+        coverage = "full"
+        if self.meta["source"] == "release":
+            coverage = "release"
+        elif partial:
+            digest = hashlib.sha256(json.dumps(sorted(self.selected or [])).encode()).hexdigest()
+            coverage = "partial-" + digest[:16]
+        self.meta.update(runner="pytest-xdist" if self.workers else "pytest", concurrency=self.workers or 1,
+                         coverage=coverage if self.selected is not None else None,
+                         wall_seconds=time.perf_counter() - self.start, exit_code=int(exitstatus),
+                         finished=exitstatus in (0, 1) and self.selected is not None and self.stream is not None
+                         and not self.collection_failed and self.completed == Counter(self.selected))
+        try:
+            if self.stream:
+                self.stream.close()
+            save(self.path, self.meta)
+            prune(self.path.parent, self.keep)
+        except (OSError, ValueError):
+            pass
 
     def write(self, **row):
         if self.stream:
             try:
                 self.stream.write(json.dumps(row) + "\n")
                 self.stream.flush()
-            except OSError as exc:
+            except OSError:
                 self.stream = None
-                print(f"Cannot save timings: {exc}", file=sys.stderr)
 
     def pytest_deselected(self, items):
         self.partial = True
 
     def pytest_collectreport(self, report):
+        if report.failed:
+            self.collection_failed = True
         if not report.passed:
             self.write(node=report.nodeid, phase="collection", outcome=report.outcome)
 

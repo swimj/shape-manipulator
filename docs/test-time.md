@@ -2,54 +2,62 @@
 
 ## Run and replay
 
-Use four workers for a plain or recorded full run. This leaves room on
-the 12-core mini for other agents and the compilers, browsers and services
-each worker starts. Keep `--dist=loadgroup` so the live research sessions
-run on one worker. Other workers can take individual tests while a stream
-waits for a timeout.
+Plain pytest records this checkout automatically, even for one node or file.
+Use four workers for the full suite on the mini and keep the live research
+sessions on one worker. Explicit selections normally run serially.
 
 ```sh
+uv run --frozen pytest tests/test_core.py
 uv run --frozen pytest -n 4 --dist=loadgroup
-uv run --frozen python ops/test-time.py --environment mini
 ```
 
-Change `-n` to adjust either command. For a serial comparison use
-`uv run --frozen python ops/test-time.py --environment mini -n 1`.
-Explicit paths or node IDs default to serial timing. To run a single file
-without recording, use `uv run --frozen pytest tests/test_core.py`.
-Leave parallel options out of `PYTEST_ADDOPTS` and pytest configuration.
-The Mac recovery runner disables third-party plugins. Test the runner itself
-with `uv run --frozen pytest tests/mac_recovery_check.py`. In an agent sandbox
-use `--environment sandbox --root DIR` for timing runs with a private,
-writable directory outside the checkout.
+Only the controller writes a record. Collection-only commands and pytest
+processes started inside a running test skip automatic recording. A storage
+failure leaves pytest's reporting, requested JUnit file and exit status alone.
+The recorder does no comparison during ordinary pytest runs.
 
-The timing command prints the record directory at startup and returns
-pytest’s exit status. If it cannot open the destination, it warns and
-runs pytest without recording. Use the same command
-with `--report DIR` to read a saved record or `--report results.xml` for
-standalone JUnit. Add `--all` to see every file and test group.
-Replay works with just Python and the scripts in `ops/`.
+sm gives writable implementer shells one variable, `SM_RUN_ARTIFACTS`.
+Its JSON value carries the absolute `path` of a private project folder and
+the current `packet`, `run_id` and `role`. No lookup in sm state is needed.
+Records go under `test-times/` there. A person can set the same variable
+to just the folder path. The [release steps](releasing.md) use this form
+with `--release-timing` for the ordinary release selection. With no variable,
+the store is `~/.local/share/test-times/`.
 
-The default store is `~/.local/share/test-times/`. Choose a private directory
-outside the checkout with `--root DIR`. A sandbox can reuse a directory made
-with `mktemp -d` and use `uv run --no-cache` if the uv cache is read-only.
-Set `--keep N` to keep the newest N finalized runs (default
-20). Only directories named `timing-<uuid>` with a matching record ID, an exit
-code and recognized files are eligible. Links, directories with extra files
-and unfinished writes are left alone. Raw XML can contain tracebacks and test
-data. Keep it private.
+For an immediate timing report or a specific destination, use the optional
+wrapper. It uses the same recorder once. Explicit paths default to one worker,
+the suite to four. Use `-n 1` for a serial full run.
+
+```sh
+uv run --frozen python ops/test-time.py --environment mini
+uv run --frozen python ops/test-time.py --report DIR
+```
+
+`--root DIR` overrides the timing store directly. Use a private directory
+outside the checkout. Replay accepts a record directory or standalone JUnit
+XML and needs only Python and the scripts in `ops/`. Add `--all` for every
+file and test group.
+
+Keep `run.json` and `phases.jsonl` indefinitely for every selection.
+Raw JUnit XML may contain private failure text. Keep only the newest 20
+raw files across the store (`--keep N` on the wrapper). Expiry applies
+only to finalized `timing-<uuid>` records with a matching ID, phase file
+and exit code. Leave links, unexpected files and unfinished writes alone.
+Treat the shared history as project output that other agents can edit.
 
 ## Record format
 
 Each directory stands alone. Its name and retention policy are local choices.
 
-* `results.xml` is the runner’s JUnit XML. Use seconds for durations and
+* When present, `results.xml` is the runner’s JUnit XML. Use seconds for durations and
   `testcase.file` or a file path as the suite name. A bare XML report shows
   unknowns where the runner omitted detail.
 * `run.json` holds `project`, `runner`, `commit`, `dirty`, UTC ISO `started`,
   `machine` (host, OS, kernel, architecture), `environment`, `concurrency`,
   `coverage`, `finished`, `wall_seconds` and `exit_code`. The local writer adds
-  `record`. Use a short public label for `--environment`. Defaults are
+  `record`, `source` (agent, release or person), `packet`, `run_id` and
+  `role`. Unknown Git and identity fields are null. A Codex sandbox without
+  sm attribution still counts as an agent. Use a short public label for `--environment`. Defaults are
   `github` in Actions, `sandbox` in Codex’s sandbox and `local` elsewhere.
   No environment dump, arguments or credentials go in the description.
 * Optional `phases.jsonl` supplies pytest’s selected node IDs and one row
@@ -60,7 +68,7 @@ Each directory stands alone. Its name and retention policy are local choices.
   timings to XML’s rounded totals. An interrupt leaves the selection and
   completed phases readable even if XML never closed.
 
-Wall time covers pytest including worker startup, collection and reporting.
+Wall time runs from recorder setup through session finish, including worker startup and collection.
 Timed case totals sum setup, call and teardown across workers. They include
 overlap and waits for shared builds. Shared fixtures accrue to the case
 that runs them. Bracketed parameters roll up under their test in its file and class.
@@ -76,9 +84,11 @@ The comparison uses the latest earlier finished sibling with matching
 project, runner, machine, environment, concurrency, coverage and non-passing
 cases. Serial pytest and pytest-xdist are separate runners. The worker
 count comes from the actual xdist session. A full run compares with the
-full suite even when tests were added. Explicit selections, deselection
-and `PYTEST_ADDOPTS` mark a run partial, keyed by a digest of the selected
-IDs. Interruptions cannot be baselines.
+full suite even when tests were added. Explicit paths, filters and deselections
+give partial coverage keyed by a digest of the selected IDs. The ordinary
+release suite has its own stable `release` coverage even as cases change.
+The selection row in the phase file preserves the exact IDs in every case.
+Interruptions and early stops with outstanding cases cannot be baselines.
 Use different environment labels for materially different toolchains.
 
 For GitHub Actions later, have each job write the same files with its
