@@ -1,16 +1,11 @@
-"""Shared event selection for live chief notices and read-only Inbox catch-up."""
+"""Inbox feed and shared labels for Chief catch-up."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import re
 import sqlite3
-import stat
-from collections import defaultdict, deque
-from contextlib import closing, contextmanager, suppress
-from pathlib import Path
+from contextlib import closing
 from typing import TYPE_CHECKING
 
 from . import feedback_reply, handins, merge_checks, replies
@@ -19,7 +14,6 @@ from .ids import is_handle
 
 if TYPE_CHECKING:
     from .config import Config
-    from .store import Store
 
 
 APP_ACTION_BY_EVENT = {
@@ -63,35 +57,6 @@ def _feedback_notice(payload: dict) -> str | None:
     return None
 
 
-def wakes_chief(kind: str, payload: dict) -> bool:
-    if kind == "handin_received":
-        origin = payload.get("project_message")
-        return isinstance(origin, dict) and "answer" in origin
-    if kind == "project_message_result":
-        return payload.get("exhausted") is True
-    if kind == "collection_checked":
-        return payload.get("notify") is True
-    if kind == "merge_check_failed":
-        return not payload.get("notice_seq") and not payload.get("prior_failure")
-    if kind == "pr_feedback_finished":
-        return _feedback_notice(payload) is not None
-    return (kind in SERVICE_OUTCOMES or kind in ("packet_merged", "run_blocked", "sync_due", "research_thread_finished")
-            or (kind == "research_finished" and payload.get("state") == "answered")
-            or (kind == "run_recorded" and payload.get("role") == "shaper"))
-
-
-def pulse(path: Path) -> None:
-    # ENOENT/ENXIO: no listener. EAGAIN: the pipe already contains a wake.
-    # Never wait for a reader, write a payload, or create anything on the producer path.
-    with suppress(OSError):
-        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        try:
-            if stat.S_ISFIFO(os.fstat(fd).st_mode):
-                os.write(fd, b"*")
-        finally:
-            os.close(fd)
-
-
 def service_outcome(kind: str, payload: dict) -> str:
     target = payload.get("commit") or payload.get("release")
     sha = ""
@@ -113,26 +78,6 @@ def service_outcome(kind: str, payload: dict) -> str:
     return f"{label}: {sha}, healthy" if sha else f"{label}, healthy"
 
 
-def _service_notices(store: Store, after: int, through: int, sent: set[int]) -> list[str]:
-    events = deque(store.events(after=after, through=through, kinds=list(SERVICE_OUTCOMES)))
-    messages = []
-    while events:
-        event = events.popleft()
-        sent.add(event.seq)
-        message = f"sm event. Service {service_outcome(event.kind, event.payload)}."
-        if event.kind.endswith("_failed"):
-            # Service._failed commits the failure and its recovery in consecutive rows.
-            if events and events[0].seq == event.seq + 1 and events[0].payload.get("automatic"):
-                recovery = events.popleft()
-                sent.add(recovery.seq)
-                message += f" {service_outcome(recovery.kind, recovery.payload).capitalize()}."
-            message += " See service_status."
-        messages.append(message)
-    return messages
-
-
-# Both readers use the same event predicates and fixed labels. The live channel
-# announces decisions together at shaper exit. The Inbox addresses each by seq.
 DECISION_EVENTS = ("packet_proposed", "packet_reproposed_after_go", "packet_flagged")
 FEED_LABELS = {
     "packet_proposed": "Awaiting decision",
@@ -151,21 +96,17 @@ PROJECT_OUTCOMES = """(e.actor='system:project' AND (
 RESEARCH_NOTICES = ("research_finished", "research_thread_finished", "handin_received", "project_message_result")
 
 
-def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
+def _selection(after: int, through: int) -> tuple[str, tuple]:
     params = (after, through)
-    if inbox:
-        kinds = (*FEED_LABELS, *SERVICE_FAILURES)
-        extra = f"""OR (e.kind IN ({','.join('?' for _ in kinds)})
-                        AND (e.kind!='pr_opened' OR json_extract(e.payload,'$.merged_in_turn') IS NOT 1))"""
-        params += kinds
-        # Joining a hand-off later must not erase feedback from a missed page.
-        unjoined = """(SELECT j.kind FROM events j WHERE j.subject=e.subject AND j.seq<e.seq
-            AND (j.kind IN ('run_joined','run_resumed') OR
-                 (j.kind='run_started' AND NOT coalesce(json_extract(j.payload,'$.resumed'),0)))
-            ORDER BY j.seq DESC LIMIT 1) IS NOT 'run_joined'"""
-    else:
-        extra = "OR (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper')"
-        unjoined = "p.joined=0"
+    kinds = (*FEED_LABELS, *SERVICE_FAILURES)
+    extra = f"""OR (e.kind IN ({','.join('?' for _ in kinds)})
+                    AND (e.kind!='pr_opened' OR json_extract(e.payload,'$.merged_in_turn') IS NOT 1))"""
+    params += kinds
+    # Joining a hand-off later must not erase feedback from a missed page.
+    unjoined = """(SELECT j.kind FROM events j WHERE j.subject=e.subject AND j.seq<e.seq
+        AND (j.kind IN ('run_joined','run_resumed') OR
+             (j.kind='run_started' AND NOT coalesce(json_extract(j.payload,'$.resumed'),0)))
+        ORDER BY j.seq DESC LIMIT 1) IS NOT 'run_joined'"""
     sql = f"""
         SELECT e.seq, e.ts, e.kind, e.actor, p.handle, p.title, p.execution, e.subject,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished','merge_check_failed') OR e.kind LIKE 'service_%'
@@ -361,7 +302,7 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
         for failure in merge_checks.active(db):
             active.discard(failure["seq"])
             items.append(_merge_notice(project, failure))
-    sql, params = _selection(0, through, inbox=True)
+    sql, params = _selection(0, through)
     for row in db.execute(f"SELECT * FROM ({sql}) WHERE seq IN (SELECT value FROM json_each(?))",
                           (*params, json.dumps(sorted(active)))):
         if label := notice_label(row):
@@ -440,7 +381,7 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
         has_more = False
         waiting = _waiting_seqs(db)
         actionable = set(_actionable_seqs(db))
-        sql, params = _selection(after, through, inbox=True)
+        sql, params = _selection(after, through)
         if waiting_only:
             # Seek directly to pending requests on first sync, however old.
             sql = f"SELECT * FROM ({sql}) WHERE seq IN (SELECT value FROM json_each(?)) ORDER BY seq"
@@ -490,55 +431,6 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
         return page
 
 
-def notices(store: Store, after: int, through: int, sent: set[int] | None = None, *,
-            connected_at: int = 0) -> list[str]:
-    if sent is None:
-        sent = set()
-    rows = store.query(*_selection(after, through, inbox=False))
-    groups = defaultdict(list)
-    messages = _service_notices(store, after, through, sent)
-    for seq, name in store.query("SELECT notice_seq, name FROM collection_state WHERE notice_seq>? AND notice_seq<=?",
-                                 (after, through)):
-        if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", name):
-            sent.add(seq)
-            messages.append(f"sm event. App collection problem · {name}. See status.")
-    for row in rows:
-        kind = row["kind"]
-        if kind == "run_recorded":
-            # A pass can span batches or a switch from prompt delivery. Only
-            # announce decisions made while this channel was connected.
-            pending = store.query("""
-                SELECT p.handle, e.seq FROM packets p JOIN events e ON e.subject=p.id
-                WHERE p.state IN ('proposed','discuss') AND e.actor=?
-                AND e.seq>? AND e.seq<=? AND e.kind IN (?,?,?)
-                ORDER BY p.created_seq""", (row["actor"], connected_at, through, *DECISION_EVENTS))
-            for handle, seq in pending:
-                if is_handle(handle):
-                    groups["Awaiting decision"].append(handle)
-                    sent.add(seq)
-        elif label := notice_label(row):
-            if kind == "merge_check_failed" and not store.query_one(
-                    "SELECT 1 FROM merge_failures WHERE notice_seq=? AND cleared_seq IS NULL", (row["seq"],)):
-                continue
-            sent.add(row["seq"])
-            if kind == "sync_due":
-                messages.append(f"sm event. {label}.")
-            elif kind in ("research_thread_finished", "handin_received", "project_message_result"):
-                messages.append(f"sm event. {label} · {row['subject']}. See status.")
-            else:
-                groups[label].append(row["subject"] if kind == "research_finished" else row["handle"])
-
-    merged = set(groups.get("Packet merged", ()))
-    for label, ids in groups.items():
-        if label == LEGACY_ADDRESSED:
-            ids = [handle for handle in ids if handle not in merged]
-        handles = list(dict.fromkeys(ids))
-        if handles:
-            extra = f" and {len(handles) - 8} more (see status)" if len(handles) > 8 else ""
-            messages.append(f"sm event. {label}: {', '.join(handles[:8])}{extra}.")
-    return messages
-
-
 def remember(db: sqlite3.Connection, session: str, seqs: set[int]) -> None:
     """A read or write can cover one result without consuming the rest of the gap."""
     db.executemany("""INSERT OR IGNORE INTO chief_notice_receipts(session_id, seq)
@@ -547,71 +439,3 @@ def remember(db: sqlite3.Connection, session: str, seqs: set[int]) -> None:
                           FROM chief_catchups c LEFT JOIN chief_action_cursors a USING(session_id)
                           WHERE session_id=?), 0)""",
                    ((session, seq, seq, session) for seq in seqs if type(seq) is int and seq > 0))
-
-
-class ChiefEvents:
-    def __init__(self, store: Store):
-        self.store = store
-        self.waiters: set[asyncio.Event] = set()
-
-    @contextmanager
-    def listening(self):
-        # One pipe per store, shared by every connected chief. Empty pipes carry
-        # no history. A leftover FIFO after a crash is safe to open again.
-        loop = asyncio.get_running_loop()
-        if not self.waiters:
-            path = self.store.chief_wake_pipe
-            assert path is not None
-            with suppress(FileExistsError):
-                os.mkfifo(path, 0o600)
-            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
-            try:
-                info = os.fstat(fd)
-                if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                    raise PermissionError("expected a private chief wake FIFO")
-                loop.add_reader(fd, self._wake, fd)
-            except BaseException:
-                os.close(fd)
-                raise
-            self.fd = fd
-        waiter = asyncio.Event()
-        self.waiters.add(waiter)
-        try:
-            yield waiter
-        finally:
-            self.waiters.remove(waiter)
-            if not self.waiters:
-                loop.remove_reader(self.fd)
-                os.close(self.fd)
-
-    def _wake(self, fd: int) -> None:
-        os.read(fd, 65536)
-        for waiter in self.waiters:
-            waiter.set()
-
-    def _remember(self, session: str, sent: set[int]) -> None:
-        with self.store.transaction() as db:
-            remember(db, session, sent)
-
-    async def stream(self, session: str | None = None):
-        with self.listening() as changed:
-            after = connected_at = await asyncio.to_thread(self.store.max_seq)
-            # Flush headers and establish the live boundary, even on an idle instance.
-            yield {"comment": "sm chief connected"}
-            while True:
-                await changed.wait()
-                await asyncio.sleep(0.25)  # collect nearby commits into the same read
-                changed.clear()
-                through = await asyncio.to_thread(self.store.max_seq)
-                sent = set()
-                messages = await asyncio.to_thread(notices, self.store, after, through, sent, connected_at=connected_at)
-                for message in messages:
-                    yield {"event": "message", "data": json.dumps({
-                        "jsonrpc": "2.0", "method": "notifications/claude/channel",
-                        "params": {"content": message},
-                    })}
-                # Only a completed batch can suppress notices if this UUID
-                # resumes in the app or switches back to prompt delivery.
-                if session and sent:
-                    await asyncio.to_thread(self._remember, session, sent)
-                after = through

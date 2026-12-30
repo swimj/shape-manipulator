@@ -669,7 +669,6 @@ def test_public_config_read_only_and_redacted(catalog, capsys):
     with config.edit_config(path) as doc:
         doc.setdefault("agents", {})["shaper"] = ["claude", "--mcp-config", "private-mcp", "--model", token]
         doc["agents"]["implementer"] = ["private-harness", "--secret", "private-argv"]
-        doc.setdefault("policy", {})["notify_command"] = ["private-webhook"]
         doc["implementer"] = {"model": token}
         doc["routes"] = {"small": {"model": "sk-1234567890123456789", "reasoning_effort": "low"}}
         doc["project"]["repo_path"] = "https://private@repo"
@@ -699,7 +698,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     groups = view["groups"]
     assert [group["title"] for group in groups] == [
         "Hand-offs and implementers", "Chief", "Shaper", "Managed service", "Wiki",
-        "Lessons and research", "Harvest and dispatch", "Project", "Server and notifications",
+        "Lessons and research", "Harvest and dispatch", "Project", "Server",
     ]
     for group in groups:
         assert group["description"].strip() and len(group["description"].splitlines()) == 1
@@ -720,7 +719,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit",
          "policy.worktree_idle_days", "timer_seconds.dispatcher"],
         ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_permission_mode",
-         "policy.chief_shell", "policy.chief_live_notices", "policy.chief_idle_seconds", "policy.sync_interval_days",
+         "policy.chief_shell", "policy.sync_interval_days",
          "policy.hold_revisit_days", "policy.hold_safety_net_days", "timer_seconds.chief-usage"],
         ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals",
          "policy.max_hands_on", "policy.build_bias_hours", "policy.shape_on_request",
@@ -738,7 +737,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "timer_seconds.complete-merges", "timer_seconds.check-merges", "timer_seconds.collect"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
          "project.context_path"],
-        ["server.host", "server.port", "server.db_path", "policy.notify_command_configured"],
+        ["server.host", "server.port", "server.db_path"],
     ]
 
 
@@ -752,8 +751,8 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.worktree_limit",
-                "policy.worktree_idle_days", "policy.chief_shell", "policy.chief_idle_seconds",
-                "policy.chief_permission_mode", "policy.chief_live_notices", "policy.research_thread_timeout_seconds",
+                "policy.worktree_idle_days", "policy.chief_shell",
+                "policy.chief_permission_mode", "policy.research_thread_timeout_seconds",
                 "policy.auto_answer_questions",
                 *SHAPER_EDITS, *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "implementer.model",
                 "implementer.service_tier"}
@@ -939,20 +938,6 @@ def test_invalid_shaper_edits_match_and_leave_config_untouched(catalog, capsys, 
     assert single_log["args"]["value"] == batch_log["args"]["batch"][1]["value"] == "[redacted]"
 
 
-def test_batch_terminal_live_notices(catalog, capsys):
-    path, _, _ = catalog
-    key = "policy.chief_live_notices"
-    revision, rows = public_rows(capsys)
-    assert rows[key]["value"] == "false" and rows[key]["choices"] == ["true", "false"]
-    assert rows[key]["editable"] and not rows[key]["restart"]
-    assert batch(revision, {key: {"value": "on"}}) == 1
-    assert "true or false" in capsys.readouterr().err
-    assert batch(revision, {key: {"value": "true"}}) == 0
-    assert command_log.recent(path.parent, "config", 1)[0]["args"]["batch"] == [{"key": key, "value": "true"}]
-    changed, rows = public_rows(capsys)
-    assert changed != revision and rows[key]["value"] == "true"
-
-
 def test_batch_chief_permission_mode(catalog, monkeypatch, capsys):
     path, _, _ = catalog
     monkeypatch.setattr(launchd, "job_installed", lambda home, role: True)
@@ -1112,7 +1097,7 @@ def test_batch_rejects_one_bad_value_without_pinning_or_restarting(catalog, caps
     monkeypatch.setattr(server_restart, "restart_servers", restart)
     before = path.read_bytes()
     revision, _ = public_rows(capsys)
-    edits = {"policy.chief_idle_seconds": {"value": "3600"}, "implementer.model": {"value": "first"},
+    edits = {"policy.chief_shell": {"value": "false"}, "implementer.model": {"value": "first"},
              "implementer.service_tier": {"value": "invalid"}}
     assert batch(revision, edits, "--restart") == 1
     assert "Unsupported implementer.service_tier" in capsys.readouterr().err

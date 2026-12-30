@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import chief_events, holds, projector
+from . import holds, projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
     "arc": frozenset({"arc_changed", "arc_progressed", "shelf_moved", "hands_on_started", "hands_on_finished"}),
@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS chief_action_cursors (
     through_seq INTEGER NOT NULL,
     pending_only INTEGER NOT NULL DEFAULT 0
 );
--- Individual results already seen in a targeted check, live stream or write.
+-- Individual results already seen in a targeted check or write.
 -- Keep unrelated events eligible until the next complete checkpoint.
 CREATE TABLE IF NOT EXISTS chief_notice_receipts (
     session_id TEXT NOT NULL,
@@ -244,8 +244,6 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._depth = 0
-        self._wake_chief = False
-        self.chief_wake_pipe = None if self.path == ":memory:" else Path(self.path + ".chief-wake")
         if initialize and self.path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
@@ -271,7 +269,6 @@ class Store:
             outer = self._depth == 0
             if outer:
                 self.conn.execute("BEGIN IMMEDIATE")
-                self._wake_chief = False
             self._depth += 1
             try:
                 yield self.conn
@@ -284,8 +281,6 @@ class Store:
                 self._depth -= 1
                 if outer:
                     self.conn.execute("COMMIT")
-                    if self._wake_chief and self.chief_wake_pipe is not None:
-                        chief_events.pulse(self.chief_wake_pipe)
 
     # -- the log ------------------------------------------------------------
 
@@ -335,7 +330,6 @@ class Store:
             projector.apply(conn, event)
             if check_holds:
                 holds.observe(self, ts, linked_only=True)
-            self._wake_chief |= chief_events.wakes_chief(kind, payload)
         return event
 
     def events(

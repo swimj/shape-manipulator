@@ -27,19 +27,6 @@ _ENDINGS = {"merged": "merged", "rejected": "no-go without merge",
             "dismissed": "dismissed without merge", "abandoned": "abandoned without merge"}
 
 
-def review_candidates(store: Store, cursor: int, now: str) -> list[dict]:
-    """The original hold must still be pending. A retry skips any already converted."""
-    return [dict(row) for row in store.query("""
-        SELECT i.id, i.text, i.note AS reason, i.revisit_at, i.updated_seq AS hold_seq, e.actor, e.ts AS held_at
-        FROM events r, json_each(r.payload, '$.hold_seqs') s
-        JOIN events e ON e.seq = s.value JOIN items i ON i.id = e.subject AND i.updated_seq = e.seq
-        WHERE r.kind = 'hold_review_requested' AND r.seq > ?
-        AND i.state = 'held' AND i.revisit_kind = 'interval' AND i.revisit_due_seq IS NULL AND i.revisit_at > ?
-        AND NOT EXISTS (SELECT 1 FROM json_each(i.labels) WHERE value = 'experiment')
-        ORDER BY i.created_seq
-    """, (cursor, now))]
-
-
 def _packet(row: sqlite3.Row) -> dict[str, Any]:
     result = {"kind": "packet", **dict(row), "open": bool(row["open"])}
     if result["shelve_reason"] is None:

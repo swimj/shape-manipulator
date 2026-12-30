@@ -11,8 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from shape_manipulator import agents, chief_attach, cli, codex_app, command_log, config, launchd, upgrade, upgrade_pending
-from shape_manipulator.core import Caller, Core, HandleError
-from shape_manipulator.store import Store, utc_iso
+from shape_manipulator.store import Store
 
 
 @pytest.fixture(autouse=True)
@@ -82,68 +81,6 @@ def test_upgrade_dates_legacy_holds_once_per_instance(monkeypatch):
             deadlines = dict(store.query("SELECT id, revisit_at FROM items WHERE state = 'held'"))
             assert deadlines == {"old": events[0].payload["revisit_at"], "newer": events[1].payload["revisit_at"],
                                  "timed": "2030-01-01T12:00:00.000000Z"}
-
-
-def test_shaper_reviews_existing_holds_once_per_instance(monkeypatch):
-    monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
-    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
-    now = datetime.now(UTC)
-    deadline = utc_iso(now + timedelta(days=7, hours=2))
-    paths = []
-    for name in ["first", "second"]:
-        cfg, _ = config.init(config.root() / name / "config.toml", project_name=name)
-        paths.append(cfg.db_path)
-        with closing(Store(cfg.db_path)) as store:
-            for item in ["wait", "ambiguous", "changed", "Smart release proposals", "Chief-as-entity",
-                         "experiment", "chosen"]:
-                store.append("item_added", actor=chief.actor, subject=item,
-                             payload={"text": item, "labels": ["experiment"] if item == "experiment" else []})
-                store.append("item_held", actor=chief.actor if item == "chosen" else shaper.actor, subject=item,
-                             ts=utc_iso(now), payload={"reason": "Later" if item == "ambiguous" else "After k7",
-                                                       "revisit_at": deadline})
-            store.append("packet_proposed", actor=shaper.actor, subject="pkt_k7", payload={"handle": "k7"})
-            store.set_cursor("shaper", store.max_seq())
-
-    for _ in range(2):
-        assert cli.main(["upgrade", "--finish"]) == 0
-    for path in paths:
-        with closing(Store(path)) as store:
-            core = Core(store)
-            assert agents.should_shape(store, core.policy)
-            ctx = core.shaper_context(shaper)
-            assert [i["id"] for i in ctx["hold_review"]] == ["wait", "ambiguous", "changed"]
-            assert not ctx["open_items"]
-            for item in ["Smart release proposals", "Chief-as-entity", "experiment", "chosen"]:
-                detail = core.item_get(chief, item)
-                assert detail["revisit_kind"] == "explicit" and detail["revisit_at"] == deadline
-                assert detail["prerequisites"] == [] and detail["note"] == "After k7"
-                with pytest.raises(HandleError):
-                    core.item_hold(shaper, item, "After k7", prerequisites=["k7"], review_hold_seq=core._item(item)["updated_seq"])
-            old, untouched, changed = ctx["hold_review"]
-            core.item_hold(chief, "changed", "After k7", 14)
-            with pytest.raises(HandleError, match="no longer"):
-                core.item_hold(shaper, "changed", "After k7", prerequisites=["k7"], review_hold_seq=changed["hold_seq"])
-            with pytest.raises(HandleError, match="unchanged"):
-                core.item_hold(shaper, "wait", "Different", prerequisites=["k7"], review_hold_seq=old["hold_seq"])
-            result = core.item_hold(shaper, "wait", "After k7", prerequisites=["k7"], review_hold_seq=old["hold_seq"])
-            assert result["revisit_at"] == deadline and result["revisit_kind"] == "safety_net"
-            assert result["prerequisites"][0]["id"] == "pkt_k7"
-            assert core.item_get(chief, "wait")["note"] == "After k7"
-            # A failed pass can retry without converting the same hold again.
-            store.rebuild_index()
-            retry = core.shaper_context(shaper)
-            assert retry["hold_review"] == [untouched]
-            core.run_complete(shaper, "shaper", retry["through_seq"])
-            assert not agents.should_shape(store, core.policy)
-            assert "hold_review" not in core.shaper_context(shaper)
-            assert core._item("ambiguous")["updated_seq"] == untouched["hold_seq"]
-            core.item_hold(chief, "ambiguous", "After k7")
-    assert cli.main(["upgrade", "--finish"]) == 0
-    for path in paths:
-        with closing(Store(path)) as store:
-            assert len(store.events(kinds=["hold_review_requested"])) == 1
-            assert "hold_review" not in Core(store).shaper_context(shaper)
-            assert store.verify() == []
 
 
 def test_merge_policy_default_and_sm_dev_upgrade(monkeypatch, capsys):
@@ -439,21 +376,26 @@ def test_upgrade_provisions_legacy_reviewer_job_and_private_token(launchctl):
     assert config.load(path).tokens == tokens
 
 
-def test_notice_once_per_instance_leaves_policy_untouched(monkeypatch, capsys):
+def test_upgrade_preserves_retired_settings_and_replays_old_events(monkeypatch, capsys):
     monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
-    originals = {}
-    for name in ("one", "two", "fresh"):
-        path = config.root() / name / "config.toml"
-        config.init(path, project_name=name)
-        with config.edit_config(path) as doc:
-            doc["agents"] = {"implementer": ["custom"]}
-            if name != "fresh":
-                doc["policy"].update(shaper_interval_hours=3, notify_command=["secret"])
-        originals[path] = path.read_bytes()
-    for attempt in range(2):
-        assert cli.main(["upgrade", "--finish"]) == 0
-        output = capsys.readouterr().out
-        for name in ("one", "two"):
-            assert output.count(f"sm -i {name} config cleanup") == 1 - attempt
-        assert "secret" not in output and "fresh config cleanup" not in output
-        assert all(path.read_bytes() == data for path, data in originals.items())
+    path = config.root() / "demo" / "config.toml"
+    cfg, _ = config.init(path, project_name="demo")
+    with config.edit_config(path) as doc:
+        doc["policy"].update(chief_live_notices=True, chief_idle_seconds=60, notify_command=["private-command"])
+    saved = config.load(path).saved_policy
+    with closing(Store(cfg.db_path)) as store:
+        store.append("item_added", subject="idea", actor="human:chief", payload={"text": "Later"})
+        hold = store.append("item_held", subject="idea", actor="human:chief",
+                            payload={"reason": "Wait", "revisit_at": "2030-01-01T12:00:00Z"})
+        store.append("hold_review_requested", actor="system:upgrade", subject="intake",
+                     payload={"explicit_seqs": [hold.seq], "hold_seqs": []})
+        store.append("shaper_input_measured", actor="shaper:old", subject="old", payload={"wiki_bytes": 42})
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert config.load(path).saved_policy == saved
+    assert cli.main(["-i", "demo", "config", "--json"]) == 0
+    output = capsys.readouterr().out
+    assert "private-command" not in output and not any(key in output for key in saved)
+    assert cli.main(["-i", "demo", "rebuild-index"]) == 0
+    assert cli.main(["-i", "demo", "verify"]) == 0
+    with closing(Store(cfg.db_path)) as store:
+        assert store.query_one("SELECT revisit_kind FROM items WHERE id='idea'")[0] == "explicit"

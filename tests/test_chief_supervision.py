@@ -6,14 +6,13 @@ import os
 import time
 from contextlib import asynccontextmanager, closing, nullcontext
 from tempfile import TemporaryFile
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from shape_manipulator import (
     agents, chief_attach as wire, chief_host, chief_session, chief_supervision as supervision,
-    cli, config, launchd, mcp_server, policy_cleanup, upgrade_pending,
+    cli, launchd, mcp_server, upgrade_pending,
 )
 from test_chief_host import Client, binary, detached, instance, status, wait_for
 
@@ -51,45 +50,6 @@ async def login_server(cfg):
         app = mcp_server.http_app(core, cfg)
         async with app.router.lifespan_context(app):
             yield
-
-
-def test_default_detached_clock_survives_days_even_with_permission(instance, monkeypatch):
-    cfg, home = instance
-    assert cfg.policy["chief_idle_seconds"] == "off"
-
-    async def exercise():
-        with TemporaryFile() as transcript:
-            session = chief_session.Session(home, transcript)
-            session.begin(None, last={})
-            launch = cli.chief_launch_config(cfg, home, hosted=True)
-
-            async def serve(launch, chat, drive):
-                drive(object()).close()
-                with monkeypatch.context() as clock:
-                    now = session.loop.time()
-                    clock.setattr(session.loop, "time", lambda: now + 48 * 3600)
-                    assert session.status()["idle_seconds"] >= 48 * 3600
-                    assert session.timer is None and not session.stopped.is_set()
-                    key = str(uuid4())
-                    future = chat.pending[key] = session.loop.create_future()
-                    chat.busy = True
-                    session.publish("permission", id=key)
-                    assert session.upgrade() == "approval pending"
-                    assert session.timer is None and not future.done() and not session.stopped.is_set()
-                    session.writer = object()
-                    session.check_idle()
-                    assert session.status()["idle_seconds"] == 0
-
-            monkeypatch.setattr(chief_host, "serve", serve)
-            assert await session.host(SimpleNamespace(), lambda *args: (launch, cfg)) == 0
-
-    asyncio.run(exercise())
-    key = "policy.chief_idle_seconds"
-    assert cli.main(["config", key, "43200"]) == 0
-    assert config.load().policy["chief_idle_seconds"] == 43200
-    assert policy_cleanup.candidates(config.load())[key] == ("43200", "off")
-    assert cli.main(["config", key, "off"]) == 0
-    assert config.load().policy["chief_idle_seconds"] == "off"
 
 
 def test_stable_host_earns_fresh_attempts_and_stop_commits_before_teardown(instance, installed, monkeypatch):
@@ -199,12 +159,12 @@ def test_detached_reload_and_guarded_race(change, instance, installed, detached,
     job.kill()
 
 
-def test_only_confirmed_hosted_conversations_and_no_idle_restart(instance, installed):
+def test_only_confirmed_hosted_conversations(instance, installed):
     _, home = instance
     sid, stream = str(uuid4()), str(uuid4())
     prior = {"session": sid, "stream": stream}
     supervision.check(home)
-    for fields in ({}, {"deliberate_stop": True}, {"deliberate_stop": False, "reason": "idle"},
+    for fields in ({}, {"deliberate_stop": True},
                    {"deliberate_stop": False, "session": "invalid"}):
         launchd._replace_file(home / wire.LAST_END, wire.encode({**prior, **fields}))
         supervision.check(home)

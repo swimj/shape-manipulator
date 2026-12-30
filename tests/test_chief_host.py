@@ -8,7 +8,6 @@ import os
 import re
 import select
 import shlex
-import signal
 import socket
 import stat
 import subprocess
@@ -63,7 +62,6 @@ def test_shared_launch(instance, shell, mode, expected):
     assert sdk.model == flag("model") and sdk.effort == flag("effort")
     assert sdk.permission_mode == flag("permission-mode") == expected
     assert "permission-mode" not in sdk.extra_args
-    assert "dangerously-load-development-channels" not in sdk.extra_args
     for name in ("agent", "agents"):
         assert sdk.extra_args[name] == flag(name)
     assert sdk.tools == flag("tools").split(",")
@@ -94,11 +92,9 @@ def test_fingerprint_tracks_the_effective_launch(instance, monkeypatch):
                   snapshot={"ref": "main", "commit": "abc", "checked_at": "yesterday"})
     session = chief_launch.Session.select(home, resume=session.id)
     cfg.policy["handoff_lanes"] = 3
-    cfg.policy["chief_live_notices"] = True
     assert "UserPromptSubmit" in launch().settings["hooks"]
-    assert "dangerously-load-development-channels" not in launch().flags
-    headers = cli.mcp_client_config(cfg, "chief", chief_channel=True, hosted=True)["mcpServers"]["sm"]["headers"]
-    assert headers["X-SM-Surface"] == "hosted" and "X-SM-Channel" not in headers
+    headers = cli.mcp_client_config(cfg, "chief", hosted=True)["mcpServers"]["sm"]["headers"]
+    assert headers["X-SM-Surface"] == "hosted"
     resumed = launch(launch_id=18, read_socket="/tmp/next", scratch=home / ".chief-next")
     assert boot.settings != resumed.settings and boot.fingerprint == resumed.fingerprint == launch().fingerprint
     with monkeypatch.context() as change:
@@ -109,9 +105,6 @@ def test_fingerprint_tracks_the_effective_launch(instance, monkeypatch):
         assert launch().fingerprint != boot.fingerprint
     with monkeypatch.context() as change:
         change.setitem(cfg.policy, "chief_permission_mode", "manual")
-        assert launch().fingerprint != boot.fingerprint
-    with monkeypatch.context() as change:
-        change.setitem(cfg.policy, "chief_idle_seconds", 1800)
         assert launch().fingerprint != boot.fingerprint
     with monkeypatch.context() as change:
         change.setitem(cfg.project, "worktree_root", str(home / "elsewhere"))
@@ -774,7 +767,7 @@ def test_upgrade_requires_private_record_and_matching_ids(instance, monkeypatch,
     # A newer relay may find a record from the host it just upgraded.
     # Legacy prose alone cannot authorize an automatic launch.
     launchd._replace_file(path, chief_attach.encode({"stream": stream, "session": sid,
-                                                    "text": "Chief host timed out while detached."}))
+                                                    "text": "Chief host stopped."}))
     assert not chief_attach.can_resume(home, stream, sid)
     launchd._replace_file(path, chief_attach.encode({"stream": stream, "session": sid, "reason": "upgrade"}))
     assert chief_attach.can_resume(home, stream, sid)
@@ -830,7 +823,6 @@ def test_pending_permission_alone_prevents_upgrade(tmp_path):
             session = chief_session.Session(tmp_path, transcript)
             session.chat = chief_host.Conversation([], session.publish)
             session.client = object()
-            session.timeout = 60
             session.started.set()
             key = str(uuid4())
             decision = session.chat.pending[key] = asyncio.get_running_loop().create_future()
@@ -852,7 +844,6 @@ def test_idle_timer_retries_invalid_settings_and_detects_an_unannounced_edit(ins
             session = chief_session.Session(home, transcript)
             session.launch = cli.chief_launch_config(cfg, home, hosted=True)
             session.chat = chief_host.Conversation([], session.publish)
-            session.timeout = 60
             assert session.upgrade() == "still starting"
             path = home / "config.toml"
             path.write_text("[policy")
@@ -886,7 +877,6 @@ def test_successor_does_not_immediately_restart_on_unstable_inputs(instance, mon
         with TemporaryFile() as transcript:
             session = chief_session.Session(home, transcript)
             session.chat = chief_host.Conversation([], session.publish)
-            session.timeout = 60
             session.continued_from = str(uuid4())
             # Even if every comparison would find a change, the guarded
             # successor doesn't check on startup. A real signal still works.
@@ -907,7 +897,6 @@ def test_idle_check_revalidates_after_reading_inputs(instance, monkeypatch, race
     async def exercise():
         with TemporaryFile() as transcript:
             session = chief_session.Session(home, transcript)
-            session.timeout = 60
             session.chat = chat = chief_host.Conversation([], session.publish)
             started, checked = asyncio.Event(), asyncio.Event()
             release = threading.Event()
@@ -1002,37 +991,6 @@ def test_relay_reports_incompatible_handshake(response, capsys):
         assert not chief_attach.handshake(relay, {"type": "attach"})
     error = json.loads(capsys.readouterr().out)
     assert error["type"] == "error" and "Incompatible chief host protocol" in error["text"]
-
-
-@pytest.mark.parametrize("pending", [True, False])
-def test_detached_timeout(detached, binary, pending):
-    assert cli.main(["config", "policy.chief_idle_seconds", "0"]) == 1
-    assert config.load().policy["chief_idle_seconds"] == "off"
-    assert cli.main(["config", "policy.chief_idle_seconds", "1"]) == 0
-    start, _ = detached
-    host, attached = start()
-    attached.read("ready")
-    if pending:
-        attached.send("message", text="wait")
-        attached.through("init")
-    attached.proc.send_signal(signal.SIGHUP)
-    attached.proc.wait(timeout=5)
-    if pending:
-        time.sleep(1.1)
-        assert host.poll() is None  # A running turn has no detached deadline.
-        binary.with_name("go").touch()
-    assert host.wait(timeout=10) == 0
-    last = status()
-    assert not last["running"] and "timed out" in last["text"]
-    assert last["deliberate_stop"] is False
-    job, resumed = start("--resume", last["session"], "--stream", last["stream"], "--if-detached")
-    assert resumed.read("ready")["session"] == last["session"]
-    assert not resumed.attached.get("continued_from")
-    resumed.send("stop")
-    resumed.read("ended")
-    assert job.wait(timeout=10) == 0
-    if pending:
-        assert "denied" in last["text"] and binary.with_name("answer").read_text() == "deny"
 
 
 def test_reset_transcript_and_pending(detached, instance):

@@ -35,7 +35,6 @@ PUBLIC_SETTINGS = {
     "merge_policy": ("review", "auto"), "project.merge_policy": ("review", "auto"),
     "policy.chief_permission_mode": CHIEF_PERMISSION_MODES,
     "policy.chief_shell": ("true", "false"),
-    "policy.chief_live_notices": ("true", "false"),
     "policy.auto_answer_questions": ("true", "false"),
     "policy.shape_on_request": ("true", "false"),
     "policy.max_hands_on": ("none",),
@@ -64,8 +63,6 @@ def _arguments(args: argparse.Namespace, code: int) -> dict:
         if args.command == "config" and key == "batch" and hasattr(args, "_edits"):
             result[key] = [_arguments(argparse.Namespace(command="config", key=name, **edit), code)
                            for name, edit in args._edits.items()]
-        elif args.command == "config" and key == "remove" and hasattr(args, "_edits"):
-            result[key] = list(args._edits)  # Only after matching public cleanup candidates.
         elif key in CHOICE_FIELDS.get(args.command, ()) or type(value) is bool or (numeric_option and value.bit_length() <= 63):
             result[key] = value
         elif args.command == "config" and key == "value" and value in PUBLIC_SETTINGS.get(args.key, ()):

@@ -111,8 +111,6 @@ class _Pass:
         return self.comparisons[base, tip]
 
     def failed(self, watch: sqlite3.Row, targets: dict, side: str, key: str, check: dict) -> None:
-        from .agents import notify
-
         sha = targets[side]
         if self.store.query_one("SELECT 1 FROM merge_failures WHERE sha=? AND check_key=?", (sha, key)):
             return  # Includes dismissed and recovered commits.
@@ -146,12 +144,6 @@ class _Pass:
                 else:
                     failure["notice_seq"] = existing["notice_seq"]
             self.store.append("merge_check_failed", subject=watch["packet_id"], actor=ACTOR, payload=failure)
-        if "notice_seq" not in failure and not prior:
-            # The committed Inbox event is durable. Never replay the optional
-            # external notification on a retry after an interrupted send.
-            notify(self.cfg, f"sm: {self.cfg.name} needs you",
-                   f"{watch['handle']} · {watch['title']} · {label(failure)} · {sha[:10]}\n"
-                   f"{explanation(failure)}\n{check['link']}\n{watch['pr_url']}")
 
     def passed(self, row: sqlite3.Row, sha: str) -> None:
         with self.store.transaction():
@@ -260,9 +252,9 @@ def run_once(cfg: Config, store: Store, home: Path, *, now: datetime | None = No
     with locked(home, "check-merges"):
         batch = _Pass(cfg, store, now or datetime.now(UTC))
         watches = store.query("""
-            SELECT w.*, p.handle, p.title, EXISTS(
+            SELECT w.*, EXISTS(
                 SELECT 1 FROM merge_failures f WHERE f.pr_url=w.pr_url AND f.cleared_seq IS NULL
-            ) AS recover FROM merge_watches w JOIN packets p ON p.id=w.packet_id
+            ) AS recover FROM merge_watches w
             WHERE w.pending!='{}' OR recover ORDER BY w.id<=?,w.id LIMIT ?
         """, (store.get_cursor("check-merges"), MAX_PRS))
         for i, watch in enumerate(watches):

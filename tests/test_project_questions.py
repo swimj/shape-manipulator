@@ -95,7 +95,6 @@ def test_question_over_mcp_and_one_update_on_each_side(pair, launches, capsys):
         through = core.store.max_seq()
         digest = chief_digest.digest(core.store.conn, 0, through, "session")
         assert "Updates" in digest and "answered" in digest and "Needs Justin" not in digest
-        assert len(chief_events.notices(core.store, 0, through)) == 1
         assert "read-only list" not in digest
         assert not agents.has_work(core.store, "shaper")
         core.store.rebuild_index()

@@ -641,14 +641,13 @@ def test_stacked_prs_merge_as_one_completion(world):
 def test_run_without_pr_needs_justin(world, monkeypatch):
     cfg, core, instance, _ = world
     pid = approve(core)
-    gh, sent = FakeGh(), []
-    monkeypatch.setattr(agents, "notify", lambda c, title, message: sent.append(message) or True)
+    gh = FakeGh()
     text = "I traced the reader.\n\nShould the Library replace the Scrapbook entry, or sit beside it?"
     msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, text, open_pr=False))
     assert "needs you: Should the Library replace" in msg and gh.prs == []  # sm opens no PR itself
     p = core._packet(pid)
     assert p["state"] == "blocked" and p["question"] == text and p["worktree"] == str(plan_worktrees[-1])
-    assert sent and "Should the Library" in sent[0] and "I traced" not in sent[0]
+    assert "I traced" not in msg
 
     # Justin continues in the worktree; the agent opens the PR; the harvester finds it by branch.
     gh.open("feature/done")
@@ -832,8 +831,6 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     handoff = approve(core)
     second = approve(core, execution="attached")
     gh = FakeGh()
-    notifications = []
-    monkeypatch.setattr(agents, "notify", lambda c, title, message: notifications.append(message))
     plan = "Read the parser and extend its options.\n\nWhich default should it use?"
 
     def run_thread(argv, *, cwd, task, on_thread_started, defer_answer, **kwargs):
@@ -859,7 +856,6 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     wt = Path(p["worktree"])
     assert git("status", "--porcelain", cwd=wt) == ""
     assert git("rev-parse", "HEAD", cwd=wt) == git("rev-parse", "origin/main", cwd=repo)
-    assert len(notifications) == 1 and f"attach {handle}" in notifications[0]
     shaping = core.shaper_context(SHAPER)
     assert pid in {p["id"] for p in shaping["packets"]} and shaping["newly_blocked"] == []
     with pytest.raises(HandleError, match="blocked hand-off"):
@@ -1246,8 +1242,6 @@ def test_persistent_checkout_failure_and_retry(world, monkeypatch):
     pid = approve(core)
     other = approve(core)
     original = core._packet(pid)
-    notify = Mock()
-    monkeypatch.setattr(agents, "notify", notify)
     gh = FakeGh()
 
     def cmd(argv, **kwargs):
@@ -1263,8 +1257,7 @@ def test_persistent_checkout_failure_and_retry(world, monkeypatch):
         dispatch_once(cfg, core.store, instance, cmd=cmd, run_agent=run, drain=True)
         assert core._packet(other)["run_started_at"]
         assert core._packet(pid)["state"] == ("approved" if attempt < 3 else "failed")
-    notify.assert_called_once()
-    message = notify.call_args.args[-1]
+    message = core._packet(pid)["failure"]
     assert "no space left" in message and f"packet_retry id={original['handle']}" in message
     core.call(CHIEF, "packet_retry", id=original["handle"])
     assert next_packet(core.store)["approved_seq"] == original["approved_seq"]
@@ -1961,8 +1954,7 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     store, gh = core.store, FakeGh()
     first, second = approve(core), approve(core)
     empty = heartbeat(cfg)["needs_you"]
-    notifications, kicks = [], []
-    monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
+    kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
 
     def run(cfg, plan):
@@ -1974,7 +1966,6 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     cfg.project["merge_policy"] = "review"  # the instruction already sent still governs this packet
     event, = store.events(kinds=["pr_merge_blocked"])
     assert event.subject == first and reason in event.payload["reason"]
-    assert len(notifications) == 1 and gh.prs[0]["url"] in notifications[0] and reason in notifications[0]
     store.rebuild_index()
     packet, = core.status(CHIEF)["merge_blocked"]
     assert packet["id"] == first and reason in packet["failure"]
@@ -1986,7 +1977,7 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     assert heartbeat(cfg)["needs_you"] != empty
     notes = harvest_and_complete(cfg, store, instance, cmd=gh, write_completion=Writer())
     assert notes == publication_notes(instance)
-    assert len(notifications) == 1 and not kicks
+    assert not kicks
     assert dispatch_once(cfg, store, instance, cmd=gh) == "nothing to dispatch"
 
     gh.prs[0]["state"] = "MERGED"
@@ -2036,8 +2027,6 @@ def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeyp
                       payload={"merge_policy": "auto", "thread_id": "orphan"})
     gh = FakeGh()
     gh.open("feature/recovered", body=pid)["mergeStateStatus"] = "BLOCKED"
-    notifications = []
-    monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
     with agents.locked(instance, "dispatcher"):
         notes = harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
         assert notes == publication_notes(instance)
@@ -2045,9 +2034,8 @@ def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeyp
         assert harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
         assert core._packet(pid)["state"] == "running" and not (archive_codex / "calls").read_text()
     harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-    assert core._packet(pid)["state"] == "merge_blocked" and "requirements are unmet" in notifications[0]
+    assert core._packet(pid)["state"] == "merge_blocked" and "requirements are unmet" in core._packet(pid)["failure"]
     assert not harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-    assert len(notifications) == 1
     gh.prs[0]["state"] = "CLOSED"
     harvest_and_complete(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "failed"
@@ -2161,9 +2149,8 @@ def test_blocking_wakes_next_handoff_but_its_child_still_waits(world, monkeypatc
     child = propose(core, builds_on=first)
     core.packet_decide(CHIEF, child, "go")
     second = approve(core)
-    notifications, kicks = [], []
+    kicks = []
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
-    monkeypatch.setattr(agents, "notify", lambda c, title, msg: notifications.append(msg))
     gh = FakeGh()
 
     def ask(cfg, plan):
@@ -2179,7 +2166,6 @@ def test_blocking_wakes_next_handoff_but_its_child_still_waits(world, monkeypatc
     lines = capsys.readouterr().out.splitlines()
     assert "dispatcher is already running for this instance" in lines
     assert any("needs you: Which format?" in line for line in lines)
-    assert len(notifications) == 1 and "Which format?" in notifications[0]
     assert core._packet(first)["state"] == "blocked"
     assert kicks == [instance]
     assert core._packet(second)["state"] == "failed" and core._packet(child)["state"] == "approved"
@@ -2549,8 +2535,6 @@ def test_routed_kickoff_wait_and_handoff_reply(world, monkeypatch, choice, drift
 def test_asked_question_hands_thread_to_justin(world, monkeypatch, archive_codex):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)
-    sent = []
-    monkeypatch.setattr(agents, "notify", lambda c, title, message: sent.append((title, message)) or True)
     run = lambda c, plan: agents.RunResult(plan.run_id, 0, "stopping", 5.0, thread_id="thr_2",
                                            asked=["Keep the context field optional?"])
     gh = FakeGh()
@@ -2559,7 +2543,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch, archive_codex
     p = core._packet(pid)
     assert (p["state"], p["question"], p["thread_id"]) == ("blocked", "Keep the context field optional?", "thr_2")
     assert not (archive_codex / "calls").read_text()
-    assert sent and "Keep the context field optional?" in sent[0][1] and f"attach {p['handle']}" in sent[0][1]
+    assert f"attach {p['handle']}" in msg
 
     # Justin continues in the thread; the agent branches and opens the PR in sm's worktree.
     work_on(Path(p["worktree"]), "codex/answered")

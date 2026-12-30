@@ -66,7 +66,7 @@ def test_one_suggestion_across_chats_after_release(core, tmp_path, ending):
         core.packet_dismiss(CHIEF, first["id"], "Intentional")
     assert core.status(CHIEF)["hands_on"]["may_propose"]
     assert not submit(core.store, a | {"prompt": "<tick>"})
-    text = chief_catchup.hook(tmp_path / "state.db", a, actions_only=True)
+    text = chief_catchup.hook(tmp_path / "state.db", a)
     assert "suggest_next" in text and "Design tags" in text and idea["id"] in text
     assert ('"failed"' in text) == (ending == "run_failed")
     assert "suggest_next" not in submit(core.store, b)

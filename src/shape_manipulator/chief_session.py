@@ -57,16 +57,12 @@ class Session:
         self.end = {}
         self.reason = ""
         self.deliberate_stop = False
-        self.expired = False
         self.attempts = 0
         self.conversation_id = None
         self.chat: chief_host.Conversation | None = None
         self.history: History | None = None
         self.client = None
         self.loop = asyncio.get_running_loop()
-        self.idle_since: float | None = None
-        self.timer: asyncio.TimerHandle | None = None
-        self.timeout = None
 
     def begin(self, resume: str | None, *, last: dict, attempts: int = 0):
         """Select once, under the lifetime lock, with or without an attached writer."""
@@ -86,7 +82,7 @@ class Session:
     def background_start(self):
         last = wire.last_end(self.home)
         if ("kick_at" in last and 0 < last.get("attempts", 0) <= wire.MAX_RESTARTS
-                and wire.resumable(last) and last.get("reason") != "idle"):
+                and wire.resumable(last)):
             self.begin(last["session"], last=last, attempts=last["attempts"])
 
     def record_current(self):
@@ -169,9 +165,7 @@ class Session:
     def record_end(self, code: int):
         self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason,
                     "deliberate_stop": self.deliberate_stop}
-        if self.expired:
-            self.end["reason"] = "idle"
-        elif self.reason == "upgrade":
+        if self.reason == "upgrade":
             if code:
                 self.end["text"] = "Chief host failed to shut down for reload."
             else:
@@ -188,7 +182,7 @@ class Session:
             if self.end.get("reason") == "upgrade":
                 del self.end["reason"]
                 self.end["text"] = "Could not record the chief host handover."
-            if self.deliberate_stop or self.expired:
+            if self.deliberate_stop:
                 # A full disk must not turn a requested stop into crash recovery.
                 with suppress(OSError):
                     (self.home / wire.CURRENT).unlink(missing_ok=True)
@@ -206,31 +200,10 @@ class Session:
         return (stream is None or stream == self.continued_from
                 or (hello["existing"] and stream == self.stream))
 
-    def check_idle(self):
-        eligible = self.client is not None and self.writer is None and (not self.chat.busy or self.pending)
-        if eligible and self.idle_since is None:
-            self.idle_since = self.loop.time()
-            if self.timeout:
-                self.timer = self.loop.call_later(self.timeout, self.expire)
-        elif not eligible:
-            if self.timer:
-                self.timer.cancel()
-            self.idle_since = self.timer = None
-
-    def expire(self):
-        # Claude can start a background turn before its first visible output.
-        self.check_idle()
-        if self.idle_since is None or self.stopped.is_set():
-            return
-        self.expired = True
-        self.stop("Chief host timed out while detached." if not self.pending else
-                  "Chief host timed out while detached. Pending permissions denied.")
-
     def status(self):
-        idle = self.loop.time() - self.idle_since if self.idle_since is not None else 0
         return {"type": "status", "running": self.started.is_set(), "sm_version": self.sm_version,
                 "session": self.conversation_id, "if_detached": True, "ready": self.client is not None,
-                "stream": self.stream, "attached": self.writer is not None, "idle_seconds": int(idle),
+                "stream": self.stream, "attached": self.writer is not None,
                 "busy": bool(self.chat and self.chat.busy), "pending": len(self.pending)}
 
     def alert(self, kind: str, key: str) -> dict:
@@ -289,7 +262,6 @@ class Session:
         if (self.sequence - 1) % INDEX_STRIDE == 0:
             self.offsets.append(self.transcript.tell())
         self.transcript.write(line)
-        self.check_idle()
         if self.live and (writer := self.writer):
             # A stuck pipe must never stall the SDK, or grow an unbounded write queue.
             if writer.is_closing() or writer.transport.get_write_buffer_size() > REPLAY_BYTES:
@@ -306,7 +278,6 @@ class Session:
         if self.writer is writer:
             self.writer = None
             self.live = False
-            self.check_idle()
 
     async def replay(self, writer, after: int, reset: bool):
         self.transcript.flush()
@@ -452,7 +423,6 @@ class Session:
                 old.close()
             self.writer, self.live = writer, False
             self.devices.assign(grant, automatic=automatic)
-            self.check_idle()
             started = time.monotonic()
             await self.catch_up(writer, after, known_stream=stream is not None)
             if not self.client and "initial_replay" not in self.timings.ms:
@@ -510,7 +480,6 @@ class Session:
             self.loop.run_in_executor(None, self.timings.save)
         if self.attempts:
             self.loop.call_later(chief_supervision.STABLE_SECONDS, self.stable)
-        self.check_idle()
         return self.reconcile()
 
     async def host(self, args, builder):
@@ -527,8 +496,6 @@ class Session:
                 self.conversation_id = launch.session.id
                 if not args.resume and not self.stopped.is_set():
                     self.record_current()
-                timeout = cfg.policy["chief_idle_seconds"]
-                self.timeout = None if timeout == "off" else timeout
                 self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish, timings=self.timings)
                 if args.resume:
                     with self.timings.measure("history_pin"):

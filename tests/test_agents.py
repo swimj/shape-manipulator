@@ -292,14 +292,8 @@ def test_headless_role_still_times_out(tmp_path):
     assert agents.execute(c, plan, timeout=0).exit_code == 124
 
 
-def test_stop_message_and_notify(monkeypatch):
+def test_stop_message():
     assert agents.stop_message(agents.RunResult("r", 0, "  which one?\n", 1.0)) == "which one?"
     assert agents.stop_message(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"
     assert agents.stop_message(agents.RunResult("r", 0, "Plan.", 1.0, asked=["a?"]), planning=True) == "Plan.\n\na?"
     assert "without a message" in agents.stop_message(agents.RunResult("r", 0, "", 1.0))
-    c = Config()
-    assert agents.notify(c, "t", "m") is False  # nothing configured
-    calls = []
-    monkeypatch.setattr(agents.subprocess, "run", lambda argv, **kw: calls.append(argv))
-    c.policy["notify_command"] = ["notify", "{title}", "{message}"]
-    assert agents.notify(c, "sm", "needs you") and calls == [["notify", "sm", "needs you"]]

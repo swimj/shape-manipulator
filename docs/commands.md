@@ -18,7 +18,6 @@ use full names. `sm init <project>` takes the new name literally.
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective implementer settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
-sm -i <project> config policy.chief_live_notices true  # opt in on the next terminal launch or resume
 sm -i <project> config policy.chief_permission_mode manual  # start the chief in manual on launch or resume
 sm -i <project> config policy.research_agent codex  # default for new background questions
 sm -i <project> config policy.research_thread_model MODEL --effort high  # new interactive threads
@@ -80,10 +79,7 @@ sm -i <project> events --payload # tail the event log
 
 See [configuration and restart rules](spec.md#config-shape-manipulatorprojectconfigtoml)
 and [batch saves](spec.md#saving-a-settings-batch). Keep role pairs together
-in `config.ROLE_DEFAULTS`. Record outgoing defaults in
-`policy_cleanup.EARLIER_DEFAULTS`. Only clear listed matches on Justin's
-word through the approved tool with `config cleanup --if-current REVISION
---remove KEY`, repeating `--remove` for each choice.
+in `config.ROLE_DEFAULTS`.
 
 Keep public settings in `settings_view.py` and use `settings_view.SHAPER_RULES`
 and `config.parse_shaper_rule` for single and batch edits. Use

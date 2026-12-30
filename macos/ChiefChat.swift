@@ -539,7 +539,7 @@ final class ChiefChat: ObservableObject {
         }
     }
 
-    // Only the mini can distinguish Stop from expiry, upgrade or a crash.
+    // Only the mini can distinguish Stop from an upgrade or a crash.
     // Never substitute a local session for the pair checked under the host lock.
     private func shouldResume(_ status: Status) -> Bool {
         noConversation = status.session == nil && (usingService || defaults.string(forKey: connection.chiefSessionKey) == nil)
@@ -563,7 +563,7 @@ final class ChiefChat: ObservableObject {
         // A transport retry can find a successor, but cannot launch one.
         if usingService && reconnectOnly { pause("Stopped"); return false }
         guard visible, foreground, !sleeping else { pause("Stopped"); return false }
-        // An older mini or a configured idle expiry can still need a client launch.
+        // An older mini can still need a client launch.
         guard resumeAttempts < 3 else {
             blocked = true
             pause(lastResumeError ?? "Chief couldn’t stay connected after three attempts.")
@@ -1012,7 +1012,7 @@ final class ChiefChat: ObservableObject {
                     connect(["--attach", "--resume", id, "--stream", stream], resuming: id, handover: true)
                 } else if requestedCursor, event.stream == nil {
                     discover(fromStart: true)
-                } else if event.reason == nil || event.reason == "idle" || event.reason == "failed" {
+                } else if event.reason == nil || event.reason == "failed" {
                     findConversation(automatic: false)
                 } else {
                     disconnect()
@@ -1142,7 +1142,7 @@ final class ChiefChat: ObservableObject {
         }
         if let replacement {
             if transcript.hasMessages, !replacement.hasMessages, !subscribed || loadingHistory { return true }
-            // Idle expiry can lose the entire live stream. Match the old reading
+            // A crash can lose the entire live stream. Match the old reading
             // position against redacted history, never splice a stale prefix into it.
             if let id = transcript.readingBlock, replacement.readingBlock == nil,
                let session, session == priorCursor?.session, cursor.stream != priorCursor?.stream,

@@ -242,8 +242,6 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
     assert core.status(CHIEF)["pr_feedback_since_last_look"] == []
     assert reply in cli.board(cfg, core.store, home)
     label = "PR feedback fixed and pushed" if push else "PR feedback needs your decision"
-    notices = chief_events.notices(core.store, event.seq, core.store.max_seq())
-    assert f"sm event. {label}: {packet['handle']}." in notices
     page = chief_events.notice_page(cfg, event.seq, 20)
     notice, = [n for n in page["notices"] if n["kind"] == "pr_feedback_finished"]
     assert notice["line"] == label and notice["class"] == ("update" if push else "needs_reply")
@@ -574,8 +572,6 @@ def test_answer_then_rebase_and_send_more_feedback(handoffs, archive_codex, monk
     assert packet["feedback_reply"] == answer and packet["pr_feedback"][0]["request_seq"] == seq
     assert not packet["restack_job"] and heartbeat(cfg)["needs_you"] == before
     assert gh.prs[0]["state"] == "OPEN" and not any(merge_number(c) for c in gh.calls)
-    assert chief_events.notices(core.store, seq, core.store.max_seq()) == [
-        f"sm event. PR feedback answered: {p['handle']}."]
     page = chief_events.notice_page(cfg, seq, 20)
     notice, = page["notices"]
     assert notice["line"] == "PR feedback answered" and notice["class"] == "update"
@@ -701,8 +697,6 @@ def test_unverified_reply_needs_justin(handoffs, monkeypatch, archive_codex, cas
     assert exchange["reply"] == reply and reason in exchange["reason"]
     assert "Needs you · PR feedback" in cli.board(cfg, core.store, home)
     assert reply in cli.board(cfg, core.store, home)
-    assert chief_events.notices(core.store, seq, core.store.max_seq()) == [
-        f"sm event. PR feedback needs you: {p['handle']}."]
     page = chief_events.notice_page(cfg, seq, 10)
     assert "Private" not in json.dumps(page)
     assert page["waiting_seqs"] == [exchange["finished_seq"]]

@@ -399,12 +399,11 @@ def test_one_notice_until_recovery_then_rearm(app, capsys):
     assert cli.main(["rebuild-index"]) == cli.main(["collect"]) == 0
     assert inbox(app) == [alert]
     assert sum(bool(e.payload.get("notify")) for e in store.events()) == 1
-    assert len(chief_events.notices(store, 0, store.max_seq())) == 1
     assert "App collection problem" in chief_digest.digest(store.conn, 0, store.max_seq(), "test")
     assert not chief_digest.digest(store.conn, alert["seq"], store.max_seq(), "test")
     del app.fixed["/entries"]
     assert cli.main(["collect"]) == 0
-    assert not inbox(app) and not chief_events.notices(store, 0, store.max_seq())
+    assert not inbox(app)
     assert not chief_digest.digest(store.conn, 0, store.max_seq(), "test")
     assert state(app)["problem"] is None and state(app)["last_success"] > last
     app.fixed["/entries"] = (403, TOKEN.encode())

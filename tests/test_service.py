@@ -78,12 +78,9 @@ time.sleep(120)
         git(tmp, "clone", str(self.source), str(self.repo))
         path = self.home / "config.toml"
         config.init(path, project_name="demo")
-        self.notice = tmp / "notice"
         with config.edit_config(path) as doc:
             doc["project"].update(repo_path=str(self.repo), base_branch="stable")
             doc["service"] = {"runbook": "ops/app.toml"}
-            doc["policy"]["notify_command"] = ["sh", "-c", 'echo "$1" "$2" >> "$3"', "notify",
-                                               "{title}", "{message}", str(self.notice)]
             doc["implementer"] = {"model": "m", "reasoning_effort": "high", "service_tier": "default"}
         self.cfg = config.load(path)
         self.store = Store(self.cfg.db_path)
@@ -219,7 +216,7 @@ def bad_health(app):
     return app.commit(**{"check.sh": "exit 1", "ops/app.toml": BOOK.replace("seconds = 4", "seconds = 0.4")})
 
 
-def test_auto_rollback_restores_prior_start_and_check_and_notifies(app, capsys):
+def test_auto_rollback_restores_prior_start_and_check(app, capsys):
     app.service.deploy()
     active, old = app.current.resolve(), app.process
     bad = bad_health(app)
@@ -228,7 +225,6 @@ def test_auto_rollback_restores_prior_start_and_check_and_notifies(app, capsys):
     assert "health" in err and "automatically rolled back" in err
     assert app.current.resolve() == active and app.process.pid != old.pid
     assert app.process.poll() is None and (active / "ready").exists()
-    assert "automatically rolled back" in app.notice.read_text()
     assert app.actions == [["kickstart", "-k", app.service.target]] * 3
     failed, rolled = app.store.events()[-2:]
     assert failed.kind == "service_deploy_failed" and failed.payload["step"] == "health"

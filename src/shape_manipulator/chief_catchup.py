@@ -139,7 +139,7 @@ def _tool(db: sqlite3.Connection, event: dict, session: str) -> None:
                    (session, through, session))
 
 
-def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: bool, home: Path) -> str:
+def _prompt(db: sqlite3.Connection, event: dict, session: str, home: Path) -> str:
     path = Path(event["transcript_path"])
     if not path.is_absolute() or path.name != session + ".jsonl":
         return ""
@@ -155,7 +155,7 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: boo
     received = pending and _received(path, row)
     if received:
         actions_after = max(actions_after, pending)
-        if not row["pending_only"]:
+        if not row["pending_only"]:  # Older staged digests could cover only Chief actions.
             after = max(after, pending)
     through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
     version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -165,7 +165,7 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: boo
                 "SELECT 1 FROM packets WHERE state='shelved' AND shelf_due_seq IS NOT NULL LIMIT 1").fetchone()):
         cfg = config.load_for_server(home)
     claims = {}
-    content = digest(db, after, through, session, actions_after=actions_after, actions_only=actions_only,
+    content = digest(db, after, through, session, actions_after=actions_after,
                      claims=claims, retry=bool(pending and not received), cfg=cfg)
     # Only the original chat can retry a staged but undelivered suggestion.
     if version >= 49 and received:
@@ -190,14 +190,14 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: boo
         db.execute("""UPDATE chief_catchups SET through_seq=?, pending_seq=NULL,
                       byte_offset=NULL, context_hash=NULL WHERE session_id=?""", (after, session))
     if content or pending:
-        db.execute("""INSERT INTO chief_action_cursors(session_id, through_seq, pending_only) VALUES (?, ?, ?)
+        db.execute("""INSERT INTO chief_action_cursors(session_id, through_seq) VALUES (?, ?)
                       ON CONFLICT(session_id) DO UPDATE SET through_seq=excluded.through_seq,
-                          pending_only=excluded.pending_only""", (session, actions_after, actions_only))
+                          pending_only=0""", (session, actions_after))
         db.execute("DELETE FROM chief_notice_receipts WHERE session_id=? AND seq<=?", (session, min(after, actions_after)))
     return content
 
 
-def hook(path: Path, event: dict, *, actions_only: bool = False, home: Path | None = None) -> str:
+def hook(path: Path, event: dict, *, home: Path | None = None) -> str:
     if event.get("agent_type") != "chief" or event.get("agent_id"):
         return ""
     name = event["hook_event_name"]
@@ -212,7 +212,7 @@ def hook(path: Path, event: dict, *, actions_only: bool = False, home: Path | No
         if name == "PostToolUse":
             _tool(db, event, session)
         elif name == "UserPromptSubmit":
-            content = _prompt(db, event, session, actions_only, home or path.parent)
+            content = _prompt(db, event, session, home or path.parent)
             if time.monotonic() >= deadline:
                 raise TimeoutError
             return content
@@ -222,8 +222,8 @@ def hook(path: Path, event: dict, *, actions_only: bool = False, home: Path | No
 def main() -> None:
     try:
         args = sys.argv[2:]
-        home = Path(args[0]) if args and args[0] != "--actions-only" else None
-        if content := hook(Path(sys.argv[1]), json.load(sys.stdin), actions_only="--actions-only" in args, home=home):
+        home = Path(args[0]) if args else None
+        if content := hook(Path(sys.argv[1]), json.load(sys.stdin), home=home):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                     "additionalContext": content}}), flush=True)
     except Exception:

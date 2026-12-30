@@ -134,7 +134,7 @@ def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
     if store.query_one(f"SELECT 1 FROM events e WHERE seq > ? AND {EXTERNAL_WORK} AND actor NOT GLOB ?"
-                       f" AND (? != 'shaper' OR (e.kind NOT IN ('item_revisit_due', 'hold_review_requested')"
+                       f" AND (? != 'shaper' OR (e.kind != 'item_revisit_due'"
                        f" AND {VISIBLE_TO_SHAPER})) LIMIT 1",
                        (cursor, f"{role}:*", role, utc_iso(now or datetime.now(UTC)))):
         return True
@@ -172,8 +172,6 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
     # delivering work while the split is already back in open intake.
     if store.query_one("SELECT 1 FROM items WHERE state = 'open' AND last_partial_merge_seq IS NOT NULL"
                        " AND max(updated_seq, last_partial_merge_seq) > ? LIMIT 1", (cursor,)):
-        return True
-    if holds.review_candidates(store, cursor, as_of):
         return True
     if store.query_one("SELECT 1 FROM events WHERE kind IN ('packet_discuss', 'tension_resolved', 'run_blocked')"
                        " AND json_extract(payload,'$.stop_reason') IS NOT 'check_in' AND seq > ? LIMIT 1", (cursor,)):
@@ -411,19 +409,6 @@ def stop_message(result: RunResult, *, planning: bool = False) -> str:
     if result.asked:
         return " | ".join(result.asked)
     return final or f"the run ended (exit {result.exit_code}) without a message"
-
-
-def notify(cfg: Config, title: str, message: str) -> bool:
-    """Run the configured notify_command, if any. Never raises."""
-    argv = cfg.policy.get("notify_command") or []
-    if not argv:
-        return False
-    try:
-        subprocess.run([a.replace("{title}", title).replace("{message}", message) for a in argv],
-                       capture_output=True, timeout=30)
-        return True
-    except Exception:
-        return False
 
 
 def packet_task(packet: dict[str, Any], guidance: tuple[str, ...] = ()) -> str:

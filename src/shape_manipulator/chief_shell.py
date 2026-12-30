@@ -55,7 +55,7 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     for name in chief_reads.PRIVATE_FILES:
         if (home / name).is_symlink():
             private.append(str((home / name).resolve()))
-    state = [db, db + "-wal", db + "-shm", db + "-journal", db + ".chief-wake", log, log + ".1"]
+    state = [db, db + "-wal", db + "-shm", db + "-journal", log, log + ".1"]
     if cfg.service_runbook:
         state.append(str(home / "service"))
     # The macOS runtime also prevents replacing a denied path's ancestors.

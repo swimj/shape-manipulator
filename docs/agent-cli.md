@@ -85,16 +85,6 @@ Claude Code `2.1.341` (interactive chief background tasks):
   with images. A timed wakeup resubmitted the scheduled prompt verbatim.
   Background completions used `<task-notification>`. Keep these out of prompt
   catch-up. Both clients persisted a separate `hook_additional_context` attachment.
-- Only with `policy.chief_live_notices=true` does the terminal chief pass
-  `--dangerously-load-development-channels server:sm`. Accept
-  Claude Code's local development channel confirmation in the terminal at launch.
-  The terminal chief keeps the prompt hook for Chief actions only and requests the channel with its
-  role token and `X-SM-Channel`. For UUID launches, `X-SM-Conversation` lets sm
-  skip completed live deliveries on a later resume with prompt catch-ups.
-  It uses the MCP 2025 handshake and a live SSE GET on the same `/mcp` URL. Notices
-  carry fixed text, generated references and service steps. The chief reads titles
-  and details through its existing tools. Disconnected sessions catch up through status.
-  [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
 Claude Code `2.1.353` and Python Agent SDK `0.2.194` (chief permissions)
 

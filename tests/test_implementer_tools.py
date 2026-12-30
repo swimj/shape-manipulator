@@ -54,8 +54,6 @@ def test_only_implementer_tools(instance, tmp_path, caplog):
         assert caller.role == "implementer" and caller.actor == "implementer:run_1"
         assert caller.tool_grant == tools.TOOLS
         assert mcp_server.RoleTokenVerifier(cfg, Core(core.store, instance_dir=tmp_path)).caller(key) is None
-        assert httpx.get(cfg.mcp_url, headers={"Authorization": f"Bearer {key}", "X-SM-Channel": "chief",
-                                              "X-SM-Role": "chief"}).status_code == 403
         assert {t.name for t in call(cfg, key, "__list__").tools} == tools.TOOLS
         assert "handin_submit" not in {t.name for t in call(cfg, "chief", "__list__").tools}
         for name in HANDLES.keys() - caller.tool_grant:

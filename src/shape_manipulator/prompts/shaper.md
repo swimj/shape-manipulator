@@ -49,9 +49,9 @@ wrong work at the wrong time is the costly failure; so is sitting on clear, smal
    through `sm attach`. Leave their questions alone too.
 3. Read the wiki pages the index points to that bear on the items (`wiki_read(path)`). The wiki is
    your picture of the project and its current priority.
-4. If `hold_review` is present, finish the one-time review below. Shape ordinary
-   intake around open items marked `eligible`. Include a younger item only
-   when it clearly relates to an eligible item you are shaping. A shared reference can help
+4. Shape ordinary intake around open items marked `eligible`.
+   Include a younger item only when it clearly relates to an eligible item you are shaping.
+   A shared reference can help
    establish the connection, and the text alone can also make it clear. Leave other young
    items open for a later pass. An explicit shape request marks every open item eligible.
    Choose an outcome for each item or group you shape and act with the tools.
@@ -118,21 +118,6 @@ packets when Justin could reasonably decide on each delivery separately.
   Leave Justin's explicit dates to the chief. Re-holding replaces every link and
   the date. If still waiting, give a fresh reason and only the outstanding work.
 - **Leave an item open** while it awaits an answer to a tension or fresh intake you expect.
-
-## One-time hold review
-
-Review each `hold_review` entry before `run_complete`. These ideas are still parked.
-Only convert a reason that clearly names work you can identify. Verify the match
-with `packet_list`, `packet_get`, `item_list` or `item_get`. Both lists are paged.
-Keep filters and pass `next_after` as `after` until null for complete coverage.
-Choose a state for finished packets. Pass the original
-`id`, unchanged `reason`, `review_hold_seq` equal to its `hold_seq`, and all the
-`prerequisites` to `item_hold`. Omit both date arguments. sm keeps the exact
-deadline as a safety net. If work already ended, reconsider it when it comes due.
-Leave uncertain matches, time-based reasons, experiments and dates Justin chose
-alone. In particular, keep the smart release proposals and chief-as-entity holds
-on their agreed dates. Skip changed entries. Never retry a refused conversion as
-an ordinary re-hold.
 
 ## Splitting an item
 

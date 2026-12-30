@@ -35,7 +35,7 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
-Project events leave an idle chief alone by default. When you next write in
+Project events leave an idle chief alone. When you next write in
 Terminal or Mac Chief, even with an attachment, sm gives Claude a private
 [catch-up](docs/spec.md#chief-catch-up) if anything changed. It takes no
 separate model turn. Each conversation keeps its place through resume and
@@ -46,14 +46,6 @@ anything left out of its 4 KiB or 20 entries. Ask for
 status whenever you want more. The chief keeps routine news quiet, checks
 whether questions still need you and can schedule a check for a PR reply
 or deployment you're waiting for.
-
-To let project events start turns in the terminal, choose **Project Settings →
-Chief → Live notices in the terminal** or run
-`sm -i <project> config policy.chief_live_notices true`. Relaunch or resume
-the terminal chief and accept Claude Code's channel prompt. Set it to `false`
-to restore full catch-ups. Decisions from the other chat always wait for your
-next message. Mac Chief always uses full catch-ups. Mac banners and Inbox
-work independently.
 
 Terminal and Mac chats start in Claude Code's auto mode on every launch and resume.
 Choose **Project Settings → Chief → Starting permission mode** or run
@@ -271,18 +263,7 @@ the default limit. Choosing `none` saves an unlimited setting. Each reset
 removes one key. If the remaining role settings would conflict, resolve them
 together in one draft.
 
-To review possible copies, including read-only settings, run
-
-```sh
-sm -i demo config cleanup
-sm -i demo config cleanup --if-current REVISION --remove policy.sync_interval_days --remove policy.chief_shell
-```
-
-Use the revision from the list and name only the settings you want to inherit.
-The list compares saved values with current and earlier defaults. A match
-might be intentional. You can also ask the chief to show the list and approve
-a command for your picks. Upgrade mentions the list once per instance and
-leaves your choices alone. After clearing a harvest or custodial timer, run
+After clearing a harvest or custodial timer, run
 `sm -i demo install-launchd` to apply the schedule.
 
 ### Choosing an agent, model and effort
@@ -393,7 +374,7 @@ If `index.md` contains the whole wiki as a JSON page map, run `sm -i <project> w
 `sm -i <project> spend` shows 30 days of Claude spend by role, cache-hit rates and cost per
 merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The report also
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
-how much context each measured shaper run received.
+input and output token totals for the window.
 
 Use `sm -i <project> chief-tokens --days 30` to see the main chief’s largest tool
 results in bytes, input tokens per call, estimated cost and compactions. The report
@@ -749,8 +730,8 @@ As soon as Justin answers, `sm status` and the Mac Work view show the hand-off u
 If the shaper defers the reply or a pass that saw the
 answer fails or leaves it unhandled, **Needs you** shows the reason.
 
-If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
-configured notification command receives both. Justin can fix the PR or join the thread
+If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason.
+Justin can fix the PR or join the thread
 with `sm -i <project> attach <handle>`. Joining releases the lane immediately. Harvest
 continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
 when that instance has no explicit policy and one lane.
@@ -1564,7 +1545,7 @@ In SSH mode Refresh (⌘R) and wake replace a slow read with a fresh one. When t
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),
 merge policy, hand-off lanes, role agents, models and efforts,
-chief permission mode, shell access or idle timeout, the project context folder, the runbook path, the implementer model or service tier.
+chief permission mode and shell access, the project context folder, the runbook path, the implementer model or service tier.
 Use **Edit…** for a permanent or temporary model or service tier. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading
@@ -1583,7 +1564,7 @@ When a catalog is unavailable, use **Retry catalogs** or type the values. The mi
 still validates each save. A model without a tier list accepts a typed tier.
 
 Each row says when the change takes effect. A requested restart waits for active work
-to finish. Hosted Chief reloads model, effort, shell and idle timeout changes
+to finish. Hosted Chief reloads model, effort and shell changes
 automatically when idle. Timers, sync frequency and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
 
@@ -1632,8 +1613,8 @@ Chief shows your saved conversation immediately, even offline. The app keeps the
 displayed messages and tool names in the private read cache for each host and
 project. When the Mac app is in front, Chief resumes your last hosted conversation
 automatically in the Chief tab or beside a proposal. This works on launch, Back,
-Esc, project switch, wake, network recovery and after a reload or an
-optional idle timeout. You can read and draft offline.
+Esc, project switch, wake, network recovery and after a reload.
+You can read and draft offline.
 
 With the **client service** and chat permission, press **Send** at any time
 in Chief or beside a proposal. The app saves the message and its files
@@ -1695,7 +1676,7 @@ Interrupt and Stop always need a live chat.
 
 The mini reloads Chief automatically if its launch changes. This includes a
 new sm release, updated instructions, adding a managed service, a new attachment
-grant and changes to permission mode, shell access or the idle timeout. It waits for the turn
+grant and changes to permission mode or shell access. It waits for the turn
 and any pending approvals to finish. No device needs to be connected.
 The app continues the transcript after a confirmed handover or reloads it
 from the host if it missed the end of the old session. Restarting the server
@@ -1714,7 +1695,7 @@ To continue in a terminal, press **Stop**. On the mini, find the stopped chat's
 Exit the terminal chief before resuming in the app.
 
 Run `sm -i <project> chief-host --status` to check the chief host's sm version,
-conversation ID, attachment, pending requests and detached idle time. After three
+conversation ID, attachment and pending requests. After three
 failed restarts, status and chat show the reason. Resolve it and choose **Resume**.
 
 After a slow hosted start, run
@@ -1725,11 +1706,6 @@ durations overlap. Compare `process_to_ready` with `publish` (including
 counts time still waiting for SDK and tool loading after workspace preparation.
 [Startup timings](docs/spec.md#chief-host-sessions) describe which steps apply.
 
-By default the host stays up indefinitely. A saved `policy.chief_idle_seconds`
-still stops it after that many seconds detached and idle or waiting for approval.
-Expiry denies waiting approvals. A working turn has no deadline. To set a two-hour
-timeout, run `sm -i <project> config policy.chief_idle_seconds 7200`.
-To keep Chief running, reset that row in Project Settings or run
-`sm -i <project> config policy.chief_idle_seconds --clear`.
+The host stays up when you disconnect. Pending approvals wait until you respond or stop the host.
 
 **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Opening Wiki loads this data on demand. The app saves a copy for each host and project and refreshes it when the wiki changes. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

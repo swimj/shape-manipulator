@@ -565,7 +565,7 @@ def test_one_prompt_across_chats_only_when_shelf_arrives(world, github, tmp_path
     assert core._packet(pid)["state"] == "shelved"
     status(db, a, core.status(CHIEF))
     db.rebuild_index()
-    text = chief_catchup.hook(cfg.db_path, a, actions_only=True)
+    text = chief_catchup.hook(cfg.db_path, a)
     assert "Shelved work due" in text and shelf["attach_command"] in text and "Wait for samples" in text
     assert "Shelved work due" not in submit(db, b)
     retry = submit(db, a)

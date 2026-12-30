@@ -134,7 +134,7 @@ even for a repeat SHA. sm switches `service/current` atomically, restarts only
 the service job and checks health. A failed switch to a new version restores
 the old pointer, restarts the old server and checks it with its saved runbook.
 A failed first start leaves no current release. Failures exit nonzero, appear
-in status and invoke `policy.notify_command` when configured.
+in status and need attention in the Inbox.
 
 `logs` tails the combined build, step and server output in
 `service/logs/service.log` (default 40 lines). `restart` repeats the launch
