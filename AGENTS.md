@@ -1840,8 +1840,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   The terminal chief and the chief host run tests, builds, project CLIs, Git reads, diagnostics,
   pipelines and command chains without approval in the required Claude Code sandbox.
   Each launch gives the chief a private `$SM_CHIEF_SCRATCH` checkout of the published
-  commit, or an empty directory without a repo. Use `cd "$SM_CHIEF_SCRATCH" && uv run pytest`
-  for this project. Refreshing `current/` leaves scratch pinned. Scratch, temporary
+  commit, or an empty directory without a repo. For this project's full suite,
+  use `cd "$SM_CHIEF_SCRATCH" && uv run --frozen pytest -n 4 --dist=loadgroup`.
+  Refreshing `current/` leaves scratch pinned. Scratch, temporary
   files and caches last until terminal exit or host shutdown. Resume starts clean.
   Never edit source in scratch, commit or push. Code changes go through approved packets.
   Within the workspace, Bash and Monitor can write and delete files only in `memory/`.
@@ -1973,7 +1974,7 @@ or waive a hand check.
    ```sh
    unset PYTEST_ADDOPTS
    uv run --frozen playwright install chromium --only-shell
-   uv run --frozen pytest -q -rs --ignore=tests/test_browser_mini.py \
+   uv run --frozen pytest -q -rs -n 4 --dist=loadgroup --ignore=tests/test_browser_mini.py \
      --deselect=tests/test_mac_recovery.py::test_mac_sleep_wake \
      --deselect=tests/test_mac_recovery.py::test_mac_buffered_streams \
      --deselect=tests/test_mac_recovery.py::test_mac_work_during_silent_stream \
@@ -2029,7 +2030,9 @@ Keep each scenario in its own pytest process with temporary projects,
 a test credential store, loopback HTTP and simulated launchd jobs. Pass
 each concurrent service its own bound socket. Build the unoptimized
 Swift clients only inside the run's short `/tmp` directory. Keep tagged
-and candidate builds separate. Ordinary pytest runs use Swift scripts.
+and candidate builds separate. The runner sets its own build and module
+paths and disables pytest plugin autoloading. Keep xdist flags on the
+full-suite command and out of global pytest settings.
 
 **Known limits.** The automated check cannot reproduce login Keychain approval
 after an app update, real network and VPN switching, or actual system sleep.
@@ -2065,11 +2068,27 @@ Use `--environment mini` on the mini and `--environment sandbox --root DIR`
 with a writable private folder outside the repo in an agent sandbox. Keep raw
 results local. Failure text can include private data.
 
+Use four local workers on the 12-core mini to leave room for agents and
+the subprocesses that tests start. Change `-n 4` to set the count. Keep
+`--dist=loadgroup` so the live research tests share a worker during the
+process group exit checks. Omit both pytest options for a serial run or
+a single file or node. Keep real deadlines and report failures
+without automatic reruns.
+
+Keep temporary paths short for Mac sockets. One pytest run shares only
+the Swift build cache, module cache and loopback port allocations under a
+private `/tmp` directory. Use a bound socket through startup where possible.
+Use `loopback.free_port()` for a configured port that must survive an outage.
+Each Mac test has its own home and services. Launch a fresh client process
+and wait for service readiness before sending input that requires a connection.
+
 ```bash
 uv sync                          # install deps (Python 3.12)
-uv run pytest                    # run all tests
+uv run --frozen pytest -n 4 --dist=loadgroup  # full suite
+uv run --frozen pytest tests/test_core.py      # one file, or append ::test_name
 uv run --frozen pytest tests/mac_recovery_check.py  # test the release runner itself
-uv run python ops/test-time.py   # serial pytest, local record and slowest groups
+uv run --frozen python ops/test-time.py        # full suite, four workers, local record
+uv run --frozen python ops/test-time.py -n 1   # serial timing for individual comparisons
 uv run python ops/test-time.py --report DIR --all  # replay a saved run, including every group
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective implementer settings and their Codex catalog choices

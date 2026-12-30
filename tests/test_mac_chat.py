@@ -4,7 +4,6 @@ import base64
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -13,6 +12,7 @@ import httpx
 import pytest
 
 import test_chief_host
+from loopback import free_port
 from shape_manipulator import chief_attach as wire, chief_reads, client_phone, client_store, config
 from test_chief_host import binary, detached, instance, wait_for
 from test_client_chat import CHAT, attach, mini, serve
@@ -129,9 +129,7 @@ from shape_manipulator import cli, chief_devices
 chief_devices.LEASE_SECONDS = 2
 raise SystemExit(cli.main())
 """, "chief-host"])
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     url = f"http://127.0.0.1:{port}"
     registry = client_store.ClientStore()
     hostname = "mini.test.ts.net"
@@ -270,9 +268,7 @@ def test_mac_message_delivery(mini, binary, tmp_path):
     # Short, permission-free turns exercise the race between SSE end and
     # the independent HTTP receipt for each entry in the queue.
     binary.with_name("reply").write_text('["done"]')
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     registry = client_store.ClientStore()
     (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
     issued = registry.exchange(registry.pair("Mac"))
@@ -347,9 +343,7 @@ raise SystemExit(cli.main())
 
     start(home)
     other = start(second)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     registry = client_store.ClientStore()
     (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
     mac, phone = [registry.exchange(registry.pair(name)) for name in ("Mac", "Phone")]

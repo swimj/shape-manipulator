@@ -11,6 +11,7 @@ from contextlib import ExitStack, closing, contextmanager
 import httpx
 import pytest
 
+from loopback import free_port
 from shape_manipulator import chief_attach as wire, client_service, client_store, launchd, server_restart, upgrade
 from shape_manipulator.store import Store
 from test_chief_host import binary, detached, instance, wait_for
@@ -147,9 +148,7 @@ def port():
     if listener := os.getenv("SM_TEST_LISTENER"):
         with socket.fromfd(int(listener), socket.AF_INET, socket.SOCK_STREAM) as sock:
             return sock.getsockname()[1]
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    return free_port()
 
 
 @contextmanager

@@ -6,15 +6,15 @@ import json
 import os
 import select
 import signal
-import socket
 import subprocess
 import sys
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 import pytest
 
+from loopback import free_port
 from shape_manipulator import client_service, client_store, config
 from shape_manipulator.store import Store
 from test_arcs import seed_arc
@@ -168,7 +168,8 @@ def compile_client(compiler, script, log, binary):
                 build.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 build.kill()
-            pytest.fail("Swift client compilation timed out after 90 seconds")
+            print("Swift client compilation timed out after 90 seconds", file=errors)
+            return
     if build.returncode == 0:
         output.replace(binary)
 
@@ -178,7 +179,7 @@ def swift_command(script, source, options):
     if not builds:
         return ["xcrun", "swift", *options, script]
 
-    # One private cache per release check. A tagged checkout and the candidate
+    # One private cache per run. A tagged checkout and the candidate
     # are distinct even when all their Swift files happen to match.
     compiler = ["xcrun", "swiftc", "-Onone", "-module-name", "client", *options]
     key = hashlib.sha256(json.dumps([str(source.resolve()), compiler]).encode())
@@ -190,7 +191,11 @@ def swift_command(script, source, options):
     with (folder / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not log.exists():
-            compile_client(compiler, script, log, binary)
+            try:
+                compile_client(compiler, script, log, binary)
+            except OSError as exc:
+                with log.open("a") as errors:
+                    print(exc, file=errors)
         if not binary.exists():
             pytest.fail("Swift client compilation failed:\n" + log.read_text(errors="replace"), pytrace=False)
     return [binary]
@@ -211,7 +216,7 @@ def swift_client(tmp_path, test, *, extra=(), source=ROOT):
                os.getenv("SM_TEST_MODULE_CACHE", str(ROOT / "dist/swift-module-cache"))]
     with (tmp_path / "swift.log").open("a") as log:
         app = subprocess.Popen(swift_command(script, source, options),
-                               env=dict(os.environ, CFFIXED_USER_HOME=str(tmp_path)),
+                               env=dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path)),
                                cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
 
         def send(value="ok"):
@@ -237,9 +242,7 @@ def test_service_reads_and_resume(tmp_path):
         seed_arc(store)
     with (alpha.instance_dir / "config.toml").open("a") as f:
         f.write('\n[implementer.overrides.model]\nvalue = "active"\nuntil = 2099-01-01T00:00:00Z\n')
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     registry = client_store.ClientStore()
     (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
     with swift_client(tmp_path, "client_service.swift") as (app, send, wait):
@@ -311,9 +314,7 @@ def test_confirmed_changes_with_ssh_offline_and_relaunch(tmp_path):
         db.append("run_failed", actor="dispatcher", subject="pkt_failed")
         db.append("pr_merge_blocked", actor="harvester", subject="pkt_rebase",
                   payload={"pr_url": "https://example.test/pull/12", "branch": "topic"})
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     registry = client_store.ClientStore()
     (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
     issued = registry.exchange(registry.pair("Mac"))
@@ -411,9 +412,7 @@ def test_immediate_decisions_during_slow_and_stale_reads(tmp_path):
                       {"handin_id": "hin_merge", "summary": "Concern"}]}})
         db.append("packet_deferred", actor="chief", subject="pkt_back")
         db.append("run_failed", actor="dispatcher", subject="pkt_failed")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     registry = client_store.ClientStore()
     (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
     issued = registry.exchange(registry.pair("Decisions"))
@@ -466,9 +465,7 @@ def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
         for name in ("cancel", "sleep", "discard", "restart", "stale", "saved", "handover", "uncertain", "lastinstant"):
             db.append("packet_proposed", actor="shaper", subject="pkt_" + name,
                       payload={"handle": name, "title": name, "body_md": "Brief"})
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     registry = client_store.ClientStore()
     (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
     issued = registry.exchange(registry.pair("Delivery test"))
@@ -489,8 +486,11 @@ def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
     def deliveries():
         return (tmp_path / "deliveries").read_text().splitlines()
 
-    with launch("first") as (send, wait):
+    with ExitStack() as clients:
         with running(tmp_path):
+            # The binary can connect immediately. Start it only once the
+            # service is healthy, then keep it alive through both outages.
+            send, wait = clients.enter_context(launch("first"))
             wait("ready")
             add_notice(alpha, "unrelated")
         send()

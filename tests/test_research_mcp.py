@@ -16,6 +16,8 @@ from test_mcp_server import call, payload, serving
 from test_research_threads import DESKTOP, codex, inherited, instance
 from test_research_turn import CHIEF, CODEX, provider, terminal, tool_calls, wait_for
 
+pytestmark = pytest.mark.xdist_group("research")
+
 
 @pytest.fixture
 def fake_servers(tmp_path, provider, codex_config):

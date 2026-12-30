@@ -30,6 +30,9 @@ SM = [sys.executable, "-I", "-m", "shape_manipulator.cli"]
 FRAMING = "  I’d like to know…\nWhich option?\r\n  Include sources.\n"
 TITLE = "Choices"
 CODEX = pytest.mark.skipif(not shutil.which("codex"), reason="requires installed Codex")
+# Concurrent research sessions can keep an interrupted worker's process
+# group visible past its 12-second deadline. Run the live checks together.
+pytestmark = pytest.mark.xdist_group("research")
 
 
 def wait_for(test, seconds=12):

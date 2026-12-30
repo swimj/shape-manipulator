@@ -10,10 +10,10 @@ from pathlib import Path
 COMMAND = Path(__file__).resolve().parents[1] / "ops/test-time.py"
 
 
-def invoke(cwd, *args, status=0):
+def invoke(cwd, *args, status=0, workers=1):
     env = dict(os.environ, PRIVATE_TEST_VALUE="never-in-metadata")
     env.pop("PYTEST_ADDOPTS", None)
-    result = subprocess.run([sys.executable, COMMAND, *args], cwd=cwd, text=True, capture_output=True,
+    result = subprocess.run([sys.executable, COMMAND, "-n", str(workers), *args], cwd=cwd, text=True, capture_output=True,
                             env=env)
     assert result.returncode == status, result.stdout + result.stderr
     return result.stdout + result.stderr
@@ -63,6 +63,40 @@ def test_error(unknown_fixture):
     elapsed = sum(r["seconds"] for r in phases)
     assert len(phases) == 6 and f"{elapsed:.3f}s     2  test_example.py::test_cases\n" in replay
     assert "git ×2" in replay and "sleep 0.02s" in replay
+
+
+def test_parallel_selection_phases_costs_and_comparison(tmp_path):
+    (tmp_path / "test_workers.py").write_text("""
+import pytest, subprocess
+
+@pytest.mark.parametrize("n", range(6))
+def test_it(n):
+    subprocess.run(["git", "--version"], check=True)
+    if n == 3:
+        pytest.skip("by design")
+""")
+    root = tmp_path / "records"
+    args = ("--root", root)
+    serial = invoke(tmp_path, *args)
+    assert "concurrency=1" in serial
+    first, = root.iterdir()
+    parallel = invoke(tmp_path, *args, workers=2)
+    assert "concurrency=2" in parallel and "No comparable run" in parallel
+    second, = set(root.iterdir()) - {first}
+    assert "git ×6" in parallel and "5 passed" in parallel and "1 skipped" in parallel
+    assert len(list(ET.parse(second / "results.xml").iter("testcase"))) == 6
+
+    def read(path):
+        return [json.loads(line) for line in (path / "phases.jsonl").read_text().splitlines()]
+
+    selection, *phases = read(second)
+    assert selection == read(first)[0] and len(selection["selected"]) == 6
+    assert {row["worker"] for row in phases} == {"gw0", "gw1"}
+    for node in selection["selected"]:
+        rows = [row for row in phases if row["node"] == node]
+        assert [r["phase"] for r in rows] == ["setup", "call", "teardown"]
+        assert rows[1]["costs"]["git"] == 1
+    assert f"Compared with {second.name}" in invoke(tmp_path, *args, workers=2)
 
 
 def test_interruption_keeps_unstarted_cases(tmp_path):

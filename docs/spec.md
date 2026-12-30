@@ -4946,6 +4946,14 @@ Run the two opt-in browser tests only in their disposable environment.
 Run the ten shared recovery cases only in the recovery check, alongside
 the previous-release upgrade. Keep every other test in the ordinary suite.
 
+Run the ordinary suite with four local pytest workers by default. Workers
+must collect the same test IDs as serial pytest. Count the ten deselections
+once. Keep separate test state, homes and services and the same deadlines.
+Within a pytest run, share the unoptimized Swift clients under the same
+build identity rules as the recovery check. Publish a binary or compiler
+diagnostics once per client, start a fresh process on every launch and
+discard the run's builds on exit.
+
 Require the complete suite and all 11 named recovery passes before tagging
 or publishing. A skip or missing result leaves the checks incomplete.
 If a check fails, fix it through a PR to `main`. Use the fix PR's squash
@@ -6120,7 +6128,7 @@ shape-manipulator/
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief
   ops/launchd/         # plist templates
-  ops/test-time.py     # serial pytest and local timing reports, see docs/test-time.md
+  ops/test-time.py     # parallel or serial pytest and local timing reports, see docs/test-time.md
   macos/               # native status, settings, packet decision and chief app
   tests/
 ```

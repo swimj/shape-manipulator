@@ -1150,6 +1150,7 @@ def test_archive_failure_warns_and_still_closes(instance, codex, monkeypatch, ca
 DESKTOP = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 
 
+@pytest.mark.xdist_group("research")
 @pytest.mark.skipif(not shutil.which("codex"), reason="requires the Codex CLI")
 @pytest.mark.parametrize("runtime", ["codex", pytest.param(str(DESKTOP), marks=pytest.mark.skipif(
     not DESKTOP.exists(), reason="requires the bundled desktop runtime"))])

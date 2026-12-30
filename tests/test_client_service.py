@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import plistlib
-import socket
 import subprocess
 import sys
 import time
@@ -16,6 +15,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from loopback import free_port
 from shape_manipulator import (
     cli, client_service, client_store, config, implementer, launchd, research, upgrade,
 )
@@ -59,9 +59,7 @@ def mini():
 
 @contextmanager
 def running(tmp_path, *, launcher=None):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     (client_store.prepare() / "server.toml").write_text(f'port = {port}\nserve_host = "mini.tail.ts.net"\n')
     bind = client_service.settings()
     with (tmp_path / "logs").open("ab") as log:
