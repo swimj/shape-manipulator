@@ -1840,8 +1840,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   The terminal chief and the chief host run tests, builds, project CLIs, Git reads, diagnostics,
   pipelines and command chains without approval in the required Claude Code sandbox.
   Each launch gives the chief a private `$SM_CHIEF_SCRATCH` checkout of the published
-  commit, or an empty directory without a repo. Use `cd "$SM_CHIEF_SCRATCH" && uv run pytest`
-  for this project. Refreshing `current/` leaves scratch pinned. Scratch, temporary
+  commit, or an empty directory without a repo. For this project's full suite,
+  use `cd "$SM_CHIEF_SCRATCH" && uv run --frozen pytest -n 4 --dist=loadgroup`.
+  Refreshing `current/` leaves scratch pinned. Scratch, temporary
   files and caches last until terminal exit or host shutdown. Resume starts clean.
   Never edit source in scratch, commit or push. Code changes go through approved packets.
   Within the workspace, Bash and Monitor can write and delete files only in `memory/`.
@@ -2070,8 +2071,8 @@ results local. Failure text can include private data.
 Use four local workers on the 12-core mini to leave room for agents and
 the subprocesses that tests start. Change `-n 4` to set the count. Keep
 `--dist=loadgroup` so the live research tests share a worker during the
-process group exit checks. Omit both parallel options for
-a serial run or a single file or node. Keep real deadlines and report failures
+process group exit checks. Omit both pytest options for a serial run or
+a single file or node. Keep real deadlines and report failures
 without automatic reruns.
 
 Keep temporary paths short for Mac sockets. One pytest run shares only
