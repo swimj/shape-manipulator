@@ -1013,6 +1013,14 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE packets SET updated_seq = ? WHERE id = ?", (e.seq, e.subject))
 
 
+@_on("check_in_reply")
+def _check_in_reply(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("""UPDATE packets SET updated_seq=?, handback=json_set(handback,'$.reply',json(?),
+                        '$.after_turn',?)
+                    WHERE id=? AND joined=1 AND state='blocked' AND stop_reason='check_in'""",
+                 (e.seq, _json(e.payload), e.payload.get("previous_turn"), e.subject))
+
+
 @_on("run_handback_requested")
 def _handback_requested(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="blocked", joined=1, blocked_seq=e.seq, reply_deferred=None,

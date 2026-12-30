@@ -568,3 +568,105 @@ def test_preserve_named_branch_across_review(instance, archive_codex, monkeypatc
     result = dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=gh, run_agent=pytest.fail)
     assert "different branch" in result and core._packet(pid)["joined"]
     assert core.store.verify() == []
+
+
+@CODEX
+def test_chief_review_turn(instance, codex_config, tool_calls):
+    _, core = instance
+    pid = approve_review(core)
+    gh = Github()
+    message = "looks good, but move the button\n  to the left"
+    answers = {2: STOP, 4: "Moved left", 5: checkins.SIGNAL}
+    with local_provider(instance, codex_config, tool_calls, lambda n: answers.get(n, "Done")) as controls:
+        requests, progress, release = controls
+        personal = tomlkit.loads(codex_config.read_text())
+        del personal["notify"]
+        codex_config.write_text(tomlkit.dumps(personal))
+        progress.set()
+        release.set()
+        cfg = config.load()
+        home, store = cfg.instance_dir, core.store
+        assert "check-in" in dispatch.dispatch_once(cfg, store, home, cmd=gh)
+        p = core._packet(pid)
+        wt = Path(p["worktree"])
+
+        def adjust():
+            (wt / "layout").write_text("left")
+            return {}
+
+        tool_calls[3] = "list_mcp_resources", adjust
+        with closing(codex_app.AppServer(implementer.app_server_argv(cfg), cwd=wt, env={})) as app:
+            app.initialize()
+            app.request("thread/resume", {"threadId": p["thread_id"]})
+            with pytest.raises(HandleError, match="open in Codex"):
+                core.check_in_reply(CHIEF, pid, message, p["updated_seq"])
+            assert len(requests) == 2 and not store.events(kinds=["check_in_reply"])
+
+        def send(words, answer):
+            check, = core.status(CHIEF, peek=True)["check_ins"]
+            receipt = core.check_in_reply(CHIEF, p["handle"], words, check["review_seq"])
+            assert receipt["status"] == "delivered"
+            wait_for(lambda: core.packet_get(CHIEF, pid, view="current")["check_in_reply"]["status"] == "answered")
+            response = core.packet_get(CHIEF, pid)["check_in_reply"]
+            assert response["client_id"] == receipt["client_id"] and response["turn_id"] == receipt["turn_id"]
+            assert response["message"] == words and response["answer"] == answer
+            assert core._packet(pid)["joined"] and not holds_handoff_lane(store, pid)
+            assert not harvest._harvest_locked(cfg, store, home, gh)[1]
+            with pytest.raises(HandleError, match="changed"):
+                core.check_in_reply(CHIEF, pid, words, check["review_seq"])
+
+        send(message, answers[4])
+        assert any(i.get("role") == "user" and i["content"][0]["text"].startswith(message)
+                   for i in requests[2]["input"])
+        send("Show me again", checkins.SIGNAL)
+        assert git("rev-parse", "HEAD", cwd=wt).strip() == p["start_commit"] and not gh.prs
+        store.rebuild_index()
+        assert not harvest._harvest_locked(cfg, store, home, gh)[1]
+        assert core.handoff_control(CHIEF, pid, "hand_back")["review"] == "queued"
+
+        def deliver():
+            assert (wt / "layout").read_text() == "left"
+            gh.deliver(wt)
+            return {}
+
+        tool_calls[6] = "list_mcp_resources", deliver
+        assert "PR opened" in dispatch.dispatch_once(cfg, store, home, cmd=gh)
+        assert [r["answer"] for r in core.packet_get(CHIEF, pid)["check_in_answers"]] == [answers[4], answers[5]]
+        assert store.verify() == []
+
+
+def test_lost_review_receipt_never_resends_or_approves(review, monkeypatch):
+    cfg, core, pid, gh, turn = review
+    store = core.store
+    turn.update(id="options", items=[])
+    sends = []
+
+    def disconnect(plan, **kwargs):
+        assert kwargs["network_access"] is False and not kwargs.get("inbox")
+        assert plan.reply.before_send() == checkins.REVIEW_ONLY
+        sends.append(plan.task)
+        turn.update(id="accepted", items=[{"type": "userMessage", "clientId": plan.reply.client_id},
+                                         {"type": "agentMessage", "text": checkins.SIGNAL}])
+        raise codex_app.AppServerDisconnected("lost acknowledgement")
+
+    monkeypatch.setattr(agents, "execute_app_thread", disconnect)
+    seq = core._packet(pid)["updated_seq"]
+    with agents.locked(cfg.instance_dir, f"attach-{pid}"), pytest.raises(HandleError, match="busy"):
+        core.check_in_reply(CHIEF, pid, "Try blue", seq)
+    receipt = core.check_in_reply(CHIEF, pid, "Try blue", seq)
+    assert receipt["status"] == "unconfirmed"
+    store.rebuild_index()
+    for _ in range(2):
+        assert not harvest._harvest_locked(cfg, store, cfg.instance_dir, gh)[1]
+    response = core.packet_get(CHIEF, pid)["check_in_reply"]
+    assert response["client_id"] == receipt["client_id"] and response["answer"] == checkins.SIGNAL
+    notice, = chief_digest._outcomes(store.conn, seq, core._packet(pid)["updated_seq"])
+    assert notice.label == "Check-in answered"
+    with pytest.raises(HandleError, match="changed"):
+        core.check_in_reply(CHIEF, pid, "Try blue", seq)
+    assert sends == ["Try blue"]
+    turn.update(id="direct", items=[{"type": "agentMessage", "text": checkins.SIGNAL}])
+    assert harvest._harvest_locked(cfg, store, cfg.instance_dir, gh)[1]
+    with pytest.raises(HandleError, match="paused"):
+        core.check_in_reply(CHIEF, pid, "Too late", core._packet(pid)["updated_seq"])
+    assert store.verify() == []

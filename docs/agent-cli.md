@@ -346,7 +346,10 @@ as hands-on even at capacity. Replay uses the events alone.
 **Joining from the Codex desktop or phone app**
 
 For a check-in, follow the `codex://threads/<id>` link on the mini. No terminal
-or detach step is needed. A joined hand-off can also return with
+or detach step is needed. Alternatively, close the thread and ask Chief to
+pass on your words. Chief can confirm delivery and show the answer. The agent
+can edit the checkout offline and waits for your separate approval. If you
+keep the thread open in Codex, reply there directly. A joined hand-off can also return with
 `sm -i <project> hand-back <handle>`. Keep attached work with Justin.
 For a terminal transfer to the app, use these steps.
 

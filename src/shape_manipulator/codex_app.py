@@ -59,6 +59,7 @@ class ReplyTurn:
     output_schema: dict[str, Any] | None = None
     read_only: bool = False
     handback: bool = False
+    check_in: bool = False
 
 
 class AppServerError(RuntimeError):
@@ -271,10 +272,12 @@ def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
     last = turns[0]
     if any(i.get("type") == "userMessage" and i.get("clientId") == reply.client_id for i in last["items"]):
         return last
-    if reply.handback:
+    if reply.handback or reply.check_in:
         from .checkins import completed
 
         if last["id"] != reply.blocked_turn_id or not completed(last):
+            if reply.check_in:
+                raise AppServerError("The check-in changed or is busy. Check the thread in Codex.")
             raise AppServerError("The last completed turn changed since hand-back. Continue in Codex and signal again.")
     # Legacy blocked runs had one initial turn and did not record its id.
     at_question = last["id"] == reply.blocked_turn_id if reply.blocked_turn_id else len(turns) == 1
@@ -375,7 +378,7 @@ def run_thread(
 
     def read_message(item: dict) -> None:
         if item.get("type") in ("agentMessage", "agent_message"):
-            if schema is None or item.get("phase") in (None, "final_answer"):
+            if (schema is None and not (reply and reply.check_in)) or item.get("phase") in (None, "final_answer"):
                 result.text = str(item.get("text") or "")
 
     steering_open = False
@@ -400,7 +403,7 @@ def run_thread(
             }
             if reply:
                 options.update(threadId=reply.thread_id, excludeTurns=True)
-            if reply and reply.handback:
+            if reply and (reply.handback or reply.check_in):
                 thread = server.request("thread/read", {"threadId": reply.thread_id, "includeTurns": False})["thread"]
                 if thread.get("id") != reply.thread_id or thread.get("cwd") != str(cwd):
                     raise AppServerError("The recorded Codex thread or checkout has changed")
@@ -408,10 +411,10 @@ def run_thread(
             response, connection = _open_thread(server, method, options, log, resources, inbox)
             if reply and response.get("thread", {}).get("id") != reply.thread_id:
                 raise AppServerError("app-server resumed a different thread")
-            if reply and reply.handback:
+            if reply and (reply.handback or reply.check_in):
                 sandbox = response.get("sandbox") or {}
                 if (response.get("cwd") != str(cwd) or response.get("approvalPolicy") != "never"
-                        or sandbox.get("type") != "workspaceWrite" or sandbox.get("networkAccess") is not True
+                        or sandbox.get("type") != "workspaceWrite" or sandbox.get("networkAccess") is not reply.handback
                         or set(sandbox.get("writableRoots", ())) != set(config["sandbox_workspace_write"]["writable_roots"])):
                     raise AppServerError("Codex did not restore the hand-off checkout and permissions")
         result.thread_id = response["thread"]["id"]
@@ -540,7 +543,7 @@ def run_thread(
         result.text = result.text or str(exc)
     except AppServerError as exc:
         activity.error(str(exc))
-        if reply and reply.handback and not result.turn_id:
+        if reply and (reply.handback or reply.check_in) and not result.turn_id:
             raise
         result.text = result.text or str(exc)
     finally:

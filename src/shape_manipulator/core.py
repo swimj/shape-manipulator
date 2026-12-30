@@ -795,7 +795,10 @@ class Core:
         stage = (p.get("handback") or {}).get("stage")
         if stage not in ("queued", "user", "running"):
             return {}
-        return {"review": stage, **checkins.details(p, self.project.get("name") or self._settings().name)}
+        info = checkins.details(p, self.project.get("name") or self._settings().name)
+        if p.get("stop_reason") == "check_in":
+            info.update(review_seq=p["updated_seq"], check_in_reply=p["handback"].get("reply"))
+        return {"review": stage, **info}
 
     def _summary(self, p: dict[str, Any], cfg: Config | None = None) -> dict[str, Any]:
         keys = (
@@ -1964,6 +1967,12 @@ class Core:
         if view == "current":
             return self._current_packet(p)
         p.update(self._review(p))
+        if caller.role == "chief":
+            exchanges = self.store.query("""SELECT payload FROM events WHERE subject=? AND kind='check_in_reply'
+                                            AND json_extract(payload,'$.status') IN ('answered','failed')
+                                            ORDER BY seq""", (p["id"],))
+            if exchanges:
+                p["check_in_answers"] = [json.loads(row["payload"]) for row in exchanges]
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["pr_feedback"] = _rows(self.store.query(FEEDBACK_HISTORY + " AND f.subject=? ORDER BY f.seq", (p["id"],)))
         p["steers"] = packet_steers(self.store, p["id"])
@@ -2117,6 +2126,25 @@ class Core:
             ev = self.store.append("packet_dismissed", actor=caller.actor, subject=p["id"], ts=utc_iso(self.clock()),
                                    payload={"note": note})
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "dismissed", "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def check_in_reply(self, caller: Caller, id: str, message: str, review_seq: int) -> dict:
+        """One review turn, without returning ownership to dispatch."""
+        from . import codex_app
+        from .dispatch import CommandError
+
+        _nonempty(message, "message")
+        p = self._packet(id)
+        _require(checkins.eligible(p) and p["joined"] and p["state"] == "blocked"
+                 and p["stop_reason"] == "check_in" and (p["handback"] or {}).get("stage") == "user"
+                 and not p["restack_job"] and not p["landing"], "Requires a paused Codex hand-off check-in")
+        _require(review_seq == p["updated_seq"], "Check-in changed. Check packet_get for delivery before trying again.")
+        try:
+            return checkins.reply(self._settings(), self.store, p, message, caller.actor)
+        except LockBusy as exc:
+            raise HandleError("The thread is open or busy. Close it in Codex first. Nothing sent.") from exc
+        except (codex_app.AppServerError, CommandError, OSError, ValueError) as exc:
+            raise HandleError(str(exc)) from exc
 
     @handle("chief", writes=True)
     def handoff_control(self, caller: Caller, id: str, action: str) -> dict:

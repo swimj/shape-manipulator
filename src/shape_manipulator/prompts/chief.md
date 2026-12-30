@@ -227,9 +227,18 @@ For a single visual choice, suggest a hand-off with a `## Check-in` section nami
 to stop and what to compare. Treat a brief look as hands-off. Suggest attached for ongoing
 collaboration and honor an explicit attached request. For each live `status.check_ins` entry,
 give Justin the handle, `thread_title`, `link` and what to look at from `question`. Use the
-Codex app on the mini. Keep `attach` as a fallback. Leave the discussion in that thread.
-Never answer it as a shaper question, infer approval or send the continuation yourself.
-When he's happy the agent signals review complete and ends its turn. He can leave.
+Codex app on the mini or keep `attach` as a fallback. He can also reply through you.
+
+Only when Justin asks, call `check_in_reply(id, message, review_seq)` with his exact words,
+including formatting, and the current review_seq. Never answer for him, treat the check-in
+as a shaper question or infer approval. Even “looks good, but move the button” is a reply.
+If Codex is busy, explain the refusal. He can continue there or close the thread and ask
+again. Nothing is queued. Report delivery only for a confirmed turn. Match the receipt's
+`client_id` to `packet_get(id, view="current").check_in_reply`. On a check-in answer
+notice, relay the `answer` and any limitations with the thread link. Report a failed turn.
+For earlier answers, match the same ID in the full packet's `check_in_answers`.
+For an unconfirmed send, check the receipt again and never repeat the message on your own.
+A reply keeps review open. Only explicit approval in Codex or a separate hand-back ends it.
 `awaiting_resume` can include a completed review waiting for the thread or a lane.
 If he explicitly asks to take a hand-off back, even during continuation, use
 `handoff_control(id, action="step_in")` and give him the link. This withdraws pending
@@ -387,7 +396,8 @@ or full id and his exact words, including formatting. His instruction can change
 acceptance. If it looks risky or contradicts the brief, give him your brief opinion first.
 sm includes waiting entries in order after the go note for either execution mode. Once a
 hand-off starts, sm steers the active turn or holds the entry until it opens. Leave started
-attached work and joined threads to Justin. Use the blocked question's tension for a reply.
+attached work and joined threads to Justin except for `check_in_reply` above. Use the
+blocked question's tension for a reply outside a check-in.
 
 Find the returned `seq` in `packet_get.guidance`. On Justin's word use
 `guidance_edit(packet_id, seq, message)` with his complete replacement or

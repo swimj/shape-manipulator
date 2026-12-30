@@ -842,7 +842,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_retried, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
-| dispatch | packet_route_waiting, packet_checkout_waiting, packet_queued, run_started, run_resumed, run_joined, run_handback_requested, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), Chief (run_joined, run_blocked), Codex review or Justin (run_handback_requested), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, terminal, `human:app`, harvester or `system:landing` for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
+| dispatch | packet_route_waiting, packet_checkout_waiting, packet_queued, run_started, run_resumed, run_joined, run_handback_requested, check_in_reply, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), Chief (run_joined, run_blocked), Codex review or Justin (run_handback_requested), Chief and Codex review (check_in_reply), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, terminal, `human:app`, harvester or `system:landing` for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
 | completion | packet_merged, completion_recorded | dispatcher or harvester for the merge, completion worker with harvester actor for the record |
 | checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
@@ -2439,8 +2439,29 @@ become a shaper question or answer. Leave the thread, checkout and any
 PR with Justin. Suppress discovery, linking, landing, restacking, feedback,
 automatic fixes, steering and archiving during review.
 
-Justin discusses and adjusts the options in Codex. When he says he's
-happy the agent ends with exactly `SM_REVIEW_COMPLETE` as its final reply.
+Justin can discuss the options directly in Codex or ask Chief to pass on his
+exact words with `check_in_reply(id, message, review_seq)`. Only a joined,
+blocked Codex hand-off at a check-in accepts this. Use the current
+`review_seq` from `status.check_ins` or `packet_get`. Acquire the terminal,
+thread, join and implementer locks and the Codex writer now. Refuse a busy
+or open thread without queueing. Verify the registered checkout and thread,
+last completed turn, recorded Git roots, offline workspace and approval
+policy before sending. Append review instructions after Justin's words.
+Answer or adjust the checkout and stop again without committing, pushing
+or opening a PR. Explain any limits and keep permissions unchanged.
+
+Record `check_in_reply` with the previous turn and a fresh client message ID
+before sending, invalidating the old review_seq. Return `delivered` with the
+turn ID on acceptance. Leave uncertain delivery `unconfirmed`. Never retry
+automatically. Harvest can recover a matching receipt from the latest turn.
+Keep the check-in joined and visible throughout. Chief gets an update when
+the turn finishes and matches `client_id` to the latest `check_in_reply` in
+packet_get or status for the answer or failure. The full packet_get keeps
+`check_in_answers` for Chief after hand-back. Ignore the review completion
+signal from this turn, even after lost acknowledgement or replay.
+
+When Justin explicitly approves in Codex, the agent ends with exactly
+`SM_REVIEW_COMPLETE` as its final reply.
 It leaves the changes in place. Justin can leave without detaching. Harvest
 reads the newest turn directly from the recorded thread with
 `thread/turns/list`. Accept only the final assistant message of a new
@@ -2901,7 +2922,7 @@ on the run. Both the saved kickoff and the first turn use that message. Adds,
 edits and withdrawals take the same SQLite write lock. Once run start commits,
 kickoff entries are locked. A new entry for an unjoined Codex hand-off becomes
 a steer. A started attached packet or a thread Justin has joined directs him to
-the thread. A blocked hand-off uses its tension and reply. An open or merged hand-off PR
+the thread. Use `check_in_reply` at a check-in. Other blocked hand-offs use their tension and reply. An open or merged hand-off PR
 uses `pr_feedback`. Other refusals explain why delivery is unavailable.
 
 `kickoff_guidance_status` records the send attempt and its result. Codex confirms
@@ -3379,6 +3400,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `packet_decide(id, decision, note?, execution?, implementer?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_settings(id, implementer)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred packet in either execution mode before go. |
 | `packet_prioritize(id, urgent?, before?, run_next?)` | chief | On Justin’s word, use one option. “Run next” means `run_next=true` for first place among ordinary approvals. “Urgent” or “right now” means `urgent=true` for an independent start. Clear with `urgent=false`. Use `before` to move without changing urgency. Both packets in a move must be approved and unstarted. Returns the ordered queue with handles, titles, urgency and any waiting parent. |
+| `check_in_reply(id, message, review_seq)` | chief | Pass Justin’s exact words during a Codex check-in. Return a receipt and keep review open. |
 | `handoff_control(id, action)` | chief | On Justin's explicit word, `step_in` to a live Codex hand-off or `hand_back` after review. Return the thread link or queue state. |
 | `packet_shelve(id, reason, place?)` | chief | On Justin’s explicit word shelve started attached work or a joined hand-off, with an optional reminder at a later stage or after the arc. Return the attach command and PR warnings |
 | `packet_move_shelved(id, place)` | chief | Change the reminder on Justin’s word. Use null for no place |

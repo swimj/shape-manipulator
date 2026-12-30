@@ -771,6 +771,12 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "packet_dismiss", id=id, note=note)
 
     @registry.add_tool
+    async def check_in_reply(ctx: Context, id: str, message: str, review_seq: int) -> dict:
+        """Pass Justin's exact words at a paused check-in. Use review_seq from status.check_ins or
+        packet_get. Never approves. Match client_id to packet_get.check_in_reply for the answer. [chief]"""
+        return await call(ctx, "check_in_reply", id=id, message=message, review_seq=review_seq)
+
+    @registry.add_tool
     async def handoff_control(ctx: Context, id: str, action: str) -> dict[str, Any]:
         """Only on Justin's explicit request. step_in returns a live hand-off to him in Codex.
         hand_back queues a continuation after review. Never infer this from a question or PR. [chief]"""
