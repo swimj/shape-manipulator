@@ -45,6 +45,55 @@ Plain HTTP works only on `127.0.0.1` or `[::1]`.
 Return uncompressed UTF-8 text or JSON within 64 KiB and 10 seconds.
 Deploy the route through the project's usual process after merge.
 
+### Report a hosted deployment
+
+Reserve the ordinary diagnostic name `deployment` for a read-only snapshot
+of the hosted app. No extra declaration keys or parameters are needed.
+
+```toml
+[deployment]
+purpose = "Report running versions, schema and health"
+when = "Before suggesting an update or checking a merged change"
+url = "/diagnostics/deployment"
+credential = "metrics"
+```
+
+Serve version 1 as a JSON object. Report the code actually running in each
+part, including any worker that can lag behind the web service.
+
+```json
+{"version": 1, "healthy": true, "schema": "006_dev_reports",
+ "components": [{"name": "web", "commit": "<full 40-character sha>", "healthy": true,
+   "deployed_at": "2026-12-29T10:00:00Z", "started_at": "2026-12-29T10:00:05Z"}]}
+```
+
+- Return 1–16 components. Each needs a unique `name` and a `commit`.
+  Start names with an ASCII letter or digit and use only those characters,
+  dots, hyphens and underscores, up to 64 characters.
+- Use a full 40-digit hexadecimal Git SHA. Use booleans for health,
+  ISO 8601 timestamps with seconds and a time zone for the two times,
+  and a nonblank printable string up to 128 characters for the schema.
+  Use JSON null for any unknown commit, health, time or schema.
+  sm ignores extra fields. Keep addresses and secrets out of all fields.
+
+Chief can ask `deployment_status()` for a fresh check or
+`deployment_status(id="k7")` about one merged packet. Each new check
+first fetches the base, then uses the ordinary approvals and HTTP limits.
+A packet is live when every component includes every PR merge commit by Git
+ancestry. Health is independent. A running version can be unhealthy.
+
+The overview gives `waiting_total` and `unknown_total`. Its `packets` list
+contains both groups, newest recorded merges first. Pass `next_after` as
+`after` to continue the same check without another app request.
+A missing or unverifiable commit, including a version off the fetched base,
+leaves coverage unknown. Check the component details and the packet reason.
+
+If a check fails, `state` is `unknown`. Any `last_success` is a dated
+observation from an earlier check. sm keeps only the validated app fields,
+check time and fetched base SHA in a private instance file. It never polls
+for deployments. You can still use `diagnostic_call(endpoint="deployment")`
+directly, even if the route serves a different response format.
+
 ## 2. Justin approves access on the mini
 
 Use `chief_refresh` to fetch the merged base. Review the declaration with Justin.

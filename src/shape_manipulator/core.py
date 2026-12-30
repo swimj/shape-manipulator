@@ -1040,6 +1040,15 @@ class Core:
         except diagnostics.DiagnosticError as exc:
             raise HandleError(str(exc)) from None
 
+    @handle("chief")
+    def deployment_status(self, caller: Caller, id: str | None = None) -> dict:
+        from . import deployment
+
+        packet = self._packet(id, current=True) if id is not None else None
+        if packet:
+            _require(packet["state"] == "merged", "Expected a merged packet")
+        return deployment.check(self.instance_dir, self.store, packet["id"] if packet else None)
+
     @contextmanager
     def _service(self, caller: Caller):
         from .service import Service
