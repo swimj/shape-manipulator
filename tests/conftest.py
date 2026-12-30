@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+DESELECTED = pytest.StashKey[int]()
+
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
@@ -39,12 +41,13 @@ def pytest_deselected(items):
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node, error):
-    if not error and node.workerinput["workerid"] == "gw0":
-        count = node.workeroutput.get("sm_deselected")
-        reporter = node.config.pluginmanager.getplugin("terminalreporter")
-        if count and reporter:
-            reporter.ensure_newline()
-            reporter.write_line(f"{count} deselected")
+    if not error:
+        node.config.stash[DESELECTED] = node.workeroutput.get("sm_deselected", 0)
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if count := config.stash.get(DESELECTED, 0):
+        terminalreporter.write_line(f"{count} deselected")
 
 
 @pytest.fixture(autouse=True)

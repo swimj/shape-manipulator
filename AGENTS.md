@@ -1973,7 +1973,7 @@ or waive a hand check.
    ```sh
    unset PYTEST_ADDOPTS
    uv run --frozen playwright install chromium --only-shell
-   uv run --frozen pytest -q -rs -n 4 --maxschedchunk=1 --ignore=tests/test_browser_mini.py \
+   uv run --frozen pytest -q -rs -n 4 --dist=loadgroup --ignore=tests/test_browser_mini.py \
      --deselect=tests/test_mac_recovery.py::test_mac_sleep_wake \
      --deselect=tests/test_mac_recovery.py::test_mac_buffered_streams \
      --deselect=tests/test_mac_recovery.py::test_mac_work_during_silent_stream \
@@ -2068,8 +2068,9 @@ with a writable private folder outside the repo in an agent sandbox. Keep raw
 results local. Failure text can include private data.
 
 Use four local workers on the 12-core mini to leave room for agents and
-the subprocesses that tests start. Change `-n 4` to set the count. Small
-batches spread long tests across workers. Omit both parallel options for
+the subprocesses that tests start. Change `-n 4` to set the count. Keep
+`--dist=loadgroup` so the live research tests share a worker during the
+process group exit checks. Omit both parallel options for
 a serial run or a single file or node. Keep real deadlines and report failures
 without automatic reruns.
 
@@ -2082,7 +2083,7 @@ and wait for service readiness before sending input that requires a connection.
 
 ```bash
 uv sync                          # install deps (Python 3.12)
-uv run --frozen pytest -n 4 --maxschedchunk=1  # full suite
+uv run --frozen pytest -n 4 --dist=loadgroup  # full suite
 uv run --frozen pytest tests/test_core.py      # one file, or append ::test_name
 uv run --frozen pytest tests/mac_recovery_check.py  # test the release runner itself
 uv run --frozen python ops/test-time.py        # full suite, four workers, local record

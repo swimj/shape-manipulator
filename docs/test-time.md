@@ -4,11 +4,12 @@
 
 From the checkout, use the same four workers for a plain or recorded full run.
 The mini has 12 cores. Allow for the compilers, browsers and services each
-worker starts and other agents on the machine. Keep batches small so a
-worker can take more work while another waits for a stream timeout.
+worker starts and other agents on the machine. Keep `--dist=loadgroup`
+so the live research sessions run on one worker. Other workers can take
+individual tests while a stream waits for a timeout.
 
 ```sh
-uv run --frozen pytest -n 4 --maxschedchunk=1
+uv run --frozen pytest -n 4 --dist=loadgroup
 uv run --frozen python ops/test-time.py --environment mini
 ```
 

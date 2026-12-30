@@ -73,7 +73,7 @@ def run(args):
     meta["record"] = path.name
     options = ["-q", "--tb=short", *args.tests]
     if args.workers > 1:
-        options.extend(["-n", str(args.workers), "--maxschedchunk=1"])
+        options.extend(["-n", str(args.workers), "--dist=loadgroup"])
     try:
         path.mkdir(mode=0o700, parents=True)
         save(path, meta)
