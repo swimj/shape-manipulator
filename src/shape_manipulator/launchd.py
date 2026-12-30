@@ -123,7 +123,7 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
         result[label] = plistlib.dumps(job)
     if cfg.service_runbook:
         root = home / "service"
-        label = job_label(home, role)
+        label = job_label(home, "service")
         log = str(root / "logs" / "service.log")
         result[label] = plistlib.dumps({
             "Label": label,

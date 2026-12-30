@@ -677,7 +677,8 @@ def from_document(path: Path, data: dict) -> Config:
     validate_handoff_lanes(policy.get("handoff_lanes", DEFAULT_POLICY["handoff_lanes"]), merge_policy)
     for key in ("light_implementers", "lesson_issue_repo", "reviewer_agent", "reviewer_model", "reviewer_effort"):
         policy.pop(key, None)
-    data.get("agents", {}).pop("reviewer", None)
+    commands = dict(data.get("agents", {}))
+    commands.pop("reviewer", None)
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
     if old_interval != 3:
@@ -692,8 +693,8 @@ def from_document(path: Path, data: dict) -> Config:
         browser=validate_browser(data["browser"]) if "browser" in data else None,
         diagnostics=validate_diagnostics(data["diagnostics"]) if "diagnostics" in data else None,
         policy=_policy_defaults(policy) | policy, saved_policy=dict(data.get("policy", {})),
-        agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
-        custom_commands=set(data.get("agents", {})),
+        agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **commands},
+        custom_commands=set(commands),
         implementer=dict(data.get("implementer", {})),
     )
     for role in ROLE_DEFAULTS:
