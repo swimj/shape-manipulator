@@ -1,16 +1,25 @@
 # Where test time goes
 
-Jump to [findings and suggested experiments](#findings-on-29-december-2026).
-
 ## Run and replay
 
-From the checkout, run the serial suite on the mini with
+From the checkout, use the same four workers for a plain or recorded full run.
+The mini has 12 cores. Allow for the compilers, browsers and services each
+worker starts and other agents on the machine. Keep batches small so a
+worker can take more work while another waits for a stream timeout.
 
 ```sh
+uv run --frozen pytest -n 4 --maxschedchunk=1
 uv run --frozen python ops/test-time.py --environment mini
 ```
 
-Append pytest paths or node IDs for a partial run. The command prints the
+Change `-n` to adjust either command. For an individual timing comparison
+use `uv run --frozen python ops/test-time.py --environment mini -n 1`.
+Explicit paths or node IDs default to serial timing. Plain `uv run --frozen
+pytest tests/test_core.py` also starts no workers. Leave parallel options
+out of `PYTEST_ADDOPTS` and pytest configuration. The Mac recovery runner
+disables third-party plugins.
+
+The timing command prints the
 record directory at startup and returns pytest’s exit status. If it cannot
 open the destination, it warns and runs plain pytest. Use the same command
 with `--report DIR` to read a saved record or `--report results.xml` for
@@ -40,23 +49,30 @@ Each directory stands alone. Its name and retention policy are local choices.
   `github` in Actions, `sandbox` in Codex’s sandbox and `local` elsewhere.
   No environment dump, arguments or credentials go in the description.
 * Optional `phases.jsonl` supplies pytest’s selected node IDs and one row
-  per phase with node ID, outcome, seconds and cost counters. Replay prefers
+  per phase with node ID, worker, outcome, seconds and cost counters. The
+  controller records one collection. xdist checks that all workers agree.
+  Each worker attaches local counts to the phase report before sending
+  it to the controller, the only writer. Replay prefers
   these precise timings to XML’s rounded totals. An interrupt leaves the
   selection and completed phases readable even if XML never closed.
 
-Wall time covers pytest including collection and reporting. Timed case totals
-sum setup, call and teardown. Shared fixtures accrue to the case that runs
-them. Bracketed parameters roll up under their test in its file and class.
+Wall time covers pytest including worker startup, collection and reporting.
+Timed case totals sum setup, call and teardown across workers. They include
+overlap and waits for shared builds. Shared fixtures accrue to the case
+that runs them. Bracketed parameters roll up under their test in its file and class.
 Process counts include attempted Git, Swift, other subprocess and synchronous
 Playwright browser launches. CPython monitoring times normal returns from
 `subprocess.run` and `Popen.wait` and counts seconds requested directly by
 test functions via `time.sleep`. Waits can overlap commands and threads.
-Swift launches include interpretation and compilation. Child internals,
+Swift counts include `swift` and `swiftc`. Launches of the resulting test
+binary count as other processes. Child internals,
 helper sleeps and async waits are outside these counters.
 
 The comparison uses the latest earlier finished sibling with matching
 project, runner, machine, environment, concurrency, coverage and non-passing
-cases. A full run compares with the full suite even when tests were added.
+cases. Serial pytest and pytest-xdist are separate runners. The worker
+count comes from the actual xdist session. A full run compares with the
+full suite even when tests were added.
 Explicit selections, deselection and `PYTEST_ADDOPTS` mark a run partial,
 keyed by a digest of the selected IDs. Interruptions cannot be baselines.
 Use different environment labels for materially different toolchains.
