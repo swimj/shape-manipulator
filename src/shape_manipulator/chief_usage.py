@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import agents, chief_copy, chief_uploads, config, inspection
-from .chief_measurements import Measurements
 from .ids import new_id
 from .store import Store
 
@@ -158,11 +157,7 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
         boot = json.loads(entry[0])
         if boot.get("role_settings") and boot["running_session_check"]["status"] != "running":
             launches.append((datetime.fromisoformat(boot["launched_at"]), boot["role_settings"]))
-    # On upgrade the usage cursor can already be at EOF. Backfill only the
-    # measurements before that offset, leaving the interval and receipts alone.
-    measurements = None if subject else Measurements(store, cfg, path)
-    offset = min(start, measurements.offset) if measurements else start
-    initial = offset
+    initial = offset = start
     stream.seek(offset)
     pending = {}
     delta = UsageDelta(store, pending)
@@ -182,9 +177,7 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
         line_offset = offset
         offset += len(raw)
         stamp = _timestamp(row)
-        if measurements and line_offset >= measurements.offset:
-            measurements.observe(row, line_offset, stamp)
-        if line_offset < start or row.get("type") not in ("assistant", "user"):
+        if row.get("type") not in ("assistant", "user"):
             continue
         cwd = Path(row["cwd"]) if isinstance(row.get("cwd"), str) else launch_cwd
         if owner is None:
@@ -220,10 +213,6 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
     if offset == initial:
         return 0
     with store.transaction() as conn:
-        if measurements and offset > measurements.offset:
-            measurements.save(offset)
-        if offset <= start:
-            return 0
         if delta.receipts:
             batches.append((settings, delta, start, offset, first, last))
         for settings, delta, start, end, first, last in batches:

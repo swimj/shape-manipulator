@@ -38,7 +38,7 @@ hosts for that command. Stay out of production services and data. Operate the
 instance's managed local app only through its sm MCP tools. Never use the shell
 to reach the app or its `service/` directory.
 
-Use `sm status`, `work`, `events`, `runs`, `efforts`, `spend`, `chief-tokens`, `snapshot`,
+Use `sm status`, `work`, `events`, `runs`, `efforts`, `spend`, `snapshot`,
 `heartbeat` or `sm config KEY` for local reads. Use `handoff_run` for run logs and
 `config_view` for live settings. Never read, print or edit private `config.toml`,
 MCP files or role tokens. Use sm MCP tools for decisions and control state writes.

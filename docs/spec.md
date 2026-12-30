@@ -850,7 +850,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief or sync for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_integrated, lesson_dropped | chief |
 | request | shape_requested, compact_requested | chief on explicit request |
-| run | run_recorded, chief_context_measured, chief_limit_changed | headless runners at exit, the hourly chief usage recorder and interactive chief clients observing Claude limits |
+| run | run_recorded | headless runners at exit and the hourly chief usage recorder |
 
 ### The derived index
 
@@ -884,12 +884,11 @@ The projector applies each event to the index tables in the same transaction as 
 - **pending_deltas** holds wiki input keyed by completion sequence. A merge awaiting its summary contributes no delta.
 - **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Role runs include the agent, model and effort when recorded. Chief runs also carry a code-read count. Implementer runs carry the base commit and context version when recorded.
 - **chief_usage_receipts** stores the token counts already recorded for each Claude response ID and the IDs of code-reading tool calls. Replay rebuilds these from chief run events.
-- **chief_context** stores main chief transcript measurements in first-observed order, keyed by kind and ID. See [Chief context and cost](#chief-context-and-cost).
 
 Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
 `chief_catchups`, `chief_action_cursors` and `chief_notice_receipts` track [chief delivery](#chief-catch-up) by conversation UUID.
 `shaper_intake_reads` pairs a shaping snapshot's event sequence with its intake creation-time cutoff.
-`run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. `chief_context_cursors` holds the measurement offset, chief agent setting and whether a call has appeared for each opaque transcript ID. The recorder commits the cursors and events in one SQLite transaction.
+`run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. The recorder commits the cursor and events in one SQLite transaction.
 
 ### Project arc
 
@@ -4911,122 +4910,6 @@ The size table replays the log through each period end. It pairs spend with wiki
 bytes, open and held intake, packets outside the merged, rejected, abandoned and dismissed states, and open tensions.
 Ratios show USD per KiB or per entry.
 
-### Chief context and cost
-
-`sm -i <project> chief-tokens --days 30` reads the main chief’s recorded measurements
-for UTC calendar days through today. The chief can run it in the shell. The default
-is 30 days. Add `--calls` for the complete call timeline or `--json` for all results,
-tools, calls, boundaries and limit changes. The command opens the database read-only.
-The hourly `sm record-chief` pass collects transcript measurements. Run it in Terminal
-to refresh those immediately. Only live chief clients supply limit readings.
-Investigator runs contribute to `spend` and `runs` separately and stay outside `chief-tokens`.
-
-- Use the transcript timestamp of the first response block and the reported model.
-  Count one call per response ID. Keep the maximum observed value for each usage
-  counter across provisional blocks. Total input tokens include uncached input,
-  cache reads and cache writes. Show output, five-minute writes and one-hour writes
-  separately. Derive a missing write bucket only when the total and other bucket
-  establish it or the total is zero. Use the chief price table for estimated USD.
-- Show the median and nearest-rank p90 across measured calls. Cache hit share divides
-  total reads by total input for those calls. Average estimated cost over priced
-  calls. Give both sample sizes. Mark missing values unknown (JSON null). Use
-  transcript time for the window, falling back to the next call for an undated
-  result or boundary. Count records with no usable date separately.
-- Rank the ten largest results and ten tools with the most measured bytes. Pair
-  each user message’s `tool_result` with its `tool_use` by ID and with the next
-  distinct response in that session before a boundary. Count UTF-8 bytes of the
-  delivered text and decoded bytes of base64 blocks. Count the preview when Claude
-  Code persists a large output. Ignore raw `toolUseResult`, saved files and message
-  wrappers. Use the length of a returned JSON array or a recognized collection
-  such as `items`, `result` or `events` when available. Keep byte counts independent
-  of token accounting.
-- Show session starts and `compact_boundary` entries with their timestamp, recorded
-  manual or automatic trigger and actual adjacent calls’ total input. A pre-lookup
-  size requires a first call with no intervening result. Record the summary message’s
-  byte size when present. Claude Code does not itemize instruction, tool definition
-  or summary tokens. List the tools and sizes feeding the next two calls and mark
-  rapid refill when either input rises at least 20,000 tokens from the first
-  post-compaction call.
-- Label **likely expiry** when consecutive calls on the same model and side of a
-  boundary lose cached input and the new writes cover the loss. Compare the previous
-  reads plus writes with current reads. Require an hour between calls, or five
-  minutes when the previous writes were five-minute only or their five-minute
-  portion covers the loss. Report the gap, estimated cost of all writes and estimated
-  call cost. The transcript cannot prove the cause of a miss or isolate the cost of
-  rewriting old content from the cost of adding new content.
-- Summarize likely expiries with **at least 20,000 tokens written** for each UTC
-  day with calls and the whole range. This cutoff separates small partial writes
-  from large rewrites in the recorded measurements. Count smaller expiries separately
-  and keep every expiry in the timeline. Show totals together and by gap, from five
-  minutes up to but excluding one hour, and one hour or more. For each group give
-  the call count, all tokens written, their estimated cost and its share of the
-  estimated cost of all main chief calls in that period. Count unpriced calls and
-  writes. A missing estimate makes the affected sum and share unknown. A zero
-  denominator also gives an unknown share.
-- Show a **cache lifetime switch** when consecutive calls in one session on the
-  same model and side of a compaction write exclusively at opposite lifetimes.
-  Mixed, absent or unknown writes establish no switch. Flag a likely second write
-  when the calls are at most ten seconds apart and their written portions overlap
-  by at least 20,000 tokens, treating each write as starting after the tokens read.
-  Show the second call’s write tokens and estimated write cost. A rapid second
-  write does not count as an expiry. The transcript cannot explain a switch.
-  Compare calls before filtering by date and attribute each event to the later call.
-  JSON includes `rewrites.range`, `rewrites.daily`, the thresholds and each call’s
-  `cache_lifetime` and `lifetime_switch`, including any `second_write`.
-
-On first collection read each surviving main transcript from byte zero, including
-the part before its usage cursor. Only the suffix past that cursor can add usage
-to `runs`. Save up to 250 measurements per `chief_context_measured` event. Keep
-identifiers, names, timestamps, triggers, counts and sizes only. Replay by response,
-tool use, result and boundary IDs preserves the first position of a corrected
-response. Copied history contributes no duplicate observations. Recording the
-events and advancing both cursors is atomic per file. Measurements survive Claude
-Code pruning and index rebuilds.
-
-#### Claude usage limits
-
-Only a running interactive chief can supply a reading. The terminal launch sets a
-silent [status line command](https://code.claude.com/docs/en/statusline) in its own
-`--settings`. After a subscription response, `rate_limits` can supply five-hour and
-seven-day percentages and Unix reset times. The hosted chief consumes
-[Python SDK RateLimitEvent](https://code.claude.com/docs/en/agent-sdk/python#ratelimitevent)
-for the authenticated session. Keep the representative window, status, utilization
-as a percentage, reset, overage status and overage reset when available. Also accept
-known windows from `unifiedWindows` and a Boolean `isUsingOverage` when Claude Code
-supplies them. Only this explicit flag establishes whether usage credits are in use.
-Overage availability alone leaves credit use unknown.
-
-Append `chief_limit_changed` to the run ledger with UTC observation time and
-`terminal` or `hosted` as subject. Keep the first reading from each client and
-changes to supplied windows, statuses, resets, credit use or percentage bands
-(below 80%, 80% to below 100%, full). Keep actual percentages at those observations.
-After one hour, another observation can establish the same state again if its
-resets are still in the future. No polling or historical collection. Keep only the
-named fields and recognized values. Never consult credentials, account details
-or message content for limits. Discard malformed input and tolerate missing fields.
-Check for repeats with an indexed read and again inside the append transaction.
-Limit SQLite lock waits to 50 ms, serialize hosted writes off the message loop
-and skip failed recordings silently. Read these events directly from the log.
-
-Match a call to the latest reading at or before its transcript time from the same
-client in this instance (`cli` or `sdk-py`). Stop at the next change, the earliest
-reported reset or one hour after observation, whichever comes first. Use fresh
-evidence across midnight. Missing client information, gaps and earlier history
-are unknown. A reading arriving after a call cannot classify that call.
-
-- Count a full or rejected subscription window, a rejected subscription status
-  or reported credit use as **at limit**. An SDK allowance or warning, or both
-  subscription windows below 100%, establishes **not at limit** in the absence
-  of stronger evidence. Mark 80% or more below full and `allowed_warning` as near.
-  Treat unfamiliar statuses and insufficient evidence as **unknown**.
-- Interleave readings with calls by UTC time. Include the client, validity end,
-  window details and reported overage information. Show the matched limit state
-  on lifetime switches and likely expiries. Count large rewrites by state for
-  each day and the range. Coincidence does not establish a cause.
-- JSON includes the rules and any reading carried into the range in `limits`,
-  `kind="limit"` timeline rows with `valid_until`, call and reading `limit_state`
-  and `near_limit`, and `by_limit` counts in `rewrites.range` and each daily summary.
-
 ### Comparing hand-off effort
 
 `sm -i <project> efforts --since YYYY-MM-DD` includes hand-offs whose first recorded
@@ -5856,7 +5739,7 @@ checks. A Stop, error or crash never authorizes a handover.
   including uv's minor-version alias. Keep neighboring versions and other
   tools outside the grant.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
-  `efforts`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config` and `config KEY`.
+  `efforts`, `spend`, `snapshot`, `heartbeat`, `config` and `config KEY`.
   The launcher validates every request, including those sent directly by
   project code. It runs the installed CLI for the fixed instance, redacts
   role tokens in the response and preserves the usual CLI history with

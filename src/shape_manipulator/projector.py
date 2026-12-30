@@ -393,12 +393,6 @@ CREATE TABLE IF NOT EXISTS chief_usage_receipts (
     id      TEXT PRIMARY KEY,
     counts  TEXT NOT NULL                -- JSON token counts for a response, empty object for a tool call
 );
-CREATE TABLE IF NOT EXISTS chief_context (
-    id        TEXT PRIMARY KEY,
-    first_seq INTEGER NOT NULL,
-    position  INTEGER NOT NULL,
-    data      TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
@@ -444,7 +438,6 @@ INDEX_TABLES: dict[str, str] = {
     "wiki_gaps": "seq",
     "runs": "run_id",
     "chief_usage_receipts": "id",
-    "chief_context": "id",
     "interventions": "seq",
 }
 
@@ -1362,17 +1355,6 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
                          ((key, _json(counts)) for key, counts in receipts.items() if isinstance(counts, dict)))
 
 
-@_on("chief_context_measured")
-def _chief_context(conn: sqlite3.Connection, e: Event) -> None:
-    # Corrections to provisional usage retain the response's original position.
-    conn.executemany("""
-        INSERT INTO chief_context (id, first_seq, position, data) VALUES (?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET data = excluded.data
-    """, ((f"{row['kind']}:{row['id']}", e.seq, i, _json(row))
-          for i, row in enumerate(_list(e.payload.get("records")))
-          if isinstance(row, dict) and _str(row.get("id")) and _str(row.get("kind"))))
-
-
 @_on("run_started")
 def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
@@ -1924,7 +1906,7 @@ for _kind in ("research_thread_opened", "research_thread_closed", "research_thre
               "service_deploy_succeeded", "service_deploy_failed",
               "service_rolled_back", "service_rollback_failed", "service_restarted", "service_restart_failed",
               "lesson_proposed", "lesson_proposal_decided", "lesson_issue_failed",
-              "shape_requested", "compact_requested", "shaper_input_measured", "chief_limit_changed"):
+              "shape_requested", "compact_requested", "shaper_input_measured", "chief_context_measured", "chief_limit_changed"):
     _HANDLERS[_kind] = lambda conn, e: None
 
 
@@ -1939,7 +1921,7 @@ def apply(conn: sqlite3.Connection, event: Event) -> None:
 
 
 def drop(conn: sqlite3.Connection) -> None:
-    for table in (*INDEX_TABLES, "lesson_proposals"):
+    for table in (*INDEX_TABLES, "lesson_proposals", "chief_context"):
         conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 

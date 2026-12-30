@@ -583,7 +583,6 @@ class ChiefLaunch:
     cwd: Path
     session: Session
     mcp_path: Path
-    db_path: Path
     settings: dict
     tools: list[str]
     allowed: list[str]
@@ -722,10 +721,6 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "matcher": POST_TOOL_MATCHER,
         "hooks": [catchup],
     }]
-    if not hosted:
-        settings["statusLine"] = {
-            "type": "command", "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_limits", db]),
-        }
     settings["hooks"]["UserPromptSubmit"] = [{"hooks": [catchup]}]
     allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
     guidance = chief_guidance.build(cfg.project, cfg, hosted=hosted)
@@ -745,7 +740,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         start_hooks.insert(0, {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])})
     if allow_bash:
         chief_shell.bind_resources(settings, read_socket, scratch)
-    return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, Path(db), settings,
+    return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, settings,
                        ["Agent", *tools], allowed, guidance.prompt, flags, fingerprint, role, permission_mode)
 
 
@@ -1266,19 +1261,6 @@ def cmd_spend(args: argparse.Namespace) -> int:
     if args.days < 1:
         return _failure(args, 2, "--days must be positive", "error: ")
     print(report(config.load().db_path, args.days, args.by))
-    return 0
-
-
-def cmd_chief_tokens(args: argparse.Namespace) -> int:
-    from . import chief_tokens
-
-    if args.days < 1:
-        return _failure(args, 2, "--days must be positive", "error: ")
-    report = chief_tokens.report(config.load().db_path, args.days)
-    if args.json:
-        _print(report)
-    else:
-        print(chief_tokens.render(report, args.calls))
     return 0
 
 
@@ -2435,17 +2417,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_hand_back)
 
-    command("record-chief", "one instance", "record chief usage and backfill transcript measurements"
-            ).set_defaults(func=cmd_record_chief)
-
-    p = command("chief-tokens", "one instance", "chief tokens, Claude limits, cache reuse and estimated cost",
-                description="Compare live Claude usage limit changes with hourly record-chief measurements. Show largest results, "
-                "median and p90 input, session starts, compactions, rapid refill, likely cache expiry, "
-                "large rewrite costs and cache lifetime switches.")
-    p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
-    p.add_argument("--calls", action="store_true", help="include each call's model, token counts and estimated cost")
-    p.add_argument("--json", action="store_true", help="include every result and call as JSON (null means unknown)")
-    p.set_defaults(func=cmd_chief_tokens)
+    command("record-chief", "one instance", "record hourly chief usage").set_defaults(func=cmd_record_chief)
 
     p = command("runs", "one instance", "recent runs with tokens, cost and chief code reads")
     p.add_argument("--last", type=int, default=20)
