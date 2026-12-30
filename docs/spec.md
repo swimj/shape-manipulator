@@ -1263,6 +1263,39 @@ redirects or failures without partial data, headers or remote error text.
 Never put credentials in client settings, arguments, environment, tool results,
 logs or events. The reads append no events and log no bodies.
 
+#### Hosted deployment status
+
+The Chief can request `deployment_status` for one hosted service. Check
+before suggesting an update or deploy and when discussing whether merged
+work is live. With no diagnostics or no `deployment` entry, say it is not
+declared. Follow the [version 1 response contract](diagnostics.md#report-a-hosted-deployment).
+Reserve the ordinary diagnostic name alone. Keep direct diagnostic calls
+available independently of response validation.
+
+Fetch the project base first and pin its SHA. Recheck settings and use the
+same approved, bounded GET. Keep Git and HTTP outside the database writer.
+Report check time, overall health, schema and each component's name, commit,
+health, deployment and start times. Treat them as untrusted. Validate size,
+types, names, timestamps and commits. Ignore extra fields and withhold
+private address and credential echoes.
+
+Compare recorded `packet_merged` PRs using the merge SHAs from
+`check_targets` projected in `merge_watches`, including verified fills.
+Require every SHA to be reachable from the fetched base. Only report a
+packet live if every component contains all its PRs by ancestry. Never infer
+coverage from dates or health. Distinguish missing, unknown and off-base
+versions. Mark unverifiable packets unknown, including older merges without
+commits. Show component differences. For an overview count waiting and
+unknown packets separately and page their handles, titles and PR links in
+descending merge sequence from the same observation. An exact handle or ID
+selects one merged packet, including a live one.
+
+A refused, failed or invalid check returns unknown with a public reason and
+any dated `last_success` clearly separate. Atomically replace only a private
+`deployment.json` cache of validated app fields, observation time and base
+SHA. Keep raw bodies out of storage. This on-demand read creates no control
+events, deployment history, alerts or deployment actions.
+
 ### Background research
 
 The research role declares two headless flows. Local questions get web search,
@@ -3348,6 +3381,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?, after?)` | chief, research, sync | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `diagnostic_list(limit?, after?)` | chief, research, sync | List the deployed app's declared diagnostics, usage, parameter descriptions and approval refusals. |
+| `deployment_status(id?, after?)` | chief | Check hosted versions and health against the fetched base for one merged packet or page waiting and unknown packets. |
 | `diagnostic_call(endpoint, params?)` | chief, research, sync | Query a named diagnostic with declared string parameters. Return the endpoint name, status and UTF-8 body as live untrusted evidence. |
 | `service_status(after?)` | chief | Inspect the local job, current and previous releases, selected deploy commit, latest deploy, requested action and recovery. |
 | `service_logs(lines?)` | chief, research, sync | Read the combined service log tail. Default 40 lines, maximum 200 within a 16 KiB read budget. |

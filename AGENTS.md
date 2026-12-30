@@ -308,6 +308,15 @@ project codebases ("codelines") and manages the work that flows into them:
   sm sends one bounded GET, with no proxy or redirects. Keep bodies out of sm
   events and private data out of web requests. The project must enforce read-only
   behavior and keep credentials out of results and logs.
+- **Hosted deployments** follow the [diagnostic contract](docs/diagnostics.md#report-a-hosted-deployment).
+  Chief uses `deployment_status(id?, after?)` before suggesting an update
+  or deployment and when discussing whether a change is live. Fetch first.
+  Use the ordinary approved `deployment` GET on request only. Keep Git and
+  HTTP outside the writer. Compare every recorded PR merge SHA with every
+  component by ancestry on the fetched base. Show mixed versions separately.
+  Page waiting and unknown packets from one observation. Report uncertainty,
+  including missing merge evidence. On failure date any earlier success.
+  Keep one private validated snapshot. Never log bodies, origins or tokens.
 - **App collections** follow the [app contract](docs/collections.md). Use a separate
   `kind = "collection"` table in the fetched diagnostics declaration. Only Justin
   enables a name in private `diagnostics.collections`. Keep both resolved routes
@@ -703,6 +712,7 @@ src/shape_manipulator/
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
   diagnostics.py         # committed app endpoints, instance approvals and private tokens
+  deployment.py          # hosted app observations and packet ancestry
   diagnostic_http.py     # one direct GET or collection confirmation under a hard deadline
   collector.py           # pull approved app entries and confirm saved IDs
   headless_codex.py      # isolated Codex role runs, preflight, tool grants, schema and usage

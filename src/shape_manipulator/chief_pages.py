@@ -22,7 +22,8 @@ LISTS = {
 }
 SEQUENCED = {"event_query": "events", "item_list": "items", "packet_list": "packets"}
 PAGED_READS = {
-    *LISTS, *SEQUENCED, "arc_get", "status", "config_view", "research_get", "research_thread_servers", "pr_read", "pr_checks", "chief_launch", "handin_get",
+    *LISTS, *SEQUENCED, "deployment_status", "arc_get", "status", "config_view", "research_get",
+    "research_thread_servers", "pr_read", "pr_checks", "chief_launch", "handin_get",
     "packet_get", "item_get", "tension_get", "wiki_read", "context_read", "service_status", "handoff_run",
 }
 MORE = "Repeat with the same arguments and next_after as after."
@@ -139,25 +140,44 @@ def digest_pages(digest: dict) -> list[dict]:
 
 class ChiefPages:
     def __init__(self):
-        # Status can acknowledge notices and contains time-dependent fields. Never rerun
-        # it to serve a continuation, even if another chief has since checked in.
+        # A continuation must never acknowledge notices again or contact an app again.
         self._digests: OrderedDict[str, list[dict]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def _status(self, core: Core, caller: Caller, args: dict, after: int | str) -> dict:
+    def _snapshot(self, core: Core, caller: Caller, name: str, args: dict, after: int | str) -> dict:
         if after != 0:
             token, _, position = str(after).partition(":")
             with self._lock:
-                pages = self._digests.get(token)
+                pages = self._digests.get(name + token)
             if not pages or not re.fullmatch(r"[0-9]{1,18}", position) or int(position) >= len(pages):
+                if name == "deployment_status":
+                    raise HandleError("Deployment page unavailable. Start a fresh check.")
                 raise HandleError("Status page unavailable. Retry from your last since_seq or 0.")
             return pages[int(position)]
 
-        digest = core.status(caller, **args)
-        if size(digest) <= PAGE_BYTES:
-            return digest
+        digest = core.call(caller, name, **args)
+        if name == "deployment_status" and "packets" in digest:
+            rows = digest.pop("packets")
+            pages = []
+            start, offset, stamp = 0, 0, ""
+            while True:
+                page = rows_page("packets", rows, DEFAULT_ROWS, start, offset, stamp, **digest)
+                pages.append(page)
+                cursor = page["next_after"]
+                if cursor is None:
+                    break
+                if isinstance(cursor, str):
+                    pos, skip, stamp = cursor.split(":")
+                    start, offset = int(pos), int(skip)
+                else:
+                    start, offset, stamp = cursor, 0, ""
+            if len(pages) == 1:
+                return pages[0]
+        else:
+            if size(digest) <= PAGE_BYTES:
+                return digest
+            pages = digest_pages(digest)
         token = secrets.token_hex(16)
-        pages = digest_pages(digest)
         for index, page in enumerate(pages, 1):
             if "through_seq" in digest:
                 page["through_seq"] = digest["through_seq"]
@@ -166,7 +186,7 @@ class ChiefPages:
                 page["next_after"] = f"{token}:{index}"
                 page["continue"] = MORE
         with self._lock:
-            self._digests[token] = pages
+            self._digests[name + token] = pages
             if len(self._digests) > STATUS_SNAPSHOTS:
                 self._digests.popitem(last=False)
         return pages[0]
@@ -188,8 +208,8 @@ class ChiefPages:
             return core.call(caller, name, **args)
 
         caller = replace(caller, paged=True)
-        if name == "status":
-            return self._status(core, caller, args, after)
+        if name in ("status", "deployment_status"):
+            return self._snapshot(core, caller, name, args, after)
         start, offset, stamp = after, 0, ""
         if isinstance(after, str):
             match = re.fullmatch(r"([0-9]{1,19}):([0-9]{1,18}):([a-f0-9]{16})", after)

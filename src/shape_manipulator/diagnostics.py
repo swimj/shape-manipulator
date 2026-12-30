@@ -239,6 +239,8 @@ def token_for(cfg: Config, name: str) -> str:
 
 def call(cfg: Config, endpoint: str, params: dict[str, str] | None) -> dict:
     if not isinstance(endpoint, str) or not (entry := _endpoints(cfg).get(endpoint)):
+        if endpoint == "deployment":
+            raise DiagnosticError("Deployment diagnostic not declared")
         raise DiagnosticError("Undeclared diagnostic name. Check diagnostic_list")
     spec, url = entry
     if refusal := spec.get("refusal"):
@@ -261,6 +263,15 @@ def call(cfg: Config, endpoint: str, params: dict[str, str] | None) -> dict:
         raise DiagnosticError("Diagnostic response must be UTF-8 text") from None
     if token and token in text:
         raise DiagnosticError("Diagnostic response withheld because it contains a credential")
+    if endpoint == "deployment":
+        # JSON escapes can hide an echo until the deployment reader decodes it.
+        host = urlsplit(url).hostname
+        try:
+            decoded = json.dumps(json.loads(text), ensure_ascii=False)
+        except (ValueError, RecursionError):
+            decoded = text
+        if (token and token in decoded) or (host and (host in text.lower() or host in decoded.lower())):
+            raise DiagnosticError("Diagnostic response withheld because it contains private request data")
     return {"endpoint": endpoint, "status": status, "body": text}
 
 
