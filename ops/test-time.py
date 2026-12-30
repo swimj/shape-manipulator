@@ -1,4 +1,4 @@
-"""Run serial pytest with a local timing record, or inspect one without pytest."""
+"""Run pytest with a local timing record, or inspect one without pytest."""
 
 import argparse
 import hashlib
@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def describe(args):
     return dict(project="shape-manipulator", runner="pytest", commit=git("rev-parse", "HEAD"),
                 dirty=None if status is None else bool(status), started=datetime.now(UTC).isoformat(),
                 machine=f"{platform.node()} {platform.system()} {platform.release()} {platform.machine()}",
-                environment=args.environment, concurrency=1,
+                environment=args.environment, concurrency=args.workers,
                 coverage="partial" if args.tests else "full", finished=False)
 
 
@@ -65,12 +66,14 @@ def prune(root, keep):
 
 def run(args):
     import pytest
-    from pytest_timings import Recorder
+    import pytest_timings
 
     meta = describe(args)
     path = args.root.expanduser().absolute() / ("timing-" + uuid.uuid4().hex)
     meta["record"] = path.name
     options = ["-q", "--tb=short", *args.tests]
+    if args.workers > 1:
+        options.extend(["-n", str(args.workers), "--maxschedchunk=1"])
     try:
         path.mkdir(mode=0o700, parents=True)
         save(path, meta)
@@ -83,16 +86,20 @@ def run(args):
     print(f"Saving timings in {path}", flush=True)
     with stream, scratch:
         xml = Path(scratch.name) / "results.xml"
-        recorder = Recorder(stream)
+        recorder = pytest_timings.Recorder(stream)
         start = time.perf_counter()
-        try:
-            code = pytest.main([f"--junitxml={xml}", *options], plugins=[recorder])
-        finally:
-            recorder.costs.close()
+        # xdist forwards -p to workers but not plugin instances.
+        code = pytest.main(["-p", "pytest_timings", f"--junitxml={xml}", *options],
+                           plugins=[pytest_timings, recorder])
+        if recorder.workers:
+            meta.update(runner="pytest-xdist", concurrency=recorder.workers)
+        else:
+            meta["concurrency"] = 1
         meta.update(wall_seconds=time.perf_counter() - start, exit_code=int(code),
-                    finished=code in (0, 1) and recorder.completed == len(recorder.selected))
+                    finished=code in (0, 1) and recorder.selected is not None
+                    and recorder.completed == Counter(recorder.selected))
         if args.tests or recorder.partial:
-            digest = hashlib.sha256(json.dumps(sorted(recorder.selected)).encode()).hexdigest()
+            digest = hashlib.sha256(json.dumps(sorted(recorder.selected or [])).encode()).hexdigest()
             meta["coverage"] = "partial-" + digest[:16]
         try:
             if xml.exists():
@@ -114,10 +121,15 @@ def main():
     parser.add_argument("--environment", help="e.g. mini, sandbox or github")
     parser.add_argument("--report", type=Path, help="record directory or JUnit XML")
     parser.add_argument("--all", action="store_true", help="show all files and test groups")
+    parser.add_argument("-n", "--workers", type=int, help="workers (full suite 4, explicit tests 1, use 1 for serial)")
     parser.add_argument("tests", nargs="*", help="optional pytest paths or node IDs")
     args = parser.parse_args()
     if args.keep < 1:
         parser.error("--keep must be positive")
+    if args.workers is None:
+        args.workers = 1 if args.tests else 4
+    if args.workers < 1:
+        parser.error("--workers must be positive")
     if args.report:
         try:
             report(args.report, args.all)

@@ -8,6 +8,14 @@ import threading
 import time
 from collections import Counter
 
+import pytest
+
+
+def pytest_configure(config):
+    # Load by name (-p) so the monitoring hooks also run in local xdist
+    # workers. Only the process that called pytest.main owns the Recorder.
+    config.pluginmanager.register(Costs())
+
 
 def process_kind(args):
     if type(args) in (tuple, list) and args and type(args[0]) in (str, bytes):
@@ -34,6 +42,32 @@ class Costs:
         self.popen = subprocess.Popen.__init__.__code__
         self.run = subprocess.run.__code__
         self.wait = subprocess.Popen.wait.__code__
+
+    def pytest_collection_finish(self, session):
+        try:
+            self.start(session.items)
+        except (AttributeError, ValueError, RuntimeError) as exc:
+            print(f"Process timings unavailable: {exc}", file=sys.stderr)
+            self.close()
+
+    def pytest_deselected(self, items):
+        if items and hasattr(items[0].config, "workeroutput"):
+            items[0].config.workeroutput["timing_partial"] = True
+
+    def pytest_runtest_logstart(self):
+        self.counts.clear()
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(self):
+        report = yield
+        # xdist serializes extra report fields. Take the snapshot before
+        # forwarding the report, while we're still in the test process.
+        report.sm_costs = dict(self.counts) if self.enabled else None
+        self.counts.clear()
+        return report
+
+    def pytest_unconfigure(self):
+        self.close()
 
     def start(self, items):
         mon = self.mon
@@ -92,9 +126,9 @@ class Costs:
 class Recorder:
     def __init__(self, stream):
         self.stream = stream
-        self.costs = Costs()
-        self.selected = []
-        self.completed = 0
+        self.workers = 0
+        self.selected = None
+        self.completed = Counter()
         self.partial = bool(os.getenv("PYTEST_ADDOPTS"))
 
     def write(self, **row):
@@ -114,20 +148,29 @@ class Recorder:
             self.write(node=report.nodeid, phase="collection", outcome=report.outcome)
 
     def pytest_collection_finish(self, session):
-        self.selected = [item.nodeid for item in session.items]
-        self.write(selected=self.selected)
-        try:
-            self.costs.start(session.items)
-        except (AttributeError, ValueError, RuntimeError) as exc:
-            print(f"Process timings unavailable: {exc}", file=sys.stderr)
-            self.costs.close()
+        if not self.workers:
+            self.selected = [item.nodeid for item in session.items]
+            self.write(selected=self.selected)
 
-    def pytest_runtest_logstart(self, nodeid, location):
-        self.costs.counts.clear()
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_setupnodes(self, specs):
+        self.workers = len(specs)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(self, node, ids):
+        # xdist checks that all workers collected the same IDs in order.
+        if self.selected is None:
+            self.selected = ids
+            self.write(selected=ids)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node, error):
+        if not error and node.workeroutput.get("timing_partial"):
+            self.partial = True
 
     def pytest_runtest_logreport(self, report):
         if report.when == "teardown":
-            self.completed += 1
+            self.completed[report.nodeid] += 1
         self.write(node=report.nodeid, phase=report.when, outcome=report.outcome,
-                   seconds=report.duration, costs=self.costs.counts.copy() if self.costs.enabled else None)
-        self.costs.counts.clear()
+                   seconds=report.duration, costs=getattr(report, "sm_costs", None),
+                   worker=getattr(report, "worker_id", None))
