@@ -194,7 +194,7 @@ def review(instance, archive_codex, monkeypatch):
     return cfg, core, pid, gh, turn
 
 
-def test_recover_check_in_before_discovering_an_existing_pr(instance, monkeypatch):
+def test_recover_check_in_before_discovering_an_existing_pr(instance, monkeypatch, capsys):
     cfg, core = instance
     home, store = cfg.instance_dir, core.store
     pid = approve_review(core)
@@ -209,10 +209,10 @@ def test_recover_check_in_before_discovering_an_existing_pr(instance, monkeypatc
     assert core._packet(pid)["state"] == "running"
     monkeypatch.setattr(dispatch, "_recover_outcome", lambda *a: (
         "run_blocked", {"turn_id": "options", "question": STOP}))
-    message = dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail)
+    dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail)
     p = core._packet(pid)
     assert p["stop_reason"] == "check_in" and p["joined"] and not p["pr_url"]
-    assert OPTIONS in message and p["branch"] == "layouts"
+    assert capsys.readouterr().out.count(OPTIONS) == 1 and p["branch"] == "layouts"
     assert not holds_handoff_lane(store, pid) and store.verify() == []
 
 
