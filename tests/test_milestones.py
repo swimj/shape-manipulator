@@ -467,7 +467,7 @@ def test_packet_details_keep_parent_outside_snapshot_and_settings_after_merge(tm
         child = packets[0]
         assert child["state"] == state
         assert (child["builds_on"], child["parent_handle"], child["parent_state"]) == ("0", handle, "merged")
-        assert (child["route"], child["model"], child["reasoning_effort"]) == ("complex", "test", "high")
+        assert "route" not in child and (child["model"], child["reasoning_effort"]) == ("test", "high")
         assert child["decision_note"] == "Keep it small"
         if state == "running":
             store.append("packet_merged", actor="harvester", subject="child")

@@ -288,38 +288,12 @@ Age never makes a saved idea eligible.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.
 - Size describes the delivery. S touches one file or a narrow surface, M spans several related
   files or surfaces, and L coordinates changes across several distinct surfaces.
-- Give a short difficulty judgment in the rationale. Consider ambiguity, interactions and how
-  directly the result can be checked. Even a one-file change can require deep reasoning.
-- Choose a route for both hand-offs and attached packets. For attached work it sets the
-  model and effort for planning and Justin's first join. Use `default` for everyday work
-  that takes some thought or when in doubt. All three routes appear in
-  `shaper_context.routes`. Name the route in the rationale and explain why it fits.
-  Pass the name to the tool. Dispatch resolves its model and effort at kickoff.
-  Omit `route` on a default proposal. On revision,
-  omission keeps the route and `route="default"` restores the default. Changing an approved
-  route requires a fresh go.
-- Choose `route="complex"` when **any** of these holds.
-  1. The brief leaves real design choices that affect invariants in the event model,
-     projector, dispatch or permissions.
-  2. Correctness depends on behavior the agent must investigate during the run, such as
-     how an outside tool behaves or how concurrent operations interact.
-  3. This is a second attempt after a failed run or one that needed rework.
-  4. You judge the problem hard. Size alone doesn't qualify.
-
-  `complex` gives the strongest model room at max effort to adjust its approach as it
-  learns what the goal requires. Max runs are slower. Only hand-offs occupy a hand-off lane.
-  Resolve open questions during shaping or raise a tension. Choosing max can't settle them.
-- Choose `route="light"` when **all four** conditions hold.
-  1. The brief fully determines the diff. Examples include specified copy or docs, a prompt edit,
-     config following an existing pattern, and tests mirroring existing ones.
-  2. A test, build or other deterministic check would catch a mistake.
-  3. The blast radius is small. Never use light for the event schema or projector, concurrency
-     or async code, locks, permissions or security, Git, or dispatch or merge paths.
-  4. The change has no cross-surface interactions. Size alone cannot settle this.
-
-  A prompt-text tweak, pinning a test token or hiding a button can qualify when each has a
-  mechanical check. Dispatch changes, the Mac app's async refresh, the read-scope hook and
-  the event model are never light.
+- Choose `effort` for either mode using `shaper_context.effort_guide`. Medium is the default.
+  Any supported level can apply to code. Give a specific reason in the rationale for any
+  other level. If the guide is missing, flag it and use medium. Omission on revision
+  keeps the effort. A change after approval requires a fresh go.
+- Deep investigation grants no extra authority to complicate the product or implementation.
+  Resolve unsettled goals with Justin through a tension.
 - When a packet needs code from another packet, pass its handle or id in `builds_on` on
   `packet_propose` or `packet_revise`. Independent edits can overlap and rebase. Leave
   `builds_on` unset for those. A revision keeps an omitted parent and clears it with an empty string.
@@ -332,7 +306,7 @@ Age never makes a saved idea eligible.
   this release and revisit that judgment as you learn. An idea can fit the product
   and still wait for a later release. Ideas can stay unclassified.
 - **Execution** depends on the items' current labels. If any item carries the reserved
-  `attached` label, propose the whole packet with `execution="attached"`. Choose its route as usual.
+  `attached` label, propose the whole packet with `execution="attached"`.
   A revision can add such an item only to an attached packet. If it fits a hand-off,
   propose separate attached work or open a tension if the work can't be split.
   Otherwise choose `handoff` for work an agent can deliver independently. When one quick look
@@ -360,17 +334,17 @@ the brief so it works even without that background.
 
 ```markdown
 ## Goal
-One or two sentences: what should be true when this is done.
+Lead with what should feel different for Justin, in his words where possible.
 
 ## Context
 What exists today and why this change matters, in product terms.
 
 ## Scope
 In: ...
-Out: ...
+Out: What would be too much? E.g. “A rare failure is fine here. Just show an error.”
 
 ## Acceptance
-- [ ] Observable checks
+- [ ] Keep it short. What would show success in use? Skip edge-case inventories.
 
 ## Notes
 Constraints, risks, things to avoid.

@@ -38,13 +38,21 @@ from .diagnostics import validate_settings as validate_diagnostics
 ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
-DEFAULT_ROUTE_ALIASES = {f"implementer.{key}" for key in PACKET_IMPLEMENTER_KEYS}
-BUILTIN_ROUTES = {
-    "default": {"model": "gpt-6.3-astra", "reasoning_effort": "high"},
-    "light": {"model": "gpt-6.2-sol", "reasoning_effort": "high"},
-    "complex": {"model": "gpt-6.3-astra", "reasoning_effort": "max"},
-}
-ROUTE_ERROR = f"route must be one of {', '.join(BUILTIN_ROUTES)}"
+PROJECT_IMPLEMENTER_KEYS = ("model", "service_tier")
+DEFAULT_MODEL = "gpt-6.3-astra"
+DEFAULT_EFFORT = "medium"
+EFFORT_GUIDES = tomllib.loads(Path(__file__).with_name("effort.toml").read_text())
+
+
+def guide_warning(model: str) -> str | None:
+    if not EFFORT_GUIDES.get(model, "").strip():
+        return "Missing effort guide. Write one for this model in effort.toml first."
+
+
+def require_guide(model: str) -> None:
+    if warning := guide_warning(model):
+        raise ValueError(warning)
+
 
 DEFAULT_MERGE_POLICY = "review"
 CHIEF_PERMISSION_MODES = ("auto", "manual")
@@ -159,16 +167,6 @@ def validate_identifiers(values: dict[str, str]) -> None:
 
 def valid_route_name(name: str) -> bool:
     return isinstance(name, str) and name not in ("default", "pinned") and bool(re.fullmatch(r"[a-z][a-z0-9_-]*", name))
-
-
-def packet_route_name(packet: dict, routes: dict[str, dict[str, str]]) -> str:
-    if route := packet.get("route"):
-        return route
-    # Earlier shapers could only choose light. Preserve all other explicit settings.
-    choice = packet.get("implementer")
-    if choice:
-        return "light" if {**routes["default"], **choice} == routes.get("light") else "pinned"
-    return "default"
 
 
 def validate_packet_implementer(choice: dict[str, str]) -> None:
@@ -356,15 +354,15 @@ class ImplementerSettings:
 
     def __init__(self, table: dict, now: datetime | None = None):
         self.now = now or implementer_now()
-        self.pins = {key: table[key] for key in IMPLEMENTER_KEYS if key in table}
-        self.fallback = {**BUILTIN_ROUTES["default"], **self.pins}
+        self.pins = {key: table[key] for key in PROJECT_IMPLEMENTER_KEYS if key in table}
+        self.fallback = {"model": DEFAULT_MODEL, "reasoning_effort": DEFAULT_EFFORT, **self.pins}
         self.values = self.fallback.copy()
         self.expiries: dict[str, datetime] = {}
         overrides = table.get("overrides", {})
         if not isinstance(overrides, dict):
             raise ValueError("implementer.overrides must be a table")
         for key, entry in overrides.items():
-            if key not in IMPLEMENTER_KEYS:
+            if key not in PROJECT_IMPLEMENTER_KEYS:
                 continue
             if not isinstance(entry, dict) or not isinstance(entry.get("value"), str):
                 raise ValueError(f"implementer.overrides.{key} requires a value and an expiry")
@@ -394,64 +392,17 @@ class ImplementerSettings:
         return f"{public_identifier(cfg, self.values[key])} (until {when}, then {pin})"
 
 
-def set_implementer_pins(doc: tomlkit.TOMLDocument, pins: dict[str, str] | None) -> None:
-    """Detach interactive research from the saved route before replacing either pin."""
-    if pins is None and not any(k in doc.get("implementer", {}) for k in PACKET_IMPLEMENTER_KEYS):
-        return
+def set_implementer_pins(doc: tomlkit.TOMLDocument, pins: dict[str, str]) -> None:
+    """Preserve interactive research's original model and effort on a model change."""
     table = doc.setdefault("implementer", tomlkit.table())
-    if pins is None or any(key in pins and pins[key] != table.get(key) for key in PACKET_IMPLEMENTER_KEYS):
+    if "model" in pins and pins["model"] != table.get("model"):
         policy = doc.setdefault("policy", {})
         if "research_thread_model" not in policy and "research_thread_effort" not in policy:
             # Empty model and absent effort keep catalog defaults even on offline edits.
             policy["research_thread_model"] = table.get("model", "")
             if "reasoning_effort" in table:
                 policy["research_thread_effort"] = table["reasoning_effort"]
-    if pins is None:
-        for key in PACKET_IMPLEMENTER_KEYS:
-            table.pop(key, None)
-    else:
-        table.update(pins)
-
-
-def effective_routes(settings: ImplementerSettings, saved: dict) -> dict[str, dict[str, str]]:
-    default = {key: settings.values[key] for key in PACKET_IMPLEMENTER_KEYS}
-    return {**BUILTIN_ROUTES, "default": default, **saved}
-
-
-def configured_routes(data: dict) -> dict[str, dict[str, str]]:
-    routes = data.get("routes", {})
-    if not isinstance(routes, dict):
-        raise ValueError("routes must be a table of named model and reasoning_effort pairs")
-    for name, settings in routes.items():
-        if not valid_route_name(name):
-            raise ValueError(f"invalid route name {name!r}")
-        if not isinstance(settings, dict) or set(settings) != set(PACKET_IMPLEMENTER_KEYS):
-            raise ValueError(f"routes.{name} requires exactly model and reasoning_effort")
-        validate_identifiers(settings)
-    legacy = data.get("policy", {}).get("light_implementers", [])
-    if not isinstance(legacy, list) or len(legacy) > 1:
-        raise ValueError("Choose one policy.light_implementers entry for routes.light and remove the list")
-    if legacy and "light" not in routes:
-        validate_packet_implementer(legacy[0])
-        if not legacy[0]:
-            raise ValueError("empty legacy light implementer")
-        settings = ImplementerSettings(data.get("implementer", {}))
-        inherited = {k: v for k, v in settings.explicit_values.items() if k in PACKET_IMPLEMENTER_KEYS}
-        return {**routes, "light": {**inherited, **legacy[0]}}
-    return dict(routes)
-
-
-def migrate_routes(doc: tomlkit.TOMLDocument) -> None:
-    policy = doc.get("policy", {})
-    if "light_implementers" not in policy:
-        return
-    routes = configured_routes(doc)
-    if light := routes.get("light"):
-        if set(light) != set(PACKET_IMPLEMENTER_KEYS):
-            # Resolve the missing legacy field from Codex before migrating.
-            return
-        doc.setdefault("routes", {}).setdefault("light", light)
-    del policy["light_implementers"]
+    table.update(pins)
 
 
 def _policy_defaults(policy: dict) -> dict:
@@ -475,7 +426,6 @@ class Config:
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
     instance_dir: Path | None = None
     implementer: dict[str, Any] = field(default_factory=dict)
-    routes: dict[str, dict[str, str]] = field(default_factory=dict)
     service_runbook: str | None = None
     diagnostics: dict[str, Any] | None = None
     browser: dict[str, Any] | None = None
@@ -499,21 +449,19 @@ class Config:
             return "saved"
         return "saved" if name in self.saved_policy else "default"
 
-    @property
-    def route_settings(self) -> dict[str, dict[str, str]]:
-        return effective_routes(ImplementerSettings(self.implementer), self.routes)
-
-    def route_warnings(self) -> Iterator[str]:
+    def packet_choice(self, packet: dict) -> dict:
+        """Resolve waiting work without consulting saved effort or historical labels."""
         from .inspection import public_identifier
 
-        instance = self.instance_dir.name if self.instance_dir else self.name
-        for name in sorted(self.routes.keys() - BUILTIN_ROUTES.keys()):
-            label = public_identifier(self, name)
-            yield (f"{instance}: route {label} is no longer offered. Keep it until waiting packets start, "
-                   f"then remove it with sm -i {instance} config routes.{label} --clear.")
+        settings = ImplementerSettings(self.implementer)
+        values = {**settings.values, **(packet.get("implementer") or {})}
+        choice = {k: public_identifier(self, values[k]) for k in PACKET_IMPLEMENTER_KEYS}
+        if warning := guide_warning(choice["model"]):
+            choice["guide_warning"] = warning
+        return choice
 
     def research_thread_pins(self) -> dict[str, str]:
-        """Read the independent pair, or the original saved route until the first edit."""
+        """Read the independent pair, or the original saved settings until the first edit."""
         pins = {field: self.policy[f"research_thread_{field}"] for field in THREAD_KEYS.values()
                 if f"research_thread_{field}" in self.policy}
         if pins:
@@ -616,16 +564,12 @@ def lock_config_directory(path: Path, *, wait: bool = True) -> Iterator[None]:
 
 
 @contextmanager
-def edit_locked_config(path: Path, *, migrate: bool = True,
+def edit_locked_config(path: Path, *,
                        before_save: Callable[[Path], None] | None = None) -> Iterator[tomlkit.TOMLDocument]:
     """Stage an edit while its directory lock is held. Commit on successful exit."""
     source = path.read_bytes()
     doc = tomlkit.parse(source.decode())
-    if migrate:
-        migrate_routes(doc)
     yield doc
-    if migrate:
-        migrate_routes(doc)
     updated = doc.as_string().encode()
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -645,10 +589,10 @@ def edit_locked_config(path: Path, *, migrate: bool = True,
 
 
 @contextmanager
-def edit_config(path: Path, *, wait: bool = True, migrate: bool = True) -> Iterator[tomlkit.TOMLDocument]:
+def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocument]:
     """Serialize config edits and atomically replace the private file, preserving comments."""
     path = path.resolve()
-    with lock_config_directory(path.parent, wait=wait), edit_locked_config(path, migrate=migrate) as doc:
+    with lock_config_directory(path.parent, wait=wait), edit_locked_config(path) as doc:
         yield doc
 
 
@@ -768,7 +712,6 @@ def from_document(path: Path, data: dict) -> Config:
         raise ValueError("policy.worktree_idle_days must be a positive whole number or off")
     validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
     validate_handoff_lanes(policy.get("handoff_lanes", DEFAULT_POLICY["handoff_lanes"]), merge_policy)
-    routes = configured_routes(data)
     policy.pop("light_implementers", None)
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
@@ -786,7 +729,7 @@ def from_document(path: Path, data: dict) -> Config:
         policy=_policy_defaults(policy) | policy, saved_policy=dict(data.get("policy", {})),
         agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
         custom_commands=set(data.get("agents", {})),
-        implementer=dict(data.get("implementer", {})), routes=routes,
+        implementer=dict(data.get("implementer", {})),
     )
     for role in ROLE_DEFAULTS:
         cfg.role_settings(role)
@@ -840,8 +783,6 @@ def render(cfg: Config) -> str:
         *(["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in commands.items())] if commands else []),
         "",
     ]
-    if cfg.routes:
-        lines += [tomlkit.dumps({"routes": cfg.routes}).rstrip(), ""]
     if cfg.implementer:
         lines += [tomlkit.dumps({"implementer": cfg.implementer}).rstrip(), ""]
     if cfg.service_runbook is not None:

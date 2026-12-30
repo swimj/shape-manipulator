@@ -177,29 +177,19 @@ struct ProjectSettings: View {
                             }.help(row.key)
                             Spacer()
                             if row.canReset && change?.clear != true {
-                                Button(row.isRoute ? "Reset to built-in" : "Reset to default") {
+                                Button("Reset to default") {
                                     var reset = SettingEdit(row)
                                     reset.clear = true
                                     var updated = current
                                     updated.stage(reset, replacing: row.key, research: research)
                                     update(updated)
-                                }.disabled(row.overrideFields.contains { current.edit(for: $0.key) != nil })
+                                }
                                     .accessibilityLabel("Reset \(row.title) to default")
                             }
                             if row.editable == true {
-                                if row.isDefaultRoute {
-                                    Menu("Overrides") {
-                                        ForEach(row.overrideFields) { field in
-                                            Button(field.title + "…") {
-                                                selected = current.edit(for: field.key) ?? SettingEdit(field)
-                                            }
-                                        }
-                                    }.fixedSize().disabled(loadingCatalog || change != nil)
-                                }
                                 Button("Edit…") { selected = change ?? SettingEdit(row) }
                                     .disabled((row.modelEfforts == true ? loadingResearch : loadingCatalog && current.usesCodex(row)) ||
-                                              current.hasNoEffort(row, research: research) ||
-                                              row.overrideFields.contains { current.edit(for: $0.key) != nil })
+                                              current.hasNoEffort(row, research: research))
                                     .accessibilityLabel("Edit \(row.title)")
                             }
                         }.padding(.vertical, 4)
@@ -352,14 +342,12 @@ private struct EditSetting: View {
             Form {
                 if row.isRunbook && row.value != nil {
                     Toggle("Clear managed service", isOn: $edit.clear)
-                } else if row.isDefaultRoute && row.overrides != nil {
-                    Text("Edit the saved route. Temporary overrides stay in effect until they expire.")
                 } else if row.until != nil {
                     Toggle("Restore permanent pin", isOn: $edit.clear)
                 }
                 if !edit.clear {
                     if let values = selection?.values {
-                        menu(row.isRoute ? "Model" : row.title, value: $edit.value, choices: values)
+                        menu(row.title, value: $edit.value, choices: values)
                     } else if row.key == "policy.max_pending_proposals" {
                         HStack {
                             TextField("Proposal limit", text: $edit.value, prompt: Text("Number or none"))
@@ -373,22 +361,13 @@ private struct EditSetting: View {
                             ForEach(choices, id: \.self) { Text(verbatim: $0).tag($0) }
                         }.pickerStyle(.segmented)
                     } else {
-                        TextField(row.isRoute ? "Model" : "New value", text: $edit.value)
+                        TextField("New value", text: $edit.value)
                         if draft.usesCodex(row) || row.modelEfforts == true {
                             Text(catalog?.error ?? "Model choices unavailable for this setting. Enter a value manually.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if row.isRoute {
-                        if let selection {
-                            if let efforts = selection.options?.reasoning_effort {
-                                menu("Effort", value: $edit.effort, choices: efforts,
-                                     defaultEffort: selection.options?.default_effort)
-                            }
-                        } else {
-                            TextField("Effort", text: $edit.effort, prompt: Text("Catalog default"))
-                        }
-                    } else if row.implementer {
+                    if row.implementer {
                         if row.key == "implementer.model", let options = selection?.options {
                             if let efforts = options.reasoning_effort {
                                 Text("Efforts · \(efforts.joined(separator: ", "))").font(.caption)
@@ -398,9 +377,7 @@ private struct EditSetting: View {
                             }
                         }
                         TextField("Until", text: $edit.until, prompt: Text("HH:MM on mini or ISO date and time"))
-                        if !draft.isRouteOverride(row) {
-                            Text("Leave blank to set a permanent pin and clear any override.").font(.caption)
-                        }
+                        Text("Leave blank to set a permanent pin and clear any override.").font(.caption)
                     }
                     if row.modelEfforts == true, row.key.hasSuffix("_model"), let options = selection?.options {
                         if let levels = options.reasoning_effort, !levels.isEmpty {
@@ -428,7 +405,6 @@ private struct EditSetting: View {
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
                     .disabled((!edit.clear && edit.value.isEmpty)
-                              || (draft.isRouteOverride(row) && !edit.clear && edit.until.isEmpty)
                               || (draft.edit(for: initial.key) == nil && edit.proposed == row.displayed))
             }
         }.padding(24).frame(width: 460)

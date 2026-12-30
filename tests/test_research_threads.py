@@ -121,7 +121,7 @@ def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread
     chief = Caller.for_role("chief")
     with config.edit_config(path) as doc:
         doc["agents"] = {"implementer": ["/custom/codex", "app-server", "--profile", "private"]}
-    for name, value in (("model", "override"), ("reasoning_effort", "low"), ("service_tier", "priority")):
+    for name, value in (("model", config.DEFAULT_MODEL), ("service_tier", "priority")):
         assert cli.main(["config", "--offline", "implementer." + name, value, "--until", "2099-01-01T00:00Z"]) == 0
     before = path.read_bytes()
     capsys.readouterr()
@@ -129,9 +129,9 @@ def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread
     assert capsys.readouterr().out.strip() == "policy.research_thread_model = scratch-model"
     view = core.config_view(chief)
     assert view["policy"]["research_thread_effort"] == "high"
-    assert view["routes"]["default"]["model"] == "override"
+    assert view["implementer"]["model"] == config.DEFAULT_MODEL
     assert path.read_bytes() == before
-    assert cli.main(["config", "--offline", "routes.default", "new-route", "--effort", "medium"]) == 0
+    assert cli.main(["config", "--offline", "implementer.model", config.DEFAULT_MODEL]) == 0
     assert core.config_view(chief)["policy"] == view["policy"]
 
     def open_thread():
@@ -146,7 +146,7 @@ def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread
     previous = config.load()
     assert cli.main(["config", "policy.research_thread_model", "alternate"]) == 0
     current = config.load()
-    assert current.implementer == previous.implementer and current.routes == previous.routes
+    assert current.implementer == previous.implementer
     assert current.role_settings("research") == previous.role_settings("research")
     _, new_layer = open_thread()
     new = tomllib.loads(new_layer.read_text())
@@ -166,7 +166,7 @@ def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread
     ({"model": "scratch-model"}, ("scratch-model", "medium")),
     ({"reasoning_effort": "medium"}, ("alternate", "medium")),
 ])
-@pytest.mark.parametrize("edit", [["--offline", "implementer.model", "other"], ["routes.default", "--clear"]])
+@pytest.mark.parametrize("edit", [["--offline", "implementer.model", config.DEFAULT_MODEL]])
 def test_unpinned_thread_uses_adapter_defaults_after_route_edit(instance, codex, thread_catalog, pins, expected, edit):
     cfg, core = instance
     path = cfg.instance_dir / "config.toml"

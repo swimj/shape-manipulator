@@ -16,6 +16,7 @@ import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -24,7 +25,7 @@ from . import (
     merge_checks, pr_checks, project_context, release_visions, replies, upgrade_pending,
 )
 from .chief_events import APP_ACTION_BY_EVENT
-from .config import BUILTIN_ROUTES, ROUTE_ERROR, DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
+from .config import DEFAULT_EFFORT, DEFAULT_POLICY, EFFORT_GUIDES, ROLES, Config, LockBusy, load_for_server
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
 from .ids import PREFIXES, new_id, short_handle
@@ -76,8 +77,8 @@ JSON_COLUMNS = {"handback", "additions", "evidence", "referenced_by", "restack_j
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
-    "id", "handle", "title", "state", "execution", "joined", "merge_policy", "route", "implementer",
-    "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state", "route_wait",
+    "id", "handle", "title", "state", "execution", "joined", "merge_policy", "implementer",
+    "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state",
 )
 SHELF_FIELDS = ("shelved_from", "shelved_at", "shelve_reason", "shelf_place")
 
@@ -203,6 +204,9 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return None
     out = dict(row)
     out.pop("queue_front", None)
+    out.pop("route", None)
+    if "route_wait" in out:
+        out["settings_wait"] = out.pop("route_wait")
     out.pop("shelf_due_seq", None)
     if "shelved_at" in out and out["shelved_at"] is None:
         for key in (*SHELF_FIELDS, "shelved_seq"):
@@ -675,7 +679,7 @@ class Core:
         _require(isinstance(ref, str), "packet must be a full id (pkt_...) or a handle")
         fields = "*"
         if current:
-            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job, landing,
+            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, route_wait, pr_conflicting, check_fix, restack_job, landing,
                 worktree, thread_id, handback, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
                 {", ".join(SHELF_FIELDS)},
                 {replies.stage_sql()} AS reply_stage"""
@@ -783,8 +787,10 @@ class Core:
     def _settings(self) -> Config:
         return load_for_server(self.instance_dir) or Config(policy=self.policy)
 
-    def _route(self, packet: dict) -> str:
-        return packet["route"] or packet_route_name(packet, self._settings().route_settings)
+    def _pending_settings(self, packet: dict, cfg: Config | None = None) -> dict:
+        if packet["state"] in (*AWAITING_DECISION_STATES, "deferred", "approved", "queued"):
+            return (cfg or self._settings()).packet_choice(packet)
+        return {}
 
     def _review(self, p: dict) -> dict:
         stage = (p.get("handback") or {}).get("stage")
@@ -792,27 +798,27 @@ class Core:
             return {}
         return {"review": stage, **checkins.details(p, self.project.get("name") or self._settings().name)}
 
-    def _summary(self, p: dict[str, Any]) -> dict[str, Any]:
+    def _summary(self, p: dict[str, Any], cfg: Config | None = None) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "implementer", "model", "reasoning_effort", "service_tier", "route_wait",
+            "implementer", "model", "reasoning_effort", "service_tier", "settings_wait",
             "feedback_question", "feedback_outcome", "feedback_reply", "check_fix", "landing",
         )
         if p["state"] == "shelved":
             keys += (*SHELF_FIELDS, "pr_state")
-        return {**{k: p.get(k) for k in keys}, **self._review(p), "route": self._route(p), "feedback_stage": feedback_stage(p),
+        return {**{k: p.get(k) for k in keys}, **self._review(p), **self._pending_settings(p, cfg), "feedback_stage": feedback_stage(p),
                 "restack_note": conflicts.restack_note(self.store.query, p)}
 
-    def _compact_packet(self, p: dict) -> dict:
+    def _compact_packet(self, p: dict, cfg: Config | None = None) -> dict:
         keys = ("id", "handle", "title", "state", "size", "execution", "revision_kept_go")
         entry = {key: p[key] for key in keys}
-        entry["route"] = self._route(p)
+        entry.update(self._pending_settings(p, cfg))
         entry.update(self._review(p))
         if p["state"] == "shelved":
             entry.update({k: p[k] for k in (*SHELF_FIELDS, "pr_url", "pr_state")})
             return _preview(entry, "title", "shelve_reason")
-        for key in ("route_wait", "urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
+        for key in ("settings_wait", "urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
                     "failure", "feedback_question", "feedback_outcome", "restack_attention", "pr_conflicting"):
             if p.get(key):
                 entry[key] = p[key]
@@ -1713,7 +1719,7 @@ class Core:
     def _digest(self, caller: Caller, settings: Config, peek: bool, full: bool,
                 since_seq: int | None) -> dict[str, Any]:
         compact = not full and caller.role != "shaper"
-        summary = self._compact_packet if compact else self._summary
+        summary = partial(self._compact_packet if compact else self._summary, cfg=settings)
         cursor_role = "shaper:status" if caller.role == "shaper" else "chief:status"
         service_status = None
 
@@ -1906,6 +1912,9 @@ class Core:
     def _current_packet(self, p: dict) -> dict:
         state = p["state"]
         entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
+        for key in ("settings_wait", "guide_warning"):
+            if p.get(key):
+                entry[key] = p[key]
         entry.update(self._review(p))
         if p["landing"]:
             entry["landing"] = p["landing"]
@@ -1955,7 +1964,7 @@ class Core:
             if view == "full":
                 keys += ("body_md", "item_ids")
             return {k: p[k] for k in keys}
-        p["route"] = self._route(p)
+        p.update(self._pending_settings(p))
         if view == "current":
             return self._current_packet(p)
         p.update(self._review(p))
@@ -2005,12 +2014,13 @@ class Core:
         if caller.role == "implementer":
             return {**page, "packets": [{k: p[k] for k in ("id", "handle", "title", "state", "pr_url")} for p in rows]}
         summary = self._summary if full else self._compact_packet
-        return {**page, "packets": [summary(p) for p in rows]}
+        settings = self._settings()
+        return {**page, "packets": [summary(p, settings) for p in rows]}
 
     @handle("chief", writes=True)
     def packet_decide(
         self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None,
-        implementer: dict[str, str] | None = None, *, route: str | None = None, seen_through: int | None = None,
+        implementer: dict[str, str] | None = None, *, seen_through: int | None = None,
     ) -> dict[str, Any]:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
@@ -2018,31 +2028,27 @@ class Core:
         payload: dict[str, Any] = {"note": note}
         if execution and decision == "go":
             payload["execution"] = execution
-        if implementer is not None or route is not None:
+        if implementer is not None:
             _require(decision == "go", "only go accepts an implementer override")
-            payload.update(self._route_override(route, implementer))
+            payload["implementer"] = self._override(id, implementer)
         kind, allowed_states = DECISIONS[decision]
         with self.store.transaction():
             p = self._packet(id, seen_through=seen_through)
             _require(p["state"] in allowed_states,
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
-            if decision == "go" and route is None and implementer is None and p["route"] is None and self._route(p) == "light":
-                payload["route"] = "light"
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload, ts=utc_iso(self.clock()))
             state = self._packet(p["id"])["state"]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
 
     @handle("chief", writes=True)
-    def packet_route(self, caller: Caller, id: str, implementer: dict[str, str] | None = None,
-                     route: str | None = None) -> dict[str, Any]:
-        override = self._route_override(route, implementer)
+    def packet_settings(self, caller: Caller, id: str, implementer: dict[str, str]) -> dict[str, Any]:
+        choice = self._override(id, implementer)
         with self.store.transaction():
             p = self._packet(id)
-            _require(p["state"] in DECISIONS["go"][1], "routing requires a proposed, discuss or deferred packet")
+            _require(p["state"] in DECISIONS["go"][1], "changing settings requires a proposed, discuss or deferred packet")
             ev = self.store.append("packet_routed", actor=caller.actor, subject=p["id"],
-                                   payload=override)
-        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer or {},
-                "route": route or ("pinned" if implementer else "default"), "seq": ev.seq}
+                                   payload={"implementer": choice})
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": choice, "seq": ev.seq}
 
     @handle("chief", writes=True)
     def packet_prioritize(self, caller: Caller, id: str, urgent: bool | None = None, before: str | None = None,
@@ -2070,9 +2076,9 @@ class Core:
             else:
                 payload = {"action": "urgent" if urgent else "not-urgent"}
             ev = self.store.append("packet_reprioritized", actor=caller.actor, subject=p["id"], payload=payload)
-            fields = "id, handle, title, urgent, queue_front, waiting_on, route_wait, builds_on, execution, state"
+            fields = "id, handle, title, urgent, queue_front, waiting_on, route_wait AS settings_wait, builds_on, execution, state"
             rows = ordered_packets(self.store.query, fields, "state = 'approved' AND run_started_at IS NULL")
-            queue = [{k: row[k] for k in ("handle", "title", "urgent", "waiting_on", "route_wait")} for row in rows]
+            queue = [{k: row[k] for k in ("handle", "title", "urgent", "waiting_on", "settings_wait")} for row in rows]
         result = {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "approved", "seq": ev.seq,
                   "queue": queue}
         if upgrade_pending.is_pending(self.instance_dir):
@@ -2605,16 +2611,19 @@ class Core:
             elif event.kind == "run_recorded":
                 entry["payload"] = {k: v for k, v in event.payload.items() if k != "receipts"}
             events.append(entry)
-        routes = settings.route_settings
+        project = settings.packet_choice({})
+        for p in packets:
+            p.update(self._pending_settings(p, settings))
         context = {
-            "routes": {name: routes[name] for name in BUILTIN_ROUTES},
+            "implementer_model": project["model"],
+            "effort_guide": project.get("guide_warning") or EFFORT_GUIDES[project["model"]],
             "cursor": cursor,
             "through_seq": through,
             "new_events": events,
             "open_items": items,
             "linked_items": linked_items,
             "held_not_due": held_not_due,
-            "packets": [{**p, "route": packet_route_name(p, routes)} for p in packets
+            "packets": [p for p in packets
                         if p["state"] != "blocked" or p["stop_reason"] in ("plan_ready", "check_in", "handback")],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),
@@ -2635,7 +2644,7 @@ class Core:
                 ))
             ],
             "urgent_to_review": [
-                self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
+                self._summary(p, settings) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
             "policy": {
                 "build_bias_hours": policy["build_bias_hours"],
@@ -2657,24 +2666,26 @@ class Core:
                                    packets=len(context["packets"]), tensions=len(context["open_tensions"]))
         return context
 
-    def _route_override(self, route: str | None, implementer: dict[str, str] | None) -> dict:
-        _require((route is None) != (implementer is None), "supply exactly one of route or implementer")
-        if route is not None:
-            self._check_route(route)
-            return {"route": route}
-        self._check_implementer(implementer)
-        return {"implementer": implementer}
+    def _override(self, id: str, change: dict[str, str]) -> dict[str, str]:
+        from . import config
 
-    def _check_route(self, route: str) -> None:
-        _require(isinstance(route, str) and route in BUILTIN_ROUTES, ROUTE_ERROR)
+        try:
+            config.validate_packet_implementer(change)
+            if "model" in change:
+                config.require_guide(change["model"])
+        except ValueError as exc:
+            raise HandleError(str(exc)) from exc
+        if not change:
+            return {}
+        choice = {**self._packet(id)["implementer"], **change}
+        self._check_implementer(choice)
+        return choice
 
     def _check_implementer(self, choice: dict[str, str]) -> None:
         from . import config, implementer
 
-        if choice == {}:
-            return
         try:
-            cfg = config.load(self.instance_dir / "config.toml")
+            cfg = self._settings()
             cwd = Path(cfg.project.get("repo_path") or self.instance_dir).expanduser()
             implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values, choice)
         except (OSError, ValueError) as exc:
@@ -2706,7 +2717,7 @@ class Core:
         execution: str = "handoff",
         supersedes: str | None = None,
         builds_on: str | None = None,
-        route: str = "default",
+        effort: str = DEFAULT_EFFORT,
         partial_item_ids: list[str] | None = None,
         early_reason: str | None = None,
     ) -> dict[str, Any]:
@@ -2716,7 +2727,8 @@ class Core:
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
         cfg = self._settings()
-        self._check_route(route)
+        if effort != DEFAULT_EFFORT:
+            self._check_implementer({"reasoning_effort": effort})
         packet_id = new_id("pkt")
         with self.store.transaction():
             members = self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason)
@@ -2753,7 +2765,7 @@ class Core:
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
                     **({"hands_on": True} if paced and execution == "handoff" else {}),
-                    "route": route,
+                    "implementer": {"reasoning_effort": effort},
                     "supersedes": supersedes,
                     "builds_on": self._parent_id(builds_on, packet_id) if builds_on is not None else None,
                 },
@@ -2774,14 +2786,15 @@ class Core:
     @handle("shaper", writes=True)
     def packet_revise(
         self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None, builds_on: str | None = None, route: str | None = None,
+        minor: bool | None = None, builds_on: str | None = None, effort: str | None = None,
         partial_item_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(item_ids is None or isinstance(item_ids, list), "item_ids must be a list")
-        if route is not None:
-            self._check_route(route)
+        if effort is not None:
+            choice = {**self._packet(id)["implementer"], "reasoning_effort": effort}
+            self._check_implementer(choice)
         with self.store.transaction():
             p = self._packet(id)
             _require(not (p["state"] == "proposed" and p["go_on_clear"]),
@@ -2808,9 +2821,10 @@ class Core:
                 payload["hands_on"] = True
             if partial_item_ids:
                 payload["partial_item_ids"] = partial_item_ids
-            if route is not None:
-                _require(not minor or self._route(p) == route, "changing the approved route requires a fresh go")
-                payload["route"] = route
+            if effort is not None:
+                _require(not minor or p["implementer"].get("reasoning_effort", DEFAULT_EFFORT) == effort,
+                         "changing approved effort requires a fresh go")
+                payload["implementer"] = choice
             if builds_on is not None:
                 payload["builds_on"] = None if builds_on == "" else self._parent_id(builds_on, p["id"])
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)

@@ -90,7 +90,7 @@ macOS can announce new LaunchAgents at first install. Older plists with Python i
 
 Route edits take effect on next use. To restart the managed server after a change
 to a startup setting such as a role token, add `--restart` to any `sm config` key.
-For example, `sm -i <project> config routes --restart` waits for active work to
+For example, `sm -i <project> config implementer.model --restart` waits for active work to
 finish, restarts the server and wakes the dispatcher.
 To inspect a job or restart an idle timer, substitute its printed label.
 

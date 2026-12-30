@@ -80,7 +80,7 @@ for one session or `sm -i <project> config policy.chief_shell false` for the
 next terminal launch and the automatic hosted reload when idle.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
 
-You can ask the chief to change this instance's packet routes, service tier,
+You can ask the chief to change this instance's packet model, service tier,
 merge policy or hand-off lane count. The shell can inspect state with `sm status`
 and read settings with `sm config KEY`. On your explicit word the chief requests
 approval for a separate settings tool that runs `sm config`. It reads the setting
@@ -330,7 +330,7 @@ sm -i demo config policy.research_model claude-opus-4-6 --effort high
 ```
 
 Interactive research threads always use Codex. They start with the saved
-default hand-off model and effort, using Codex catalog defaults for missing
+implementer model and any legacy saved effort, using Codex catalog defaults for missing
 values. The two settings then stay independent of hand-offs and background
 research. New threads use the saved service tier and ignore temporary overrides.
 Open threads keep the settings they started with.
@@ -447,52 +447,33 @@ The same controls work for these rules. Changes apply on next use without a rest
 The two hold settings are under **Chief**. They apply when placing or renewing
 a hold. Existing deadlines stay fixed.
 
-### Packet routes
+### Packet effort
 
-The shaper can choose a route for hand-offs and attached work, including items
-labelled `attached`. Ask the chief to change the route or pin a model or effort
-before or at go. Switching to attached at go keeps the choice unless you override it.
-For hand-offs and attached plans, `sm attach` resumes the settings saved in the
-Codex thread, even if the project's route has changed.
+The shaper selects effort for each hand-off or attached plan. Most work runs at medium.
+Look for the reason in the rationale when it picks another level. Ask the Chief to change
+the model or effort before or at go. Switching to attached preserves the selection.
+`sm attach` resumes the settings saved in the Codex thread.
 If the terminal fails to open and sm says the plan is still waiting, retry
 with the join command in **Needs you**. The retry uses the planning settings.
 When you rejoin, Codex keeps the thread’s own settings, including changes you made
 with `/model`. Work shows the settings used for planning.
 
-Every project starts with three routes. Built-in settings follow sm releases.
+Projects use `gpt-6.3-astra` unless you save another model with
+`sm -i <project> config implementer.model MODEL`. First write its advice in
+[effort.toml](src/shape_manipulator/effort.toml), shared by all projects and shipped with sm.
+An existing selection without a guide still runs with a warning. Upgrades keep your model.
+Waiting work uses medium unless it carries its own effort.
 
-| Route | Codex model | Effort |
-| --- | --- | --- |
-| `default` | `gpt-6.3-astra` | high |
-| `light` | `gpt-6.2-sol` | high |
-| `complex` | `gpt-6.3-astra` | max |
-
-Run `sm -i <project> config routes` to see each pair and whether it’s built-in or saved.
-Upgrade keeps saved choices, including any default copied from Codex. To follow releases
-again, run `sm -i <project> config routes.default --clear`. Substitute `light` or `complex`
-to reset either of those. To save a pair, use `sm -i <project> config routes.light MODEL --effort high`.
-Omit `--effort` to save the model’s catalog default. Service tier applies to all three.
-
-If Codex on the mini lacks a requested model or effort, Work and Chief status show
-why that packet is waiting. This also applies to packet pins. Other work can start
-and sm retries automatically. Existing packets can still use a saved custom route.
-Once they’ve started, use the removal command shown by `sm config` or `sm upgrade`.
-
-Editing the default route preserves temporary overrides. Read `sm config routes.default`
-to see the effective pair, each override’s expiry and the saved value it returns to.
-The aliases `implementer.model` and `implementer.reasoning_effort` read or set one field.
-Use `sm config implementer.reasoning_effort high --until 23:59` for a temporary effort
-and `sm config implementer.reasoning_effort --clear-override` to restore the saved effort
-early. A plain alias edit clears that field’s override. Service tier accepts the same options.
-
-The next shaping context, proposal check and packet kickoff use the saved routes
+Use `--until 23:59` for a temporary model or service tier. Use `--clear-override` to end
+one early. A permanent edit clears that field’s override.
+The next shaping pass and kickoff pick up the current model
 without a restart. Any `sm config` key accepts `--restart` if you want to restart
 the managed server after active work finishes.
 
-Use `sm -i <project> routes --since YYYY-MM-DD` to compare hand-offs by route and
-kickoff settings. The report shows token usage, blocked stops, PR feedback turns,
+Use `sm -i <project> efforts --since YYYY-MM-DD` to compare hand-offs by model and
+effort at kickoff. The report keeps historical labels and shows token usage, blocked stops, PR feedback turns,
 automatic check fixes, steer requests and outcomes. Each combination
-has its own total, such as `default · gpt-6.3-astra/high`. Answers that need no change
+has its own total, such as `gpt-6.3-astra/medium`. Answers that need no change
 and all post-merge questions contribute tokens but don't count as rework. A missing model or effort appears
 as `unverified`. Add `--json` for packet-level data and totals.
 
@@ -757,7 +738,7 @@ The count defaults to 1 and must be a positive integer. Set it to 1 before switc
 Each **urgent** hand-off runs in its own lane under either policy. Several can run at once,
 alongside all the ordinary work. A cleared fast-lane packet gets this treatment automatically.
 Urgency lasts through startup, answers, PR feedback and the wait for an auto merge.
-An unfinished dependency, unavailable model route or pending sm upgrade still holds up a start.
+An unfinished dependency, unavailable model or pending sm upgrade still holds up a start.
 
 An ordinary hand-off that stops for a question frees its lane. When the shaper queues
 Justin’s reply, the dispatcher resumes the existing thread as soon as a lane is free.
@@ -1583,10 +1564,8 @@ In SSH mode Refresh (⌘R) and wake replace a slow read with a fresh one. When t
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),
 merge policy, hand-off lanes, role agents, models and efforts,
-chief permission mode, shell access or idle timeout, the project context folder, the runbook path, a route or the service tier.
-Each route shows its model, effort and source. Choose **Reset to built-in** to follow sm releases.
-Use **Overrides** on the default route
-to set or clear a temporary model or effort. **Edit…** starts from the saved pair. Choose **Update draft**
+chief permission mode, shell access or idle timeout, the project context folder, the runbook path, the implementer model or service tier.
+Use **Edit…** for a permanent or temporary model or service tier. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading
 keep the draft for that host and project while the window is open. The project
@@ -1598,9 +1577,8 @@ server restart when applicable and lists the settings it applies to. Confirm wit
 on the mini, discard the stale draft to see the reloaded values.
 
 Project Settings loads the mini’s model catalogs separately when it opens.
-Research, other Codex roles and each route have their own model and effort menus.
-**Service tier (all routes)** applies to hand-offs and attached plans. You can stage
-a model and its compatible effort and tier together.
+Research and other Codex roles have their own model and effort menus.
+**Service tier** applies to hand-offs and attached plans. You can stage a model and tier together.
 When a catalog is unavailable, use **Retry catalogs** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.
 

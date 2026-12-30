@@ -1,0 +1,6 @@
+"gpt-6.3-astra" = """
+Medium (default) — most work, including open-ended, product, design and taste decisions and clear goals with familiar solutions. More effort won't settle an unsettled goal.
+High — a clear goal with a tangled cause or subtle interactions, like an intermittent failure.
+Max (rare) — a clear goal that's hard to verify and costly to get wrong, like an irreversible migration, a subtle race or proving two implementations equivalent. First answer what extra reasoning will tackle, how to recognize progress and whether it needs another decision from Justin.
+Low — small mechanical changes a check would catch.
+Size and importance alone never raise effort. Raise it on retry only if difficulty caused the failure. For misread intent, fix the brief."""

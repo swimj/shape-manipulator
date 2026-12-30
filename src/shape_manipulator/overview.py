@@ -9,7 +9,7 @@ from typing import Literal
 
 from . import conflicts, landing, replies, upgrade_pending
 from .activity import recent_activity
-from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
+from .config import Config
 from .core import DECISIONS, LESSONS_BY_STATE, PacketChanged, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks, queue_front_field
 from .projector import NEEDS_YOU, OPEN_PACKET
@@ -293,15 +293,6 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             run_fields += ",pr_conflicting"
         if index_version >= 33:
             run_fields += ",implementer"
-        if index_version >= 34:
-            detail_fields += ",p.route"
-        elif index_version == 33:
-            # A chief pin can equal the light entry even before replay adds its route column.
-            run_fields += """,CASE WHEN implementer != '{}' THEN (
-                SELECT CASE WHEN kind IN ('packet_go','packet_routed') THEN 'pinned' END FROM events
-                WHERE subject=p.id AND kind IN ('packet_proposed','packet_revised','packet_revised_after_go',
-                    'packet_reproposed_after_go','packet_go','packet_routed') AND json_type(payload,'$.implementer')='object'
-                ORDER BY seq DESC LIMIT 1) END AS route"""
         if index_version >= 42:
             detail_fields += ",p.feedback_outcome,p.feedback_reply"
         if index_version >= 46:
@@ -320,11 +311,10 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
         # A waiting chain can take the next lane when its parent merges.
         # Keep Run next available on the ready approval behind it.
         front = next((p for p in packets if can_prioritize(p) and not p["urgent"]), None)
-        queue_front_id = front["id"] if front and not (front.get("waiting_on") or front.get("route_wait")) else None
+        queue_front_id = front["id"] if front and not (front.get("waiting_on") or front.get("settings_wait")) else None
         home = cfg.instance_dir or cfg.db_path.parent
         paused = upgrade_pending.is_pending(home)
         runs_dir = home / "runs"
-        routes = cfg.route_settings
         through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
         for packet in packets:
             if index_version >= 7:
@@ -335,11 +325,9 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                 packet["reply_queued"] = int(label is not None)
                 if label:
                     packet["reply_label"] = label
-            route = packet["route"] = packet_route_name(packet, routes)
-            pin = packet.pop("implementer", None)
-            choice = pin if route == "pinned" else routes.get(route)
-            if route != "default" and choice and packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued"):
-                packet.update({k: choice[k] for k in PACKET_IMPLEMENTER_KEYS if isinstance(choice.get(k), str)})
+            if packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued"):
+                packet.update(cfg.packet_choice(packet))
+            packet.pop("implementer", None)
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
             if index_version >= 54:
                 if not packet["pr_head"]:
@@ -439,7 +427,6 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
                 event["detail"] = _run_detail(json.loads(payload))
         result = {
             "version": 1, "project": cfg.name, "through_seq": through,
-            "implementer_routes": routes,
             "packets": packets + completed, "pr_stacks": pr_stacks(packets),
             "backlog": backlog, "tensions": tensions,
             "active_lessons": active_lessons,

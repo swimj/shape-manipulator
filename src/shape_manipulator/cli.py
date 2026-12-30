@@ -36,7 +36,7 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
-from .inspection import public_identifier, public_routes
+from .inspection import public_identifier
 from .settings_view import (EDITABLE, policy_label, catalog_view, research_catalog, research_choices, runbook_warning,
                             settings_view, validation_message)
 from .store import Store, dumps
@@ -120,7 +120,7 @@ def cmd_call(args: argparse.Namespace) -> int:
                 "pr_read": "id", "pr_checks": "id", "pr_rebase": "id", "pr_feedback": "id", "handoff_control": "id",
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
                 "packet_shelve": "id", "packet_move_shelved": "id", "packet_drop_shelved": "id",
-                "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
+                "packet_decide": "id", "packet_settings": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     verbatim = {"packet_shelve": "reason", "packet_drop_shelved": "reason",
                 "pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",
                 "pr_read": "path", "research_ask": "question", "open_research_thread": "framing",
@@ -171,7 +171,6 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     from .steering import RECENT_STEERS
 
     name = cfg.name
-    route_settings = cfg.route_settings
     paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(ordered_packets(store.query, f"p.*, {replies.stage_sql()} AS reply_stage", OPEN_PACKET))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
@@ -400,11 +399,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if p["urgent"] and can_prioritize(p):
                 out.append(f"      Clear urgent with `sm -i {name} decide {p['handle']} not-urgent`")
             if state in ("proposed", "discuss", "deferred", "approved", "queued"):
-                route = config.packet_route_name(p, route_settings)
-                if route not in ("default", "pinned"):
-                    out.append(f"      {route.capitalize()} route")
-                elif route == "pinned":
-                    out.append("      Pinned · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
+                choice = cfg.packet_choice(p)
+                out.append(f"      {choice['model']} · {choice['reasoning_effort']} effort")
+                if warning := choice.get("guide_warning"):
+                    out.append(f"      {warning}")
             elif p["model"] and (state == "running" or p["execution"] == "attached"):
                 label = "Planning · " if p["execution"] == "attached" else ""
                 settings = (p["model"], p["reasoning_effort"], p["service_tier"])
@@ -417,8 +415,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                     out.append(f"      {p['pr_url']} · last known {p['pr_state'] or 'unknown'}")
                 out.append(f"      return with `{cfg.attach_command(p['handle'])}`")
                 continue
-            if p["route_wait"]:
-                out.append(f"      {p['route_wait']}")
+            if p["settings_wait"]:
+                out.append(f"      {p['settings_wait']}")
             if p["waiting_on"]:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
                 if p["parent_state"] == "shelved":
@@ -1276,7 +1274,7 @@ def cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_routes(args: argparse.Namespace) -> int:
+def cmd_efforts(args: argparse.Namespace) -> int:
     from . import routes
 
     since = args.since or datetime.now(UTC).date() - timedelta(days=29)
@@ -1441,62 +1439,15 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 def _config_key(key: str) -> str:
-    if key in ("cleanup", "merge_policy", "routes", "routes.default") or key in config.DEFAULT_ROUTE_ALIASES:
+    if key in ("cleanup", "merge_policy"):
         return key
     if key == "policy.notify_command_configured" or (
             key.startswith("policy.") and key[7:] in config.DEFAULT_POLICY and key != "policy.notify_command"):
         return key
     if key in EDITABLE:
         return key
-    if key.startswith("routes."):
-        if config.valid_route_name(key.removeprefix("routes.")):
-            return key
-        raise argparse.ArgumentTypeError(config.ROUTE_ERROR)
     raise argparse.ArgumentTypeError(f"invalid choice: {key!r}")
 
-
-def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None) -> tuple[str, str]:
-    from .settings_batch import stage_batch
-
-    cfg = config.load(home / "config.toml")
-    for warning in cfg.route_warnings():
-        print(warning, file=sys.stderr)
-    routes = public_routes(cfg, config.ImplementerSettings(cfg.implementer), cfg.routes)
-    if args.key == "routes":
-        current = json.dumps(routes)
-        return current, current
-    name = args.key.removeprefix("routes.")
-    if name not in config.BUILTIN_ROUTES and (name not in cfg.routes or args.value is not None):
-        raise ValueError(config.ROUTE_ERROR)
-    if public_identifier(cfg, name) != name:
-        raise ValueError("A route name must be a public identifier")
-    old = json.dumps(routes[name])
-    if doc is None:
-        return old, old
-    if name not in config.BUILTIN_ROUTES:
-        # Only --clear is allowed on existing custom entries.
-        doc.get("routes", {}).pop(name, None)
-        return old, "(unset)"
-    if args.offline:
-        pair = {"model": args.value, "reasoning_effort": args.effort}
-        config.validate_packet_implementer(pair)
-        if name == "default":
-            config.set_implementer_pins(doc, pair)
-        else:
-            if name == "light":
-                doc.get("policy", {}).pop("light_implementers", None)
-            doc.setdefault("routes", {})[name] = pair
-    else:
-        edit = {"clear": True} if args.clear else {"value": args.value}
-        if args.effort is not None:
-            edit["effort"] = args.effort
-        try:
-            stage_batch(doc, cfg, home, {args.key: edit})
-        except ValueError as exc:
-            raise ValueError(validation_message(cfg, exc)) from None
-    settings = config.ImplementerSettings(doc.get("implementer", {}))
-    updated = public_routes(cfg, settings, config.configured_routes(doc))
-    return old, json.dumps(updated[name])
 
 
 RESEARCH_MODELS = ("policy.research_model", "policy.research_thread_model")
@@ -1515,8 +1466,6 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     from . import implementer
 
     key, value = args.key, args.value
-    if key == "routes" or key.startswith("routes."):
-        return _route_config(home, args, doc)
     path = home / "config.toml"
     if key == "project.context_path":
         old = str(config.context_folder(config.load(path).project) or "(unset)")
@@ -1643,7 +1592,7 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
                         edits.enter_context(config.lock_config_directory(path.parent))
                         locked_dirs.add(path.parent)
                     reset = args.clear and args.key.startswith("policy.")
-                    documents[path] = edits.enter_context(config.edit_locked_config(path, migrate=not reset))
+                    documents[path] = edits.enter_context(config.edit_locked_config(path))
                 labels = _config_value(home, args, documents.get(path), until)
                 if path in reports and reports[path][1] != labels[1]:
                     raise ValueError(f"shared config {path} would receive different values")
@@ -1702,7 +1651,7 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     from .settings_batch import StaleRevision, confirmed_view, finalize, parse_batch, stage_public
 
     try:
-        with config.edit_config(home / "config.toml", migrate=False) as doc:
+        with config.edit_config(home / "config.toml") as doc:
             cfg = config.from_document(home / "config.toml", doc.unwrap())
             view = confirmed_view(cfg, home, args.if_current)
             try:
@@ -1756,7 +1705,7 @@ def _cleanup(args: argparse.Namespace, home: Path) -> int:
             command = "sm" if os.environ.get("SM_HOME") else f"sm -i {shlex.quote(home.name)}"
             print(f"{command} config cleanup --if-current {policy_cleanup.revision(home, rows)} --remove KEY")
             return 0
-        with config.edit_config(path, migrate=False) as doc:
+        with config.edit_config(path) as doc:
             cfg = config.from_document(path, doc.unwrap())
             rows = policy_cleanup.candidates(cfg)
             if args.if_current != policy_cleanup.revision(home, rows):
@@ -1799,7 +1748,6 @@ def cmd_config(args: argparse.Namespace) -> int:
     if args.key and args.key.startswith("policy.") and args.key not in EDITABLE and (args.value is not None or args.clear):
         return _failure(args, 2, "Read-only policy setting. Review matching defaults with sm config cleanup.")
     implementer_key = args.key and args.key.startswith("implementer.")
-    route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
     if args.catalog and not args.json:
         return _failure(args, 2, "--catalog requires --json", "error: ")
     if args.batch is not None:
@@ -1810,19 +1758,16 @@ def cmd_config(args: argparse.Namespace) -> int:
         return _failure(args, 2, "--restart requires a config key", "error: ")
     reset = args.clear and args.key in EDITABLE and args.key.startswith("policy.") and args.key not in config.THREAD_KEYS
     if args.clear and (args.value is not None or not (
-            reset or route_key or args.key in ("service.runbook", "project.context_path"))):
-        return _failure(args, 2, "--clear requires an editable policy default, routes.NAME, service.runbook or project.context_path without a value", "error: ")
-    if args.key == "routes" and (args.value is not None or args.clear):
-        return _failure(args, 2, "set or clear routes.NAME", "error: ")
-    if args.effort is not None and not ((route_key or args.key in RESEARCH_MODELS) and args.value is not None):
-        return _failure(args, 2, "--effort requires a route, background research or interactive research model", "error: ")
+            reset or args.key in ("service.runbook", "project.context_path"))):
+        return _failure(args, 2, "--clear requires an editable policy default, service.runbook or project.context_path without a value", "error: ")
+    if args.effort is not None and not (args.key in RESEARCH_MODELS and args.value is not None):
+        return _failure(args, 2, "--effort requires a background research or interactive research model", "error: ")
     if args.until is not None and (not implementer_key or args.value is None):
         return _failure(args, 2, "--until requires an implementer key and value", "error: ")
     if args.clear_override and (not implementer_key or args.value is not None):
         return _failure(args, 2, "--clear-override requires an implementer key without a value", "error: ")
-    if args.offline and not ((implementer_key and args.value is not None) or
-                             (route_key and args.value is not None and args.effort is not None)):
-        return _failure(args, 2, "--offline requires an implementer key and value or routes.NAME MODEL --effort EFFORT", "error: ")
+    if args.offline and not (implementer_key and args.value is not None):
+        return _failure(args, 2, "--offline requires an implementer key and value", "error: ")
     cfg = None
     try:
         until = config.parse_until(args.until) if args.until is not None else None
@@ -1847,13 +1792,11 @@ def cmd_config(args: argparse.Namespace) -> int:
         edit_key = key if args.value is not None or args.clear_override else None
         if chief and not edit_key:
             # Keep Chief reads offline.
-            settings, choices, routes = config.ImplementerSettings(cfg.implementer), {}, cfg.routes
+            settings, choices = config.ImplementerSettings(cfg.implementer), {}
         else:
-            settings, choices, routes = implementer.configure(cfg, home, key=edit_key, value=args.value,
+            settings, choices = implementer.configure(cfg, home, key=edit_key, value=args.value,
                                                               until=until, show_choices=key is None, offline=args.offline)
         if key is None:
-            for warning in cfg.route_warnings():
-                print(warning, file=sys.stderr)
             print(f"project.merge_policy = {cfg.merge_policy}")
             for name in config.DEFAULT_POLICY:
                 if "policy." + name not in config.ROLE_KEYS:
@@ -1870,11 +1813,10 @@ def cmd_config(args: argparse.Namespace) -> int:
                         print(f"  {research_choices(cfg)}")
             for field, value in _thread_labels(cfg).items():
                 print(f"policy.research_thread_{field} = {value}")
-            print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
-            for field in config.PACKET_IMPLEMENTER_KEYS:
-                if field in choices:
-                    options = ", ".join(public_identifier(cfg, v) for v in choices[field])
-                    print(f"  {field} choices: {options or '(none)'}")
+            print(f"implementer.model = {settings.label('model', cfg)}")
+            if "model" in choices:
+                options = ", ".join(public_identifier(cfg, v) for v in choices["model"])
+                print(f"  model choices: {options or '(none)'}")
     except (ValueError, OSError, RuntimeError) as exc:
         if cfg is not None and isinstance(exc, ValueError) and implementer_key:
             exc = ValueError(validation_message(cfg, exc))
@@ -1889,7 +1831,8 @@ def cmd_config(args: argparse.Namespace) -> int:
             line += "  (configured model is missing from the catalog)"
         elif choices:
             line += "  (Codex omits tier choices, so only identifier syntax is checked)"
-        line += "  (all routes)"
+    if key in (None, "model") and (warning := config.guide_warning(settings.values["model"])):
+        print(warning, file=sys.stderr)
     print(line)
     before = config.ImplementerSettings(cfg.implementer, settings.now)
     changed = args.restart and before.label(key, cfg) != settings.label(key, cfg)
@@ -2392,13 +2335,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_handoff)
 
     p = command("config", "one instance", "show or set instance settings (all instances with --all-instances)",
-                description="Set a route with routes.default MODEL --effort EFFORT or routes.NAME MODEL --effort EFFORT. "
-                            "Choose default, light or complex. --clear resets to built-in. Default overrides survive edits. "
-                            "implementer.model and implementer.reasoning_effort are aliases for its saved values. "
+                description="Set the packet model with implementer.model MODEL. "
                             "Use policy.research_model MODEL [--effort LEVEL] for background research. "
                             "Use policy.research_thread_model MODEL [--effort LEVEL] for interactive Codex research. "
                             "Read their choices with --json --catalog policy.research_model. "
-                            "Service tier applies to all routes. A packet model change must support "
+                            "A packet model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
@@ -2420,21 +2361,21 @@ def build_parser() -> argparse.ArgumentParser:
                         "policy.chief_permission_mode (auto or manual), "
                         "policy.chief_shell, policy.chief_live_notices and policy.auto_answer_questions (true or false), "
                         "policy.chief_idle_seconds, policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
-                        "service.runbook, implementer.KEY, routes or routes.NAME")
+                        "service.runbook, implementer.model or implementer.service_tier")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
                        help="read a key for every instance listed by 'sm instances', or validate it for all before writing")
     scope.add_argument("--offline", action="store_true",
-                       help="save an explicit implementer value or route model/effort pair without a catalog check")
+                       help="save an explicit implementer value without a catalog check")
     override = p.add_mutually_exclusive_group()
     override.add_argument("--until", metavar="TIME",
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
-    override.add_argument("--clear", action="store_true", help="reset a policy or route to built-in, or remove a legacy route, service declaration or context path setting")
+    override.add_argument("--clear", action="store_true", help="reset a policy to built-in, or remove a service declaration or context path setting")
     p.add_argument("--effort", metavar="EFFORT",
-                   help="effort for a route or research model (required for offline routes)")
+                   help="effort for a research model")
     p.add_argument("--restart", action="store_true",
                    help="with any key, restart managed servers after active work finishes")
     p.set_defaults(func=cmd_config)
@@ -2602,11 +2543,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
 
-    p = command("routes", "one instance", "compare hand-off outcomes, tokens and rework by implementer route")
+    p = command("efforts", "one instance", "compare hand-off outcomes, tokens and rework by model and effort")
     p.add_argument("--since", type=date.fromisoformat, metavar="YYYY-MM-DD",
                    help="include hand-offs first started on or after this UTC date (default last 30 days)")
-    p.add_argument("--json", action="store_true", help="show per-packet records and per-route totals as JSON")
-    p.set_defaults(func=cmd_routes)
+    p.add_argument("--json", action="store_true", help="show per-packet records and totals by settings as JSON")
+    p.set_defaults(func=cmd_efforts)
 
     p = command("spend", "one instance", "Claude spend trends, cost per merge, cache hits and shaper context",
                 description="Show recorded Claude spend by role, merge efficiency, cache hits and context size.")

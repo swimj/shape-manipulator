@@ -40,13 +40,13 @@ def test_route_labels_split_by_kickoff_name_and_settings(store, capsys):
         "fallback": "default · gpt-6.3-astra/high",
         "missing": "unverified",
     }
-    assert cli.main(["routes", "--json"]) == 0
+    assert cli.main(["efforts", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert {p["id"]: p["route"] for p in report["handoffs"]} == expected
-    assert {g["route"]: g["handoffs"] for g in report["totals"]} == Counter(expected.values())
+    assert {p["id"]: p["settings"] for p in report["handoffs"]} == expected
+    assert {g["settings"]: g["handoffs"] for g in report["totals"]} == Counter(expected.values())
 
-    assert cli.main(["routes"]) == 0
-    packets, totals = capsys.readouterr().out.split("Totals by route")
+    assert cli.main(["efforts"]) == 0
+    packets, totals = capsys.readouterr().out.split("Totals by settings")
     for label, count in Counter(expected.values()).items():
         assert packets.count(label) == count and totals.count(label) == 1
 
@@ -100,7 +100,7 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     event("run_started", "attached", applied_route="light", requested_implementer=choice, **choice)
     event("packet_proposed", "unstarted")
 
-    command = ["-i", "demo", "routes", "--since", "2026-12-02"]
+    command = ["-i", "demo", "efforts", "--since", "2026-12-02"]
     version = store.query_one("PRAGMA data_version")[0]
     assert cli.main([*command, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -109,27 +109,27 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     pinned = "pinned · lighter/low"
     default = "default · stronger/xhigh"
     assert packets["a"] == {"id": "a", "handle": "1234", "title": "Pin the token", "size": "S", "state": "merged",
-                            "started_at": "2026-12-02T00:00:00Z", **choice, "requested": choice, "route": pinned,
+                            "started_at": "2026-12-02T00:00:00Z", **choice, "requested": choice, "settings": pinned,
                             "input_tokens": 24, "output_tokens": 10, "cache_tokens": 8,
                             "blocked_stops": 1, "pr_feedback_turns": 1, "check_fix_turns": 1, "steers": 1}
-    assert packets["b"]["route"] == packets["fallback"]["route"] == default
+    assert packets["b"]["settings"] == packets["fallback"]["settings"] == default
     assert packets["fallback"]["requested"] == choice and packets["fallback"]["model"] == "stronger"
-    assert packets["unknown"]["route"] == "unverified" and packets["unknown"]["input_tokens"] is None
-    totals = {g["route"]: g for g in report["totals"]}
-    assert totals[pinned] == {"route": pinned, "handoffs": 2, "outcomes": {"merged": 1, "running": 1},
+    assert packets["unknown"]["settings"] == "unverified" and packets["unknown"]["input_tokens"] is None
+    totals = {g["settings"]: g for g in report["totals"]}
+    assert totals[pinned] == {"settings": pinned, "handoffs": 2, "outcomes": {"merged": 1, "running": 1},
                               "input_tokens": 25, "output_tokens": 12, "cache_tokens": 8,
                               "blocked_stops": 1, "pr_feedback_turns": 1, "check_fix_turns": 1, "steers": 1}
-    assert totals[default] == {"route": default, "handoffs": 2, "outcomes": {"abandoned": 1, "failed": 1},
+    assert totals[default] == {"settings": default, "handoffs": 2, "outcomes": {"abandoned": 1, "failed": 1},
                                "input_tokens": 71, "output_tokens": 9, "cache_tokens": 7,
                                "blocked_stops": 0, "pr_feedback_turns": 0, "check_fix_turns": 0, "steers": 0}
     assert cli.main(command) == 0
     output = capsys.readouterr().out
-    assert "Pin the token" in output and pinned in output and "Totals by route" in output
+    assert "Pin the token" in output and pinned in output and "Totals by settings" in output
     assert store.query_one("PRAGMA data_version")[0] == version
 
 
 def test_empty_routes(store, capsys):
-    assert cli.main(["routes", "--since", "2026-12-01", "--json"]) == 0
+    assert cli.main(["efforts", "--since", "2026-12-01", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"since": "2026-12-01", "handoffs": [], "totals": []}
-    assert cli.main(["routes"]) == 0
+    assert cli.main(["efforts"]) == 0
     assert "No hand-offs" in capsys.readouterr().out

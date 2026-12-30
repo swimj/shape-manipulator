@@ -249,7 +249,7 @@ struct Packet: Codable, Identifiable {
     var checkInLink: URL? {
         state == "blocked" && stop_reason == "check_in" ? codexThread(thread_id) : nil
     }
-    let stop_reason, attach_command, restack_note, rebase_stage, route_wait, dispatch_wait: String?
+    let stop_reason, attach_command, restack_note, rebase_stage, settings_wait, dispatch_wait: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let check_fix: CheckFix?
     let pr_head: String?
@@ -259,7 +259,7 @@ struct Packet: Codable, Identifiable {
     let blocked_seq, reply_queued: Int?
     let reply_label, reply_issue: String?
     let run_id, run_started_at: String?
-    let model, reasoning_effort, service_tier, route: String?
+    let model, reasoning_effort, service_tier, guide_warning: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
     var completion_pending: Bool?
@@ -313,32 +313,14 @@ struct Packet: Codable, Identifiable {
         return prefix + parts.joined(separator: " · ")
     }
 
-    var routeSummary: String? {
-        let label: String?
-        switch route {
-        case "pinned": label = "Pinned settings"
-        case "default", nil: label = nil
-        case let name?: label = name.capitalized + " route"
-        }
-        guard execution == "attached", !awaitingKickoff, let recordedSettings else { return label }
-        return [label, recordedSettings].compactMap { $0 }.joined(separator: " · ")
+    var settingsSummary: String? {
+        awaitingKickoff ? reasoning_effort.map { $0 + " effort" } : recordedSettings
     }
 
-    func packetSettings(routes: [String: RouteSettings]?) -> String? {
-        if !awaitingKickoff {
-            let parts = [route.map { "Route: " + $0 }, recordedSettings].compactMap { $0 }
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
-        }
-        // An older mini can supply a requested pair without its route.
-        guard let route else { return RouteSettings(model: model, reasoning_effort: reasoning_effort).label }
-        if route == "pinned" {
-            return RouteSettings(model: model, reasoning_effort: reasoning_effort).label.map { "Pinned · " + $0 }
-        }
-        if route != "default", let routes, routes[route] == nil {
-            return "Route: " + route + " · settings unavailable"
-        }
-        let settings = routes?[route]
-        return "Route: " + route + (settings?.label.map { " → currently " + $0 } ?? "")
+    var packetSettings: String? {
+        guard awaitingKickoff else { return recordedSettings }
+        let parts = [model, settingsSummary, guide_warning].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     var group: String {
@@ -365,7 +347,7 @@ struct Packet: Codable, Identifiable {
 
     var dependencyNote: String? {
         if let dispatch_wait { return dispatch_wait }
-        if let route_wait { return route_wait }
+        if let settings_wait { return settings_wait }
         guard let waiting_on else { return nil }
         if parent_state == "shelved" { return "Waiting on shelved parent " + waiting_on }
         return "Waiting on " + waiting_on + (dependency_issue.map { " · parent " + $0 } ?? "")
@@ -423,7 +405,8 @@ enum PacketAction: String, Codable {
         switch self {
         case .go:
             let mode = packet.execution == "attached" ? "attached" : "hand-off"
-            return "Go is final. It approves this brief and starts work in \(mode) mode when dispatch is ready."
+            let effort = packet.reasoning_effort.map { " at " + $0 + " effort" } ?? ""
+            return "Go is final. It approves this brief and starts work in \(mode) mode\(effort) when dispatch is ready."
         case .noGo: return "Reject this packet and return its items to intake."
         case .defer: return "Park this packet for later with its brief and items together."
         case .undefer: return "Return this packet to the proposals awaiting your decision."
@@ -542,18 +525,8 @@ struct WikiSnapshot: Codable {
     let diffs: [WikiDiff]
     let rebuild: WikiDiff?
 }
-struct RouteSettings: Codable {
-    let model, reasoning_effort: String?
-
-    var label: String? {
-        let keys = [model, reasoning_effort].compactMap { $0 }
-        return keys.isEmpty ? nil : keys.joined(separator: " · ")
-    }
-}
-
 struct Snapshot: Codable {
     let history_id: String?
-    let implementer_routes: [String: RouteSettings]?
     let version, through_seq: Int
     let project: String
     private(set) var packets: [Packet]
@@ -781,9 +754,7 @@ struct InstanceSettings: Codable {
         let rows: [Setting]
 
         var visibleRows: [Setting] {
-            // Older minis edit the two aliases and send a redundant read-only route.
-            let aliases = rows.contains { $0.key == "implementer.model" }
-            return rows.filter { $0.key != "routes.NAME" && (!aliases || !$0.isDefaultRoute || $0.editable == true) }
+            rows.filter { !$0.key.hasPrefix("routes.") && $0.key != "implementer.reasoning_effort" }
         }
     }
     let revision: String
@@ -791,9 +762,7 @@ struct InstanceSettings: Codable {
 
     func implementerValue(_ key: String) -> String? {
         let rows = groups.lazy.flatMap(\.rows)
-        if let alias = rows.first(where: { $0.key == "implementer." + key }) { return alias.value }
-        let route = rows.first { $0.isDefaultRoute }
-        return key == "model" ? route?.value : key == "reasoning_effort" ? route?.effort : nil
+        return rows.first { $0.key == "implementer." + key }?.value
     }
 }
 
@@ -811,61 +780,22 @@ struct ModelCatalog: Decodable {
 
 struct Setting: Codable, Identifiable {
     let key, title, note: String
-    let value, effort, pinned, until: String?
+    let value, pinned, until: String?
     let choices: [String]?
     let defaults: [String: [String: String]]?
     let claudeEfforts: [String]?
     let role: String?
     let editable, restart: Bool?
-    struct Override: Codable {
-        let until: String
-        let pinned: String?
-    }
-    let overrides: [String: Override]?
     let modelEfforts: Bool?
     var catalogDefault: Bool?
     var source, defaultValue: String?
 
-    var routeSource: String?
-    var builtIn: RouteSettings?
-
     var canReset: Bool {
         guard editable == true else { return false }
-        if isRoute { return routeSource == "saved" && builtIn != nil }
         return source == "saved" && defaultValue != nil
     }
 
-    var isDefaultRoute: Bool { key == "routes.default" }
-
-    var overrideFields: [Setting] {
-        guard isDefaultRoute && editable == true else { return [] }
-        return ["model", "reasoning_effort"].map { field in
-            let active = overrides?[field]
-            return Setting(key: "implementer." + field,
-                           title: field == "model" ? "Temporary model" : "Temporary effort",
-                           note: "Applies to the default route until the specified time.",
-                           value: field == "model" ? value : effort, effort: nil, pinned: active?.pinned, until: active?.until,
-                           choices: nil, defaults: nil, claudeEfforts: nil, role: nil,
-                           editable: true, restart: restart, overrides: nil, modelEfforts: nil)
-        }
-    }
-
-    func saved(_ field: String) -> String? {
-        if let active = overrides?[field] { return active.pinned }
-        return field == "model" ? value : effort
-    }
-
-    func routeLabel(model: String?, effort: String?) -> String {
-        func label(_ field: String, _ saved: String?, _ effective: String?) -> String {
-            let fallback = saved ?? "(unpinned)"
-            guard let active = overrides?[field] else { return fallback }
-            return "\(effective ?? "(unpinned)") (until \(active.until), then \(fallback))"
-        }
-        return label("model", model, value) + " · " + label("reasoning_effort", effort, self.effort)
-    }
-
     var id: String { key }
-    var isRoute: Bool { key.hasPrefix("routes.") }
     var isRunbook: Bool { key == "service.runbook" }
     var implementer: Bool { key.hasPrefix("implementer.") }
     var displayed: String {
@@ -874,10 +804,7 @@ struct Setting: Codable, Identifiable {
         }
         if catalogDefault == true { return "Catalog default" }
         if modelEfforts == true && key.hasSuffix("_effort") && value == nil { return "No effort setting" }
-        let current = value ?? (isRoute || implementer ? "(unpinned)" : "(unset)")
-        if isRoute {
-            return routeLabel(model: saved("model"), effort: saved("reasoning_effort")) + (routeSource.map { " (\($0))" } ?? "")
-        }
+        let current = value ?? (implementer ? "(unpinned)" : "(unset)")
         if let until { return "\(current) (until \(until), then \(pinned ?? "(unpinned)"))" }
         return current
     }
@@ -887,7 +814,6 @@ struct SettingEdit: Identifiable {
     var id: String { key }
     let setting: Setting
     var value: String
-    var effort: String
     var until = ""
     var clear = false
     // Display dependent changes in the confirmation sheet without sending them as explicit pins.
@@ -895,8 +821,7 @@ struct SettingEdit: Identifiable {
 
     init(_ setting: Setting) {
         self.setting = setting
-        value = setting.saved("model") ?? ""
-        effort = setting.saved("reasoning_effort") ?? ""
+        value = setting.value ?? ""
         until = setting.until ?? ""
     }
 
@@ -905,13 +830,6 @@ struct SettingEdit: Identifiable {
         if let automatic { return automatic }
         if setting.source != nil { return "\(value) (\(clear ? "default" : "saved"))" }
         if clear && setting.isRunbook { return "(unset)" }
-        if setting.isRoute {
-            if clear, let pair = setting.builtIn {
-                return setting.routeLabel(model: pair.model, effort: pair.reasoning_effort) + " (built-in)"
-            }
-            return setting.routeLabel(model: value, effort: effort.isEmpty ? "catalog default" : effort)
-                + (setting.routeSource == nil ? "" : " (saved)")
-        }
         if clear { return setting.pinned ?? "(unpinned)" }
         if !until.isEmpty {
             let saved = setting.until == nil ? setting.value : setting.pinned
@@ -921,13 +839,13 @@ struct SettingEdit: Identifiable {
     }
 
     struct Payload: Codable {
-        var value, effort, until: String?
+        var value, until: String?
         var clear: Bool?
     }
 
     var payload: Payload {
         if clear { return Payload(clear: true) }
-        return Payload(value: value, effort: effort.isEmpty ? nil : effort, until: until.isEmpty ? nil : until)
+        return Payload(value: value, until: until.isEmpty ? nil : until)
     }
 }
 
@@ -951,17 +869,13 @@ struct SettingsDraft {
         edit(for: key)?.value ?? base.groups.lazy.flatMap(\.rows).first { $0.key == key }?.value
     }
 
-    func isRouteOverride(_ row: Setting) -> Bool {
-        (row.key == "implementer.model" || row.key == "implementer.reasoning_effort")
-            && !base.groups.contains { $0.rows.contains { $0.key == row.key } }
-    }
 
     private func agent(for role: String) -> String? {
         role == "research_thread" ? "codex" : value("policy.\(role)_agent")
     }
 
     func usesCodex(_ row: Setting) -> Bool {
-        guard let role = row.role else { return row.implementer || row.isRoute }
+        guard let role = row.role else { return row.implementer }
         return !row.key.hasSuffix("_agent") && agent(for: role) == "codex"
     }
 
@@ -1060,11 +974,6 @@ struct SettingsDraft {
             guard edit.setting.canReset, let value = resetValue(edit.setting) else { return }
             edit.value = value
         }
-        if edit.setting.isRoute {
-            guard ["routes.default", "routes.light", "routes.complex"].contains(edit.key) else { return }
-            if edit.clear && !edit.setting.canReset { return }
-        }
-        if isRouteOverride(edit.setting) && !edit.clear && edit.until.isEmpty { return }
         failure = nil
         edits.removeAll { $0.key == key }
         if edit.setting.defaults != nil {
@@ -1104,13 +1013,6 @@ struct SettingsDraft {
     func implementerValue(_ key: String) -> String? {
         if let edit = edit(for: "implementer." + key) {
             return edit.clear ? edit.setting.pinned : edit.value
-        }
-        if let route = edit(for: "routes.default"), route.setting.overrides?[key] == nil {
-            if route.clear {
-                return key == "model" ? route.setting.builtIn?.model : route.setting.builtIn?.reasoning_effort
-            }
-            if key == "model" { return route.value }
-            if key == "reasoning_effort" { return route.effort }
         }
         return base.implementerValue(key)
     }
@@ -1165,11 +1067,10 @@ struct ModelSelection {
             let value = draft.implementerValue(key) ?? catalog.defaults?[key]
             return value == "[redacted]" ? nil : value
         }
-        let choosingModel = edit.setting.isRoute || edit.key == "implementer.model"
+        let choosingModel = edit.key == "implementer.model"
         model = choosingModel ? edit.value : current("model") ?? ""
         options = catalog.models?[model]
         switch edit.key {
-        case "implementer.reasoning_effort": values = options?.reasoning_effort
         case "implementer.service_tier": values = options?.service_tier
         default: values = catalog.names
         }
@@ -1178,15 +1079,8 @@ struct ModelSelection {
             conflict = nil
         } else if let values, !values.contains(edit.value) {
             conflict = "The current value is unavailable. Choose another value."
-        } else if choosingModel, let efforts = options?.reasoning_effort,
-                  let effort = edit.setting.isRoute ? edit.effort : current("reasoning_effort"),
-                  !efforts.contains(effort), !(effort.isEmpty && options?.default_effort != nil) {
-            if effort.isEmpty {
-                conflict = "Choose an effort for \(model)."
-            } else {
-                let action = edit.setting.isRoute ? "Choose another effort." : "Update Reasoning effort in this draft."
-                conflict = "\(model) doesn’t support effort “\(effort)”. \(action)"
-            }
+        } else if choosingModel, let efforts = options?.reasoning_effort, !efforts.contains("medium") {
+            conflict = "\(model) doesn’t support medium effort."
         } else if choosingModel, let tiers = options?.service_tier,
                   let tier = current("service_tier"), !tiers.contains(tier) {
             conflict = "\(model) doesn’t support tier “\(tier)”. Update Service tier in this draft."

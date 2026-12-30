@@ -1810,7 +1810,7 @@ private struct PacketDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             PacketTitle(packet: packet).font(.title3.weight(.semibold)).textSelection(.enabled)
             Text(verbatim: packet.statusLabel).foregroundStyle(.secondary)
-            if let settings = packet.packetSettings(routes: snapshot.implementer_routes) {
+            if let settings = packet.packetSettings {
                 Text(verbatim: settings).font(.callout).foregroundStyle(.secondary)
             }
             if let parent = packet.parentLabel(in: snapshot) {
@@ -1819,7 +1819,7 @@ private struct PacketDetail: View {
             if let reason = packet.dispatch_wait {
                 Text(verbatim: reason).foregroundStyle(.orange)
             }
-            if let reason = packet.route_wait {
+            if let reason = packet.settings_wait {
                 Text(verbatim: reason).foregroundStyle(.orange)
             }
             if let waiting = packet.waiting_on {
@@ -2093,7 +2093,7 @@ struct WorkView: View {
                     let feedback = packet.feedback_stage == nil ? packet.feedbackLabel : "PR feedback in progress"
                     let details = packet.shelved_at == nil
                         ? [packet.reply_issue, packet.statusLabel, packet.check_fix?.label, feedback,
-                           packet.routeSummary, packet.dependencyNote]
+                           packet.settingsSummary, packet.dependencyNote]
                         : [packet.shelvedLabel, packet.shelve_reason]
                     let summary = details
                         .compactMap { $0 }.joined(separator: " · ")

@@ -32,7 +32,7 @@ def worker(world, monkeypatch):
 def start(method):
     return {
         "config/read": {"config": {}},
-        "model/list": {"data": [{"model": "test", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]},
+        "model/list": {"data": [{"model": "test", "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}]},
         "mcpServerStatus/list": {"data": []},
         "thread/start": {"thread": {"id": "thread"}, "model": "test", "reasoningEffort": "low"},
         "thread/name/set": {},
@@ -152,7 +152,7 @@ def test_cli_harness_receives_the_saved_kickoff_on_stdin(world, route):
         "import pathlib,sys; pathlib.Path('received').write_bytes(sys.stdin.buffer.read())"]
     (home / "config.toml").write_text(config.render(cfg))
     pid = propose(core)
-    core.packet_decide(CHIEF, pid, "go", route=route, note="use the last paragraph")
+    core.store.append("packet_go", actor=CHIEF.actor, subject=pid, payload={"route": route, "note": "use the last paragraph"})
     message = "  Preserve this.\r\n\tYes.  "
     core.guidance_add(CHIEF, pid, message)
     dispatch.dispatch_once(cfg, core.store, home, cmd=FakeGh())

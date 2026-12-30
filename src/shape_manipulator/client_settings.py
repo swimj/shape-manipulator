@@ -62,7 +62,7 @@ def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, da
             registry.request(digest, req, admit=True, settings={"status": 409, "body": missed})
             return 409, missed
         try:
-            with config.edit_locked_config(path, migrate=False, before_save=admit) as doc:
+            with config.edit_locked_config(path, before_save=admit) as doc:
                 cfg = config.from_document(home / "config.toml", doc.unwrap())
                 if not cfg.db_path.is_file():
                     raise WriteRefused(503, "project_unavailable")

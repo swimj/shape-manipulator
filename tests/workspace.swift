@@ -101,32 +101,30 @@ let update = try workSnapshot([child], seq: 2)
 let current = workspace[a].selectedPacket(in: update)!
 precondition(current.body_md == "Revised brief" && current.actions.isEmpty)
 precondition(current.parentLabel(in: update) == "h5 · merged")
-precondition(current.packetSettings(routes: nil) == "Route: complex · test")
+precondition(current.packetSettings == "test")
 
-let routes = ["complex": RouteSettings(model: "configured", reasoning_effort: "high")]
 var attached = list[0]
 attached["execution"] = "attached"
-attached["route"] = "complex"
+attached["model"] = "configured"
+attached["reasoning_effort"] = "medium"
 let waiting = try workSnapshot([attached], seq: 1).packets[0]
-precondition(waiting.routeSummary == "Complex route")
-precondition(waiting.packetSettings(routes: routes) == "Route: complex → currently configured · high")
-attached["route"] = "pinned"
+precondition(waiting.settingsSummary == "medium effort")
+precondition(waiting.packetSettings == "configured · medium effort")
 attached["reasoning_effort"] = "low"
 let pinned = try workSnapshot([attached], seq: 2).packets[0]
-precondition(pinned.routeSummary == "Pinned settings")
-precondition(pinned.packetSettings(routes: routes) == "Pinned · low")
+precondition(pinned.settingsSummary == "low effort")
+precondition(pinned.packetSettings == "configured · low effort")
 attached["state"] = "blocked"
-attached["route"] = "complex"
 attached["model"] = "effective"
 attached["service_tier"] = "priority"
 let planned = try workSnapshot([attached], seq: 3).packets[0]
-precondition(planned.routeSummary == "Complex route · Planning · effective · low · priority")
-precondition(planned.packetSettings(routes: routes) == "Route: complex · Planning · effective · low · priority")
+precondition(planned.settingsSummary == "Planning · effective · low · priority")
+precondition(planned.packetSettings == planned.settingsSummary)
 var legacy = list[1]
 legacy["execution"] = "attached"
 legacy["state"] = "running"
 let older = try workSnapshot([legacy], seq: 4).packets[0]
-precondition(older.routeSummary == nil && older.packetSettings(routes: routes) == nil)
+precondition(older.settingsSummary == nil && older.packetSettings == nil)
 
 let empty = try workSnapshot([], seq: 3)
 precondition(workspace[a].selectedPacket(in: empty) == nil && workspace[a].packetID == "p120")

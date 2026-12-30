@@ -48,7 +48,7 @@ def shell(instance):
 @pytest.mark.parametrize("command", [
     "sm --version; ls /site-packages | grep -i shape", "sm -i demo status | head",
     'cd "$SM_CHIEF_SCRATCH" && uv run pytest -q tests || (echo failed >&2)',
-    "sm config policy.chief_shell", "sm -idemo config routes.light", "sm --instance=demo runs",
+    "sm config policy.chief_shell", "sm -idemo config implementer.model", "sm --instance=demo runs",
     'printf "%s" "$(pwd)" > "$TMPDIR/result"', "make build\n./bin/check --unknown",
     'python -c "print(123)"', "FOO=1 ./some-project-cli | sort | uniq -c",
     "git -C current log --graph --pretty=format:%s --all -30",
@@ -539,7 +539,7 @@ for line in sys.stdin:
             for args in (("roles.chief",), ("mcp-config", "chief"), ("--all-instances", "merge_policy", "auto")):
                 await run(*args, code=2)
             before = path.read_bytes()
-            assert "Unsupported" in await run("routes.light", "unknown", code=1)
+            assert "effort guide" in await run("implementer.model", "unknown", code=1)
             assert "auto or manual" in await run("policy.chief_permission_mode", "default", code=1)
             assert before == path.read_bytes()
             assert "manual" in await run("policy.chief_permission_mode", "manual")
@@ -547,22 +547,14 @@ for line in sys.stdin:
             assert "sonnet" in await run("policy.shaper_model", "sonnet")
             assert config.load(path).role_settings("shaper").model == "sonnet"
             assert "Available agents: claude" in await run("policy.chief_agent", "codex", code=1)
-            assert config.ROUTE_ERROR in await run("routes.custom", "demo", code=1)
-            assert "built-in" in await run("routes.default", "--clear")
             assert "first" in await run("policy.research_thread_model")
-            await run("routes.complex", "demo")
-            assert "built-in" in await run("routes.complex", "--clear")
-            await run("routes.default", "demo", "--effort", "high")
-            assert "implementer.model = demo" in await run("implementer.model")
+            await run("implementer.model", "gpt-6.3-astra", "--offline")
+            assert "implementer.model = gpt-6.3-astra" in await run("implementer.model")
             assert "first" in await run("policy.research_thread_model")
             assert "Valid efforts: high" in await run("policy.research_thread_model", "demo", "--effort", "low", code=1)
             assert "demo (effort: high)" in await run("policy.research_thread_model", "demo")
             assert "high" in await run("policy.research_thread_effort")
-            await run("routes.light", "demo")
-            assert '"reasoning_effort": "high"' in await run("routes.light")
-            assert config.load(path).implementer["model"] == "demo"
-            await run("routes.light", "--clear")
-            assert "light" not in config.load(path).routes
+            assert config.load(path).implementer["model"] == "gpt-6.3-astra"
             assert "service.runbook = ops/app.toml" in await run("service.runbook", "ops/app.toml")
             assert config.load(path).service_runbook == "ops/app.toml"
             assert "(unset)" in await run("service.runbook", "--clear")
@@ -587,7 +579,7 @@ for line in sys.stdin:
             assert command_log.recent(home, "config", 1)[0]["caller"] == "chief"
             with config.edit_config(path) as doc:
                 doc["implementer"]["model"] = cfg.tokens["chief"]
-            assert await run("implementer.model") == "implementer.model = [redacted]\n"
+            assert (await run("implementer.model")).splitlines()[0] == "implementer.model = [redacted]"
 
     with chief_config.listen(home) as endpoint:
         asyncio.run(exercise(endpoint))

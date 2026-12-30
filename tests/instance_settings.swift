@@ -2,7 +2,7 @@
 let json = #"""
 {"revision":"abc","groups":[{"title":"Settings","rows":[
   {"key":"policy.sync_interval_days","title":"Sync","value":"7","note":"Next sync."},
-  {"key":"routes.complex","title":"Complex","note":"Next kickoff.","editable":true,"restart":true},
+  {"key":"policy.handoff_lanes","title":"Lanes","note":"Next kickoff.","editable":true,"restart":true},
   {"key":"implementer.model","title":"Model","value":"first","until":"2027-01-02T12:00:00Z",
    "pinned":"second","note":"Next turn.","editable":true},
   {"key":"routes.light","title":"light","value":"first","effort":"low","note":"Next kickoff.","editable":true},
@@ -13,11 +13,10 @@ let json = #"""
 """#
 let settings = try JSONDecoder().decode(InstanceSettings.self, from: Data(json.utf8))
 let rows = settings.groups[0].visibleRows
-precondition(rows.count == 6 && rows[2].editable == true && !rows.contains { $0.isDefaultRoute })
+precondition(rows.count == 4 && rows[2].editable == true)
 precondition(rows[0].editable == nil && rows[0].displayed == "7")
 var route = SettingEdit(rows[1])
 route.value = "--all-instances"
-route.effort = "--offline"
 var draft = SettingsDraft(settings)
 draft.stage(route, replacing: rows[1].key)
 let arguments = try draft.arguments(restart: true)
@@ -27,7 +26,7 @@ func changes(_ args: [String]) throws -> [String: [String: String]] {
     return try JSONDecoder().decode([String: [String: String]].self, from: Data(args[1].dropFirst(8).utf8))
 }
 let payload = try changes(arguments)
-precondition(payload == ["routes.complex": ["value": "--all-instances", "effort": "--offline"]])
+precondition(payload == ["policy.handoff_lanes": ["value": "--all-instances"]])
 let connection = Connection(host: "mini", instance: "demo")
 let ssh = try connection.sshProcess("config", arguments: arguments)
 let remote = ssh.arguments!.last!
@@ -45,19 +44,15 @@ draft.stage(pin, replacing: pin.key)
 let combined = try draft.arguments(restart: false)
 let values = try changes(combined)
 precondition(values.count == 2 && values["implementer.model"] == ["value": "first", "until": "23:00"])
-precondition(combined.count == 2 && draft.restartKeys == ["routes.complex"])
+precondition(combined.count == 2 && draft.restartKeys == ["policy.handoff_lanes"])
 draft.remove(route.key)
 let withoutRestart = try draft.arguments(restart: true)
 precondition(withoutRestart.count == 2 && draft.restartKeys.isEmpty)
-var light = SettingEdit(rows[3])
-precondition(light.setting.displayed == "first · low")
-light.clear = true
-precondition(light.payload.clear == true && light.payload.effort == nil)
 
 let catalogJSON = #"""
 {"models":{
-  "first":{"reasoning_effort":["low","high"],"service_tier":["default","fast"],"default_effort":"high"},
-  "second":{"reasoning_effort":["low"],"service_tier":["default"],"default_effort":"low"},
+  "first":{"reasoning_effort":["low","medium","high"],"service_tier":["default","fast"],"default_effort":"high"},
+  "second":{"reasoning_effort":["low","medium"],"service_tier":["default"],"default_effort":"low"},
   "legacy":{"reasoning_effort":["low"]}
 },"defaults":{"model":"second","service_tier":"default"}}
 """#
@@ -65,61 +60,39 @@ let catalog = try JSONDecoder().decode(ModelCatalog.self, from: Data(catalogJSON
 func selection(_ edit: SettingEdit, in view: InstanceSettings = settings) -> ModelSelection {
     ModelSelection(edit: edit, draft: SettingsDraft(view), catalog: catalog)
 }
-let effort = SettingEdit(rows[4]), tier = SettingEdit(rows[5])
-precondition(selection(effort).values == ["low", "high"] && selection(tier).values == ["default", "fast"])
+let tier = SettingEdit(rows[3])
+precondition(selection(tier).values == ["default", "fast"])
 pin.value = "second"
-precondition(selection(pin).conflict?.contains("high") == true)
+precondition(selection(pin).conflict?.contains("fast") == true)
 precondition(selection(pin).options?.service_tier == ["default"])
 draft.stage(pin, replacing: pin.key)
-precondition(ModelSelection(edit: effort, draft: draft, catalog: catalog).values == ["low"])
 precondition(ModelSelection(edit: tier, draft: draft, catalog: catalog).values == ["default"])
-var newEffort = effort, newTier = tier
-newEffort.value = "low"
+var newTier = tier
 newTier.value = "default"
-draft.stage(newEffort, replacing: effort.key)
 draft.stage(newTier, replacing: tier.key)
 precondition(ModelSelection(edit: pin, draft: draft, catalog: catalog).conflict == nil)
 var drafts = [connection: draft]
 let other = Connection(host: "other", instance: "demo")
 precondition(drafts[other] == nil && drafts[Connection(host: "mini", instance: "other")] == nil)
 drafts[connection]?.failure = "Settings changed. Reload and review the new values."
-precondition(drafts[connection]?.edits.count == 3 && drafts[connection]?.base.revision == "abc")
+precondition(drafts[connection]?.edits.count == 2 && drafts[connection]?.base.revision == "abc")
 let reloaded = InstanceSettings(revision: "new", groups: settings.groups)
 precondition(draft.isStale(comparedTo: reloaded) && !draft.isStale(comparedTo: settings))
 let staleArguments = try draft.arguments(restart: false)
 precondition(staleArguments.first == "--if-current=abc")
-drafts[connection]?.stage(effort, replacing: effort.key)
-precondition(drafts[connection]?.edits.count == 2 && drafts[connection]?.failure == nil)
+drafts[connection]?.stage(tier, replacing: tier.key)
+precondition(drafts[connection]?.edits.count == 1 && drafts[connection]?.failure == nil)
 drafts[connection] = nil
 precondition(drafts.isEmpty && settings.implementerValue("model") == "first")
 pin.clear = true
 precondition(selection(pin).conflict == nil)
 
-light.clear = false
-light.effort = "high"
-precondition(selection(light).conflict == nil)
-light.value = "second"
-precondition(selection(light).options?.reasoning_effort == ["low"])
-precondition(selection(light).conflict?.contains("high") == true)
-light.effort = "low"
-precondition(selection(light).conflict?.contains("fast") == true)
+pin.clear = false
+precondition(selection(pin).values == ["first", "legacy", "second"])
+pin.value = "legacy"
+precondition(selection(pin).conflict?.contains("medium") == true)
 let unpinned = InstanceSettings(revision: "abc", groups: [])
-precondition(selection(light, in: unpinned).conflict == nil)
-precondition(selection(effort, in: unpinned).values == ["low"])
 precondition(selection(tier, in: unpinned).values == ["default"])
-
-var add = SettingEdit(rows[1])
-precondition(selection(add).values == ["first", "legacy", "second"])
-add.value = "first"
-precondition(selection(add).options?.default_effort == "high" && selection(add).conflict == nil)
-precondition(add.payload.effort == nil && add.payload.value == "first")
-add.value = "legacy"
-precondition(selection(add).conflict != nil)
-add.effort = "low"
-precondition(selection(add).conflict == nil)
-precondition(add.payload.effort == "low" && add.payload.value == "legacy")
-draft.stage(add, replacing: rows[1].key)
-precondition(draft.edit(for: "routes.complex")?.value == "legacy" && draft.contains("routes.light"))
 
 let failure = Process()
 failure.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -155,61 +128,11 @@ let switched = try changes(roleDraft.arguments(restart: false))
 precondition(switched[model.key]?["value"] == "first" && switched[roles[2].key]?["value"] == "high")
 model.value = "second"
 roleDraft.stage(model, replacing: model.key)
-precondition(ModelSelection(edit: SettingEdit(roles[2]), draft: roleDraft, catalog: catalog).values == ["low"])
+precondition(ModelSelection(edit: SettingEdit(roles[2]), draft: roleDraft, catalog: catalog).values == ["low", "medium"])
 roleDraft.remove(model.key)
 precondition(roleDraft.value(model.key) == "first")
 roleDraft.remove(agent.key)
 precondition(roleDraft.edits.isEmpty && roleDraft.value(model.key) == "sonnet")
-
-let routesJSON = #"""
-{"revision":"routes","groups":[{"title":"Hand-offs and implementers","rows":[
-  {"key":"routes.default","title":"Route · default","value":"second","effort":"low","note":"Next kickoff.",
-   "editable":true,"routeSource":"saved","builtIn":{"model":"astra","reasoning_effort":"high"},"overrides":{"model":{"until":"2030-01-02T12:00:00Z","pinned":"first"},
-   "reasoning_effort":{"until":"2030-01-02T13:00:00Z","pinned":"high"}}},
-  {"key":"routes.light","title":"Route · light","routeSource":"saved","builtIn":{"model":"sol","reasoning_effort":"high"},"value":"second","effort":"low","note":"Next kickoff.","editable":true},
-  {"key":"routes.complex","title":"Route · complex","routeSource":"built-in","builtIn":{"model":"first","reasoning_effort":"high"},"value":"first","effort":"high","note":"Next kickoff.","editable":true},
-  {"key":"routes.NAME","title":"Add route","note":"Next kickoff.","editable":true},
-  {"key":"implementer.service_tier","title":"Service tier (all routes)","value":"default","note":"Next kickoff.","editable":true}
-]}]}
-"""#
-let routeSettings = try JSONDecoder().decode(InstanceSettings.self, from: Data(routesJSON.utf8))
-let routeRows = routeSettings.groups[0].visibleRows
-precondition(routeRows.map(\.key) == ["routes.default", "routes.light", "routes.complex", "implementer.service_tier"])
-let standard = routeRows[0]
-precondition(standard.canReset && routeRows[1].canReset && !routeRows[2].canReset && routeRows[1].overrideFields.isEmpty)
-precondition(standard.displayed == "second (until 2030-01-02T12:00:00Z, then first) · low (until 2030-01-02T13:00:00Z, then high) (saved)")
-var routeDraft = SettingsDraft(routeSettings)
-var savedPair = SettingEdit(standard)
-precondition(savedPair.value == "first" && savedPair.effort == "high" && savedPair.proposed == standard.displayed)
-savedPair.clear = true
-routeDraft.stage(savedPair, replacing: standard.key)
-precondition(routeDraft.changes["routes.default"]?.clear == true)
-precondition(routeDraft.implementerValue("model") == "second")
-precondition(savedPair.proposed.contains("then astra") && savedPair.proposed.contains("built-in"))
-var resetLight = SettingEdit(routeRows[1])
-resetLight.clear = true
-routeDraft.stage(resetLight, replacing: resetLight.key)
-precondition(routeDraft.changes[resetLight.key]?.clear == true)
-routeDraft.remove(resetLight.key)
-routeDraft.remove(standard.key)
-savedPair.clear = false
-savedPair.effort = "low"
-routeDraft.stage(savedPair, replacing: standard.key)
-let savedChanges = try changes(routeDraft.arguments(restart: false))
-precondition(savedChanges == ["routes.default": ["value":"first", "effort":"low"]])
-precondition(routeDraft.implementerValue("model") == "second")
-precondition(ModelSelection(edit: SettingEdit(routeRows[3]), draft: routeDraft, catalog: catalog).values == ["default"])
-routeDraft.remove(standard.key)
-var temporary = SettingEdit(standard.overrideFields[0])
-temporary.clear = true
-routeDraft.stage(temporary, replacing: temporary.key)
-precondition(routeDraft.implementerValue("model") == "first")
-precondition(temporary.payload.clear == true)
-temporary.clear = false
-temporary.until = "19:00"
-routeDraft.stage(temporary, replacing: temporary.key)
-let timedChanges = try changes(routeDraft.arguments(restart: false))
-precondition(timedChanges == ["implementer.model": ["value":"second", "until":"19:00"]])
 
 // Research previews follow the draft model. Only intentional effort edits reach the mini.
 let workerJSON = #"""
@@ -270,7 +193,7 @@ let switchedWorker = try stagedWorkerKeys()
 precondition(switchedWorker == [workerAgent.key: ["value":"codex"]])
 workerModel.value = "second"
 workerDraft.stage(workerModel, replacing: workerModel.key, research: workerModels)
-precondition(workerSelection(workerEffort).values == ["low"] && workerDraft.value(workerEffort.key) == "low")
+precondition(workerSelection(workerEffort).values == ["low", "medium"] && workerDraft.value(workerEffort.key) == "low")
 workerDraft.remove(workerModel.key, research: workerModels)
 precondition(workerDraft.value(workerEffort.key) == "high")
 workerDraft.remove(workerAgent.key, research: workerModels)
@@ -292,10 +215,10 @@ var threadEffort = SettingEdit(threadSettings.groups[0].rows[1])
 let threadCatalog = threadDraft.modelCatalog(for: threadModel.setting, codex: nil, research: workerModels)!
 precondition(threadDraft.usesCodex(threadModel.setting) && threadEffort.setting.displayed == "Catalog default")
 precondition(!threadDraft.hasNoEffort(threadEffort.setting, research: workerModels))
-precondition(ModelSelection(edit: threadEffort, draft: threadDraft, catalog: threadCatalog).values == ["low"])
+precondition(ModelSelection(edit: threadEffort, draft: threadDraft, catalog: threadCatalog).values == ["low", "medium"])
 threadModel.value = "first"
 threadDraft.stage(threadModel, replacing: threadModel.key, research: workerModels)
-precondition(ModelSelection(edit: threadEffort, draft: threadDraft, catalog: threadCatalog).values == ["low", "high"])
+precondition(ModelSelection(edit: threadEffort, draft: threadDraft, catalog: threadCatalog).values == ["low", "medium", "high"])
 precondition(threadDraft.value(threadEffort.key) == "high")
 let defaultThread = try changes(threadDraft.arguments(restart: false))
 precondition(defaultThread == [threadModel.key: ["value":"first"]])

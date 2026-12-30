@@ -116,7 +116,7 @@ for line in sys.stdin:
         continue
     reply = {"id": req["id"], "result": {}}
     if req["method"] == "model/list":
-        reply["result"] = {"data": [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
+        reply["result"] = {"data": [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": effort}, {"reasoningEffort": "medium"}]}
                                     for model, effort in (("test", "low"), ("packet-model", "high"), ("gpt-6.3-astra", "high"))]}
     elif req["method"] == "thread/start" and req["params"].get("ephemeral"):
         reply["result"] = {"model": "test", "reasoningEffort": "low"}

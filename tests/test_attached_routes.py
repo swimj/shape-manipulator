@@ -195,7 +195,7 @@ def test_archived_handoff_restores_settings_and_git_access(instance, provider, c
     assert "PERSONAL_GLOBAL_5682" in json.dumps(requests[0])
     started, = core.store.events(kinds=["run_started"])
     run = started.payload
-    assert (run["model"], run["reasoning_effort"], run["service_tier"]) == ("gpt-6.3-astra", "high", "priority")
+    assert (run["model"], run["reasoning_effort"], run["service_tier"]) == ("gpt-6.3-astra", "medium", "priority")
     worktree = Path(run["worktree"])
     codex_app.set_thread_archived(implementer.app_server_argv(cfg), worktree, run["thread_id"], archived=True)
     with config.edit_config(cfg.instance_dir / "config.toml") as doc:
@@ -241,7 +241,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
         doc["implementer"] = {"model": "gpt-6.1-terra", "reasoning_effort": "low", "service_tier": "default"}
     cfg = config.load()
     pid = propose(core, "attached")
-    core.packet_decide(CHIEF, pid, "go", route="complex")
+    core.packet_decide(CHIEF, pid, "go", implementer=plan)
     progress.set()
     release.set()
     result = dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=FakeGh())
@@ -249,7 +249,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     assert "PERSONAL_GLOBAL_5682" in json.dumps(requests[0])
     started, = core.store.events(kinds=["run_started"])
     assert started.payload["requested_implementer"] == plan
-    assert started.payload["applied_route"] == "complex"
+    assert started.payload["requested_implementer"] == plan
     assert {key: started.payload[key] for key in plan} == plan
     assert started.payload["service_tier"] == "default"
     assert requests[0]["model"] == plan["model"] and requests[0]["reasoning"]["effort"] == "high"

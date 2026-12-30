@@ -8,7 +8,7 @@ from pathlib import Path
 
 import tomlkit
 
-from . import adapters, agents, codex_app, config, implementer, inspection, research
+from . import adapters, codex_app, config, implementer, inspection, research
 from .settings_view import SHAPER_RULES, runbook_warning, settings_view
 from .store import Store
 
@@ -25,7 +25,7 @@ def confirmed_view(cfg: config.Config, home: Path, revision: str | None) -> dict
 
 
 def stage_public(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict) -> tuple[bool, str]:
-    """Compare exactly the user edits, before any automatic route migration."""
+    """Compare exactly the user edits."""
     before = doc.as_string()
     stage_batch(doc, cfg, home, edits)
     warning = runbook_warning(cfg, edits.get("service.runbook", {}).get("value"))
@@ -36,7 +36,6 @@ def finalize(doc: tomlkit.TOMLDocument, home: Path, edits: dict) -> tuple[list[s
     resets = [key for key, edit in edits.items() if key.startswith("policy.") and edit.get("clear")]
     if resets:
         return resets, config.from_document(home / "config.toml", doc.unwrap())
-    config.migrate_routes(doc)
     return [], None
 
 
@@ -73,34 +72,21 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
     for key, edit in edits.items():
         section, _, name = key.partition(".")
         row = rows.get(key)
-        if key in config.DEFAULT_ROUTE_ALIASES:
-            # Older clients submit individual edits, including override operations.
-            default = rows["routes.default"]
-            override = default.get("overrides", {}).get(name, {})
-            current = default["value" if name == "model" else "effort"]
-            row = {"editable": "[redacted]" not in (current, override.get("pinned")), **override}
-        elif section == "routes" and name not in config.BUILTIN_ROUTES:
-            raise ValueError(config.ROUTE_ERROR)
         if not row or not row.get("editable"):
             raise ValueError("The batch contains a setting that is not publicly editable")
         if not isinstance(edit, dict):
             raise ValueError(f"{key} requires an edit object")
         if edit.get("clear") is True and len(edit) == 1:
-            if ("defaultValue" in row or key in ("service.runbook", "project.context_path") or row.get("until")
-                    or section == "routes"):
+            if "defaultValue" in row or key in ("service.runbook", "project.context_path") or row.get("until"):
                 continue
-            raise ValueError(f"{key} has no route or override to clear")
+            raise ValueError(f"{key} has no override to clear")
         allowed = {"value"}
-        if section == "routes":
-            allowed.add("effort")
-        elif section == "implementer":
+        if section == "implementer":
             allowed.add("until")
         if "value" not in edit or edit.keys() - allowed or not all(isinstance(v, str) for v in edit.values()):
             raise ValueError(f"Invalid edit for {key}. Supply a string value and only supported options.")
-        if section in ("routes", "implementer"):
-            for field in ("value", "effort"):
-                if field in edit and inspection.public_identifier(cfg, edit[field]) == "[redacted]":
-                    raise ValueError(f"{key} requires a public identifier")
+        if section == "implementer" and inspection.public_identifier(cfg, edit["value"]) == "[redacted]":
+            raise ValueError(f"{key} requires a public identifier")
     return edits
 
 
@@ -155,10 +141,9 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
         doc.setdefault("policy", {}).update(research_thread_model=selection.model,
                                             research_thread_effort=selection.effort or "")
     deadlines = []
-    routes = {}
     pin_defaults = False
     for key, edit in edits.items():
-        if key not in other_edits or ("routes.default" in edits and key in config.DEFAULT_ROUTE_ALIASES):
+        if key not in other_edits:
             continue
         section, name = key.split(".", 1)
         value = edit.get("value")
@@ -171,21 +156,9 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 config.set_context_path(doc, value)
             if inspection.public_identifier(cfg, value, inspection.LOCAL_PATH) == "[redacted]":
                 raise ValueError(f"{key} requires a path that can be shown in public settings")
-        elif section == "routes":
-            if name not in config.BUILTIN_ROUTES:
-                raise ValueError(config.ROUTE_ERROR)
-            if name == "default" and value is None:
-                if edits.keys() & config.DEFAULT_ROUTE_ALIASES:
-                    raise ValueError("Conflicting edits for routes.default and implementer aliases.")
-                config.set_implementer_pins(doc, None)
-                continue
-            if name == "light":
-                doc.get("policy", {}).pop("light_implementers", None)
-            if value is None:
-                doc.get("routes", {}).pop(name, None)
-            else:
-                routes[name] = edit
         elif section == "implementer":
+            if name == "model" and value is not None:
+                config.require_guide(value)
             until = config.parse_until(edit["until"]) if "until" in edit else None
             if until:
                 deadlines.append(until)
@@ -237,13 +210,10 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             except ValueError as exc:
                 raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
     tier_edit = "implementer.service_tier" in edits
-    check_default = "default" in routes or bool(edits.keys() & config.DEFAULT_ROUTE_ALIASES)
-    if not (routes or tier_edit or check_default):
+    check_default = "implementer.model" in edits
+    if not (tier_edit or check_default):
         return
-    if routes and not agents.is_app_server(cfg):
-        raise ValueError("packet settings require the Codex app-server implementer")
-    if check_default and "default" not in routes:
-        config.validate_identifiers(settings.pins)
+    config.validate_identifiers(settings.pins)
     try:
         catalog, defaults = implementer.read_catalog(staged, home, require_pins=True)
     except (OSError, codex_app.AppServerError, ValueError):
@@ -253,30 +223,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
         raise ValueError("Codex returned a private default. Set public implementer pins before saving.")
     if pin_defaults and defaults:
         config.set_implementer_pins(doc, defaults)
-    for name, edit in routes.items():
-        model = edit["value"]
-        try:
-            effort = edit["effort"] if "effort" in edit else codex_app.catalog_default_effort(catalog, model)
-        except codex_app.AppServerError as exc:
-            raise ValueError(str(exc)) from None
-        if inspection.public_identifier(cfg, effort) == "[redacted]":
-            raise ValueError("The catalog default effort is not public. Choose an explicit effort.")
-        pair = {"model": model, "reasoning_effort": effort}
-        config.validate_packet_implementer(pair)
-        if name == "default":
-            for field, value in pair.items():
-                alias = f"implementer.{field}"
-                if alias in edits and edits[alias] != {"value": value}:
-                    raise ValueError(f"Conflicting edits for routes.default and {alias}.")
-            # Replace only the saved pair. Active overrides keep their own deadlines.
-            config.set_implementer_pins(doc, pair)
-            table.update(pair)
-        else:
-            doc.setdefault("routes", {})[name] = pair
-
-    # Include discovered defaults in validation even for route-only edits, without pinning them.
     table.update(defaults)
-    affected = {name: pair for name, pair in config.configured_routes(doc).items() if tier_edit or name in routes}
-    implementer.validate_batch_choices(catalog, table, affected, check_default=check_default, tier_edit=tier_edit)
+    implementer.validate_batch_choices(catalog, table, check_default=check_default)
     if deadlines and min(deadlines) <= config.implementer_now():
         raise ValueError("--until must be in the future")

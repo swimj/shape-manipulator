@@ -153,7 +153,8 @@ def test_cross_site_requests_cannot_read_pair_or_change(phone):
     assert phone.post(ORIGIN + "/v1/pair", json={"code": code}, headers=same).status_code == 403
     assert registry.exchange(code)
     assert phone.get("projects", headers=base).status_code == 200  # Browser GET without Origin.
-    assert phone.get("projects/alpha/packets/pkt_open", headers=same).json()["state"] == "proposed"
+    packet = phone.get("projects/alpha/packets/pkt_open", headers=same).json()
+    assert packet["state"] == "proposed" and packet["reasoning_effort"] == "medium"
 
 
 def test_phone_chat_grant_and_receipt_only_retry(phone, monkeypatch):

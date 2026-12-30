@@ -38,20 +38,6 @@ def public_identifier(cfg: config.Config, value: Any, pattern: str = r"[\w./+~-]
     return value
 
 
-def public_routes(cfg: config.Config, settings: config.ImplementerSettings, routes: dict) -> dict:
-    """Keep the effective pair and both fallbacks at the same point in time."""
-    public = partial(public_identifier, cfg)
-    result = {}
-    for name, pair in config.effective_routes(settings, routes).items():
-        saved = any(k in settings.pins for k in config.PACKET_IMPLEMENTER_KEYS) if name == "default" else name in routes
-        result[public(name)] = {**{k: public(v) for k, v in pair.items()}, "source": "saved" if saved else "built-in"}
-    overrides = {k: {"until": settings.expiries[k].isoformat(), "pinned": public(settings.fallback[k])}
-                 for k in config.PACKET_IMPLEMENTER_KEYS if k in settings.expiries}
-    if overrides:
-        result["default"]["overrides"] = overrides
-    return result
-
-
 def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | str | None:
     if key == "notify_command_configured":
         return bool(cfg.policy.get("notify_command"))
@@ -118,14 +104,14 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
                     "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), LOCAL_PATH)},
         "service": {"runbook": public_text(cfg.service_runbook, LOCAL_PATH)},
         "agents": agents,
-        "implementer": {"service_tier": public_text(settings.values.get("service_tier"))},
+        "implementer": {key: public_text(settings.values.get(key)) for key in config.PROJECT_IMPLEMENTER_KEYS},
         "implementer_overrides": {
-            key: {"until": until.isoformat(), "pinned": public_text(settings.pins.get(key))}
-            for key, until in settings.expiries.items() if key == "service_tier"
+            key: {"until": until.isoformat(), "pinned": public_text(settings.fallback.get(key))}
+            for key, until in settings.expiries.items()
         },
         "policy": policy,
         "policy_sources": sources,
-        "routes": public_routes(cfg, settings, cfg.routes),
+        "guide_warning": config.guide_warning(settings.values["model"]),
         "timer_seconds": {role: job["StartInterval"] for role, job in job_templates(cfg).items()
                           if "StartInterval" in job},
     }

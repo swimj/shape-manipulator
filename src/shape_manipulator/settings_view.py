@@ -47,8 +47,8 @@ EDITABLE = {
     "policy.research_thread_timeout_seconds": "For new threads. The first terminal join lifts the time limit.",
     "policy.research_thread_model": "For new Codex threads. Changing the model selects its default effort.",
     "policy.research_thread_effort": "For new Codex threads. Open threads keep their settings.",
-    "implementer.service_tier": "Applies to all routes at the next kickoff.",
-    **{f"routes.{name}": "At the next shaping pass or packet kickoff." for name in config.BUILTIN_ROUTES},
+    "implementer.model": "At the next shaping pass or packet kickoff.",
+    "implementer.service_tier": "At the next packet kickoff.",
 }
 
 
@@ -119,8 +119,6 @@ def validation_message(cfg: config.Config, error: ValueError) -> str:
     identifiers = []
     for key in config.IMPLEMENTER_KEYS:
         identifiers.extend((cfg.implementer.get(key), cfg.implementer.get("overrides", {}).get(key, {}).get("value")))
-    for name, route in cfg.routes.items():
-        identifiers.extend((name, *route.values()))
     for value in identifiers:
         if value and inspection.public_identifier(cfg, value) == "[redacted]":
             detail = detail.replace(repr(value), "'[redacted]'").replace(value, "[redacted]")
@@ -153,10 +151,8 @@ def runbook_warning(cfg: config.Config, value: str | None) -> str:
 def settings_view(cfg: config.Config, home: Path) -> dict:
     from .launchd import job_installed
 
-    # Only format the public projection. In particular, don't use raw pin or route labels.
     public = inspection.public_settings(cfg, home)
-    # A release can change the reset preview even when the saved route stays the same.
-    inputs = [home.name, public, config.BUILTIN_ROUTES]
+    inputs = [home.name, public]
     revision = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     managed = job_installed(home, "serve")
     thread_pins = cfg.research_thread_pins()
@@ -169,24 +165,16 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             note = "At the next agent launch."
         elif section == "implementer":
             fields.update(public["implementer_overrides"].get(name, {}))
-        elif section == "routes":
-            if name in config.BUILTIN_ROUTES:
-                fields.update(routeSource=value["source"], builtIn=config.BUILTIN_ROUTES[name])
-            else:
-                note = f"No longer offered. Remove with sm config routes.{name} --clear after waiting packets start."
-            if "overrides" in value:
-                fields["overrides"] = value["overrides"]
-            fields["effort"] = value.get("reasoning_effort")
-            value = value.get("model")
         if key in EDITABLE:
             note = EDITABLE[key]
+            if key == "implementer.model" and public["guide_warning"]:
+                note = public["guide_warning"]
             if key == "service.runbook" and (warning := runbook_warning(cfg, cfg.service_runbook)):
                 note = f"{warning} {note}"
         if isinstance(value, bool):
             value = str(value).lower()
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
-        pins = [entry["pinned"] for entry in fields.get("overrides", {}).values()]
-        if key in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
+        if key in EDITABLE and "[redacted]" not in (name, value, fields.get("pinned")):
             result["editable"] = True
             result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
                                  and key not in ("service.runbook", "project.context_path", "policy.worktree_limit",
@@ -223,8 +211,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Hand-offs and implementers",
             "Dispatch starts approved work with the settings in effect at kickoff.",
-            *(row(f"routes.{name}", f"Route · {name}") for name in public["routes"]),
-            row("implementer.service_tier", "Service tier (all routes)"),
+            row("implementer.model", "Implementer model"),
+            row("implementer.service_tier", "Service tier"),
             row("agents.implementer", "Implementer tool"),
             row("project.merge_policy", "Merge policy", choices=["review", "auto"]),
             row("policy.handoff_lanes", "Hand-off lanes"),

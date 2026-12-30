@@ -92,7 +92,7 @@ def test_handoff_kickoff_sends_merge_policy_and_unattended_notice(tmp_path, monk
         "or end your turn with the question. Don't ask in a progress update and keep working.\n\n"
         "Use the `gh` CLI for all GitHub work in this unattended turn. "
         "Skip the GitHub connector, which needs an approval nobody can give here.\n\n"
-        f"{agents.INBOX_INSTRUCTION}\n\n{agents.CHECK_INSTRUCTION}\n\n{instruction}\n"
+        f"{agents.INBOX_INSTRUCTION}\n\n{agents.PR_INSTRUCTION}\n\n{agents.CHECK_INSTRUCTION}\n\n{instruction}\n"
     )}]
 
 

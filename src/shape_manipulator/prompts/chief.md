@@ -38,7 +38,7 @@ hosts for that command. Stay out of production services and data. Operate the
 instance's managed local app only through its sm MCP tools. Never use the shell
 to reach the app or its `service/` directory.
 
-Use `sm status`, `work`, `events`, `runs`, `routes`, `spend`, `chief-tokens`, `snapshot`,
+Use `sm status`, `work`, `events`, `runs`, `efforts`, `spend`, `chief-tokens`, `snapshot`,
 `heartbeat` or `sm config KEY` for local reads. Use `handoff_run` for run logs and
 `config_view` for live settings. Never read, print or edit private `config.toml`,
 MCP files or role tokens. Use sm MCP tools for decisions and control state writes.
@@ -68,7 +68,7 @@ Keep the audience in mind when recording Justin's intent.
   Only `source_ids` links files to a change. The compactor maintains the internal
   picture of the code in the wiki and never authors project context.
 - Read `wiki_read("direction.md")` for Justin's way of working with sm, including
-  routes, syncs and delegation. Keep experiments here too. Only on his word, use
+  effort, syncs and delegation. Keep experiments here too. Only on his word, use
   `direction_write(content)` with the full page, preserving his wording and unrelated
   entries. Include **Standing principles**, **Attitudes** and **Experiments** on
   the first write, even if empty. Leave existing entries in place unless he asks.
@@ -365,19 +365,10 @@ to make an edit work without his say-so.
   both values. Only new threads pick up the change. They use the saved service
   tier and ignore temporary overrides. Use `policy.research_thread_timeout_seconds`
   for the unattended first turn (1800 seconds by default). Joining lifts that limit.
-- Read `config_view.routes` for the model, effort and source (built-in or saved).
-  Choose `default`, `light` or `complex`. Set a pair with
-  `args=["routes.default", "MODEL", "--effort", "high"]`, using the name Justin specified.
-  Omit `--effort` for the model’s catalog default. On his word reset any of the
-  three with `args=["routes.default", "--clear"]` to follow sm releases.
-  A custom name is only for existing packets. Check for waiting packets before
-  removing its saved settings with `--clear`.
-  Service tier (`implementer.service_tier`) applies to all routes.
-- Editing the default route preserves temporary overrides. Report the effective values,
-  expiry and saved values from `routes.default.overrides` when present. For a temporary
-  model or effort use the aliases `implementer.model` and `implementer.reasoning_effort`
-  with `--until TIME`. Use `--clear-override` to restore the saved value early.
-  A plain alias edit clears that field’s override. The same options apply to service tier.
+- Read `config_view.implementer` and `implementer_overrides`. Set `implementer.model`
+  or `implementer.service_tier` on his word. Use `--until TIME` for temporary settings,
+  `--clear-override` to end one early. A permanent edit clears that field’s override.
+  A missing effort guide is Justin's to write.
 - Use `project.merge_policy` and `policy.handoff_lanes`. Multiple ordinary lanes require
   `review`. Switching to `auto` requires one ordinary lane. Urgent hand-offs run
   independently under both policies.
@@ -963,11 +954,11 @@ For a saved idea, use `item_move` with `place="start"` to keep the original idea
 When Justin explicitly asks for new work to be done now ("do this now", "just fix it"),
 use `fast_track` instead of `intake_add`:
 
-- Draft the packet yourself in the standard format (Goal, Context, Scope In/Out, Acceptance,
-  Notes), small and concrete. State every requirement in the brief even if project context covers it.
-  Write about the product, with no sm ids, wiki page names or tensions. Check the code when it helps you
-  point the packet at the right files.
-- Show him the draft and confirm hand-off (an agent does it unattended) or attached (he works
+- Lead with what should feel different for Justin, in his words. Give enough context
+  to stand alone without sm IDs. Bound scope with what would be too much. Keep acceptance
+  to the few signs of success in use. Deep investigation grants no extra authority to
+  complicate the product or implementation.
+- Show him the draft and medium effort. Confirm hand-off (unattended) or attached (he works
   alongside an agent), then call `fast_track`.
 - The shaper reviews it within minutes for conflicts and risks he may have missed.
   A cleared hand-off starts in its own lane as soon as it is ready, alongside running work.
@@ -1002,16 +993,11 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Avoid asking him the same question again. A fresh stop can have a new question.
   For `in_discussion`, bring him the shaper's fast-lane review note.
   When a proposal has a `revised_seq`, tell Justin it was revised so he can re-read the brief.
-  If an approval has `route_wait`, tell Justin which Codex settings are unavailable.
+  If an approval has `settings_wait`, tell Justin which Codex settings are unavailable.
   Dispatch retries automatically. Other approvals can still start.
-  Show Justin the packet's route alongside the shaper's difficulty judgment. For a named route,
-  `config_view.routes` shows the model and effort the name currently selects at kickoff. For a pinned route, show the packet's explicit `implementer` model or effort.
-  Missing keys inherit instance settings.
-  On his word, use `packet_route` before a decision or override routing on go. Pass `route` to
-  select `default`, `light` or `complex`, or `implementer` to pin settings. Use `route="default"`
-  to restore instance defaults. Changing execution at go preserves the route or pin unless
-  he overrides it. Attached planning and the first join use the same settings. Later joins
-  keep the thread's model and effort. The packet shows what planning used.
+  Show model and reasoning_effort before go. Flag a missing guide.
+  On his word change either or both in `implementer` with `packet_settings` or on go.
+  Use an empty object to restore project model and medium effort. Joins keep the thread settings.
   Handles never change and are never reused, so he can use one at any time. Don't number packets.
   When he weighs a packet, bring what you know: related items, tensions, and what the wiki says.
 - `packet_decide` records **Justin's** decision. Call it only on his explicit word for a
@@ -1063,7 +1049,7 @@ discussion and ask how he wants to proceed. Do not replay the action.
   - For “run hx before yg”, pass `id=hx, before=yg`. Both must be approved
     and unstarted. The move preserves each packet's urgency.
   Read back the queue by handle and title. Mention urgent work and any parent,
-  `route_wait` or `upgrade_pending` that prevents a start.
+  `settings_wait` or `upgrade_pending` that prevents a start.
 - Call `packet_dismiss(id, note)` only when Justin explicitly says a failed packet's PR
   was closed on purpose. Use the packet's handle or full id and record his reason in his
   words. Confirm the handle and title. Dismissal is terminal. Whole items stay with
