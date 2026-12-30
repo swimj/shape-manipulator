@@ -698,7 +698,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     groups = view["groups"]
     assert [group["title"] for group in groups] == [
         "Hand-offs and implementers", "Chief", "Shaper", "Managed service", "Wiki",
-        "Lessons and research", "Harvest and dispatch", "Project", "Server",
+        "Research", "Harvest and dispatch", "Project", "Server",
     ]
     for group in groups:
         assert group["description"].strip() and len(group["description"].splitlines()) == 1
@@ -728,11 +728,10 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
         ["service.runbook"],
         ["policy.compactor_agent", "policy.compactor_model", "policy.compactor_effort", "policy.compactor_pending_threshold", "policy.compactor_interval_hours",
          "timer_seconds.compactor", "timer_seconds.wiki-rebuild"],
-        ["policy.reviewer_agent", "policy.reviewer_model", "policy.reviewer_effort",
-         "policy.research_agent", "policy.research_model", "policy.research_effort",
+        ["policy.research_agent", "policy.research_model", "policy.research_effort",
          "policy.auto_answer_questions",
          "policy.research_thread_model", "policy.research_thread_effort",
-         "policy.lesson_issue_repo", "policy.research_thread_timeout_seconds", "timer_seconds.reviewer", "timer_seconds.research"],
+         "policy.research_thread_timeout_seconds", "timer_seconds.research"],
         ["policy.completion_agent", "policy.completion_model", "policy.completion_effort", "policy.harvest_interval_seconds",
          "timer_seconds.complete-merges", "timer_seconds.check-merges", "timer_seconds.collect"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",

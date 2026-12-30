@@ -69,7 +69,7 @@ def test_init_writes_private_config(sm_home):
     cfg = sm_home / "config.toml"
     assert cfg.stat().st_mode & 0o777 == 0o600
     text = cfg.read_text()
-    for role in ("chief", "shaper", "compactor", "reviewer"):
+    for role in ("chief", "shaper", "compactor"):
         assert f"{role} = " in text
     assert "implementer = " not in text  # the implementer gets no control-plane access
 
@@ -416,7 +416,6 @@ def test_snapshot_run_recorded_details(capsys):
         ({"role": "completion", "duration_s": 15.2}, "pkt_test", "Completion run · 15 s", "k7"),
         ({"role": "chief", "duration_s": 2520}, "", "Chief usage · 42 min", None),
         ({"role": "compactor"}, "", "Compactor run", None),
-        ({"role": "reviewer", "duration_s": None}, "", "Reviewer run", None),
         ({"role": "research", "duration_s": 0}, "", "Research run · 0 s", None),
         ({"role": "unknown", "duration_s": 10}, "", "Run recorded", None),
         ({"duration_s": 10}, "", "Run recorded", None),

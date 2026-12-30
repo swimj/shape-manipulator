@@ -16,7 +16,7 @@ from .read_limits import DEFAULT_ROWS, MAX_ROWS, PAGE_BYTES, STATUS_SNAPSHOTS
 
 LISTS = {
     "candidate_list": "candidates", "reference_list": "references", "command_history": "commands",
-    "lesson_list": "lessons", "lesson_proposal_list": "proposals", "tension_list": "tensions",
+    "lesson_list": "lessons", "tension_list": "tensions",
     "followup_list": "followups", "diagnostic_list": "diagnostics",
     "project_list": "projects", "project_history": "messages",
 }

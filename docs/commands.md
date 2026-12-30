@@ -56,7 +56,6 @@ sm -i <project> research-thread open "Search notes" --framing-file question.md -
 sm -i <project> research-thread close <id>  # stop and retire an unjoined session
 sm -i <project> call research_ask 'question=Which options are supported?' agent=codex
 sm -i <project> call research_get id=q-37  # read the question and sourced report
-sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
 sm -i <project> wiki-rebuild --apply  # review and apply the diff to compactor-maintained pages
 sm -i <project> wiki-rebuild --apply --yes  # add --allow-removals if removing more than half the pages

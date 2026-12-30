@@ -4,7 +4,7 @@
 
 `2.1.326`:
 
-- Headless shaper/reviewer/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
+- Headless shaper/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
   --tools "" --allowedTools "mcp__sm"`. `--restricted` removes Bash/code-running tools and
   WebFetch and ignores user/project settings; `--tools ""` removes all built-in tools;
   `--strict-mcp-config` ignores every MCP server except the ones in `--mcp-config`.

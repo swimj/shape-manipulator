@@ -105,7 +105,6 @@ def _requests(db: sqlite3.Connection, after: int):
         {checks}
         UNION ALL SELECT pending_seq, coalesce(problem, 'Hand-in'), id, summary, coalesce(project_message, source_packet)
             FROM {handins.pending(db)} WHERE pending_seq>:after
-        UNION ALL SELECT seq, 'Lesson proposal', '', outcome, NULL FROM lesson_proposals WHERE state='pending' AND seq>:after
         UNION ALL SELECT (SELECT max(seq) FROM events WHERE kind='sync_due'), 'Sync due', '', next_at, NULL
             FROM chief_sync WHERE due=1
         ORDER BY seq DESC""", {"after": after})
@@ -164,7 +163,7 @@ def _syncs(db: sqlite3.Connection, after: int):
 
 def _outcomes(db: sqlite3.Connection, after: int, through: int):
     kinds = ("packet_merged", "completion_recorded", "pr_feedback_finished", "research_finished", "research_thread_finished",
-             "item_revisit_due", "lesson_issue_failed", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
+             "item_revisit_due", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
     rows = db.execute(f"""
         SELECT e.seq, e.kind, e.subject, e.actor, coalesce(h.id, p.handle) AS handle,
                coalesce(h.summary, p.title) AS title, p.execution, {handins.REVIEW_SENDER},
@@ -200,8 +199,6 @@ def _outcomes(db: sqlite3.Connection, after: int, through: int):
                 yield Notice(seq, "Merged · summary pending" if row["pending"] else "Merged", handle, row["summary"] or title)
         elif kind == "item_revisit_due":
             yield Notice(seq, "Hold came due", subject, needs_justin=bool(row["pending"]))
-        elif kind == "lesson_issue_failed":
-            yield Notice(seq, "Lesson issue failed", handle, needs_justin=True)
         elif kind in APP_ACTIONS:
             if row["actor"] == "human:app":
                 source = handins.PROJECT_LABEL + row["sender"] if row["sender"] else ""

@@ -178,7 +178,7 @@ Investigator usage appears under `chief` with subject `investigator` in `sm runs
 For a report to read later, ask the chief to research a question in the background.
 Say “have Codex research this” or name Claude to choose the agent for one question.
 Local questions and questions from other projects default to Codex with
-`gpt-6.3-astra` at medium effort. Choose **Project Settings → Lessons and research** or run
+`gpt-6.3-astra` at medium effort. Choose **Project Settings → Research** or run
 `sm -i <project> config policy.research_agent claude` to use Claude with `opus` at medium.
 If Codex is missing, signed out or lacks the model, sm reports the problem and leaves
 the choice of agent to you. `sm status` shows the agent
@@ -283,7 +283,7 @@ sm -i demo config policy.research_model
 | Role key | Default agent | Model | Effort |
 | --- | --- | --- | --- |
 | `chief`, `shaper` | Claude | `opus` | medium |
-| `compactor`, `completion`, `reviewer` | Claude | `claude-opus-5-5` | medium |
+| `compactor`, `completion` | Claude | `claude-opus-5-5` | medium |
 | `compactor`, `completion` when you choose Codex | Codex | `gpt-6.3-astra` | low |
 | `research` | Codex | `gpt-6.3-astra` | medium |
 | `research` when you choose Claude | Claude | `opus` | medium |
@@ -503,7 +503,7 @@ an idea from the answer or deliberately ask another question.
 If research cannot start, fails or times out, you get a short explanation.
 The receiving Inbox keeps the question for review. To have a project leave
 incoming questions for you, turn off **Answer questions from other projects**
-in **Project Settings → Lessons and research**, or run
+in **Project Settings → Research**, or run
 `sm -i <project> config policy.auto_answer_questions false`. This also covers
 questions still in the queue. Active runs finish. The sender learns that the
 question is waiting for you.
@@ -589,28 +589,6 @@ if the session supports approvals, or start a trusted thread with
 `codex --sandbox workspace-write --add-dir "$HOME/.shape-manipulator/my-project"`.
 That directory grant covers the entire selected instance. If the database is configured
 in a different directory, SQLite also needs write access there for its journal files.
-
-### Weekly lesson review
-
-Each instance runs `sm -i <project> tick reviewer` weekly. The reviewer considers active
-intervention lessons and recent work. If every lesson already has a proposal or an approved
-change underway, the tick exits before starting Claude. An empty instance also skips the run.
-
-`sm status` shows each proposal ID, outcome and rationale. Ask the chief for the full draft,
-then approve or decline a specific proposal through the chief. A decline keeps the lesson
-on trial and makes your note available at the next review.
-
-| Approved outcome | Artifact | When the lesson closes |
-| --- | --- | --- |
-| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | On a whole-item merge or explicit completion of a split, with the last merged PR URL |
-| Integrate into sm on other instances | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
-| Integrate into the project | Intake item linked to the lesson in this instance | On a whole-item merge or explicit completion of a split, with the last merged PR URL |
-| Drop | The drafted reason in the lesson record | On approval |
-
-The upstream target is `swimj/shape-manipulator`. Set `lesson_issue_repo = "owner/repo"`
-under `[policy]` in the instance's `config.toml` to override it. If filing fails, status
-shows the approved proposal and error. The chief can retry the same approval after the
-problem is resolved.
 
 ### Run a local project server
 

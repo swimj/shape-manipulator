@@ -28,7 +28,7 @@ from uuid import UUID
 import tomlkit
 
 from . import (
-    app_actions, arcs, chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context,
+    app_actions, arcs, chief_config, command_log, config, feedback_reply, handin_files, handins, project_context,
     upgrade_pending,
 )
 from .core import (
@@ -183,7 +183,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
     cost = store.query_one(
         "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2), SUM(code_reads) FROM runs"
-        " WHERE role IN ('shaper', 'compactor', 'reviewer', 'research', 'chief')"
+        " WHERE role IN ('shaper', 'compactor', 'research', 'chief')"
     )
 
     def packet_title(p: dict) -> str:
@@ -477,15 +477,6 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             packet = lesson["handle"] or lesson["packet_id"]
             out.append(f"  #{lesson['id']}  packet {packet}  {lesson['what_happened']}")
             out.append(f"      {lesson['why_premature']}")
-        out.append("")
-    proposals = lessons.proposals(store, cfg.policy["lesson_issue_repo"], cfg.project)
-    if proposals:
-        out.append(f"Lesson proposals  (review in `sm -i {name} chief`)")
-        for p in proposals:
-            target = f" ({p['issue_repo'] or 'local intake'})" if p["outcome"] == lessons.SM else ""
-            out.append(f"  #{p['proposal_id']}  lesson #{p['lesson_id']}  {p['outcome']}{target}  {p['rationale']}")
-            if p["state"] == "approved":
-                out.append(f"      Approved · awaiting issue filing. {p['error'] or ''}".rstrip())
         out.append("")
     restacks = store.query("SELECT p.handle, json_extract(e.payload,'$.note') AS note FROM events e"
                            " JOIN packets p ON p.id=e.subject WHERE e.kind='pr_restacked' ORDER BY e.seq DESC LIMIT 10")
@@ -991,20 +982,14 @@ def cmd_tick(args: argparse.Namespace) -> int:
             if args.role == "compactor":
                 return wiki.compact(cfg, store, instance_dir, force=args.force, scheduled=args.scheduled,
                                     dry_run=args.dry_run, timeout=timeout, pass_fds=(lock.f.fileno(),))
-            if args.role == "reviewer":
-                if not store.query_one(f"SELECT 1 {lessons.REVIEWABLE} LIMIT 1"):
-                    print("reviewer: no lessons awaiting review")
-                    return 0
-                plan = agents.plan_reviewer(cfg, instance_dir)
-            else:
-                if not args.force and not (agents.should_shape(store, cfg.policy)
-                                           or (args.custodial and agents.has_work(store, "shaper"))):
-                    print("shaper: nothing due")
-                    return 0
-                try:
-                    plan = agents.plan_shaper(cfg, instance_dir, dry_run=args.dry_run)
-                except (CommandError, OSError, ValueError) as exc:
-                    return _failure(args, 1, exc, "Could not prepare shaper checkout: ", "Could not prepare shaper checkout")
+            if not args.force and not (agents.should_shape(store, cfg.policy)
+                                       or (args.custodial and agents.has_work(store, "shaper"))):
+                print("shaper: nothing due")
+                return 0
+            try:
+                plan = agents.plan_shaper(cfg, instance_dir, dry_run=args.dry_run)
+            except (CommandError, OSError, ValueError) as exc:
+                return _failure(args, 1, exc, "Could not prepare shaper checkout: ", "Could not prepare shaper checkout")
             if args.dry_run:
                 print(f"cd {plan.cwd}")
                 if cfg.custom(plan.role):
@@ -1016,8 +1001,6 @@ def cmd_tick(args: argparse.Namespace) -> int:
             print(f"{plan.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
             result = agents.execute(cfg, plan, timeout=timeout)
             agents.record(store, plan, result)
-            if args.role == "reviewer":
-                return result.exit_code
     except agents.LockBusy as exc:
         print(str(exc))
         return 0
@@ -2306,7 +2289,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred and shelved packets, open PR stacks, waiting dependencies, "
-                   "answered hand-offs waiting to resume, pending hand-ins and lesson proposals.")
+                   "answered hand-offs waiting to resume and pending hand-ins.")
     p = command("status", "one instance", "show open work and what needs you", description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)
@@ -2483,9 +2466,9 @@ def build_parser() -> argparse.ArgumentParser:
     command("check-shaper", "one instance", "wake the shaper if due and clean up expired attachments and finished packet worktrees"
             ).set_defaults(func=cmd_check_shaper)
 
-    tick_help = "Run a shaper, wiki compactor, research or weekly lesson reviewer pass when work is due."
+    tick_help = "Run a shaper, wiki compactor or research pass when work is due."
     p = command("tick", "one instance", tick_help)
-    p.add_argument("role", choices=["shaper", "compactor", "reviewer", "research"])
+    p.add_argument("role", choices=["shaper", "compactor", "research"])
     p.add_argument("--scheduled", action="store_true", help="apply the compactor interval and batch threshold")
     p.add_argument("--custodial", action="store_true", help="shape any new external events on the daily pass")
     p.add_argument("--force", action="store_true", help="run the shaper or compactor even with nothing new")

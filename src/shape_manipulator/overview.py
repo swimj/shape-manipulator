@@ -24,7 +24,6 @@ RUN_LABELS = {
     "implementer": "Implementer run",
     "completion": "Completion run",
     "compactor": "Compactor run",
-    "reviewer": "Reviewer run",
     "research": "Research run",
 }
 

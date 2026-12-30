@@ -16,11 +16,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import agents
-from .config import Config, ensure_reviewer_token, root as instance_root
+from .config import Config, root as instance_root
 
 
 _LAUNCHER = "launchd-sm"
-SERVER_LOCKS = ("shaper", "compactor", "reviewer", "research", "dispatcher", "harvester")
+SERVER_LOCKS = ("shaper", "compactor", "research", "dispatcher", "harvester")
 
 
 def _replace_file(path: Path, content: bytes) -> None:
@@ -123,7 +123,7 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
         result[label] = plistlib.dumps(job)
     if cfg.service_runbook:
         root = home / "service"
-        label = job_label(home, "service")
+        label = job_label(home, role)
         log = str(root / "logs" / "service.log")
         result[label] = plistlib.dumps({
             "Label": label,
@@ -135,13 +135,13 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
     return result
 
 
-def _retire_service(home: Path, directory: Path, domain: str) -> None:
+def _retire_job(home: Path, directory: Path, domain: str, role: str) -> None:
     """Remove a formerly declared job on reinstall, keeping the entire install root."""
-    label = job_label(home, "service")
+    label = job_label(home, role)
     path = directory / f"{label}.plist"
     if not path.is_file():
         return
-    with agents.locked(home, "service"):
+    with agents.locked(home, role):
         target = f"{domain}/{label}"
         if subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL).returncode == 0:
@@ -157,10 +157,10 @@ def install(cfg: Config, home: Path, render_only: Path | None = None, *, upgradi
     domain = f"gui/{os.getuid()}"
     with agents.locked(home, "install-launchd"):
         if render_only is None:
-            ensure_reviewer_token(cfg, home, wait=False)
+            _retire_job(home, directory, domain, "reviewer")
             _install_launcher(home / _LAUNCHER, '-m shape_manipulator.cli "$@"')
             if not cfg.service_runbook:
-                _retire_service(home, directory, domain)
+                _retire_job(home, directory, domain, "service")
         for label, content in jobs.items():
             role = label.rsplit(".", 1)[1]
             path = directory / f"{label}.plist"

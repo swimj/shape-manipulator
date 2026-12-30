@@ -260,7 +260,7 @@ def test_settings_and_preflight(worker, codex, capsys):
     assert "Weekly rebuilds use Claude" in next(g["description"] for g in view["groups"] if g["title"] == "Wiki")
     for role in ("completion", "compactor"):
         assert rows[f"policy.{role}_agent"]["choices"] == ["claude", "codex"]
-    for role in ("chief", "shaper", "reviewer"):
+    for role in ("chief", "shaper"):
         assert rows[f"policy.{role}_agent"]["choices"] == ["claude"]
     path = home / "config.toml"
     original = path.read_bytes()

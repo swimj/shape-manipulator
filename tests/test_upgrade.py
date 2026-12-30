@@ -149,7 +149,6 @@ def test_upgrade_installs_only_a_newer_release(monkeypatch):
 
 @pytest.mark.parametrize(("lock", "step"), [
     ("dispatcher", "restart the server"),
-    ("reviewer", "restart the server"),
     ("research", "restart the server"),
     ("install-launchd", "refresh LaunchAgents"),
     ("settings", "restart the server"),
@@ -215,7 +214,7 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
 
     select_install("old venv")
     before = render("before")
-    assert len(before) == 14 and not launcher.exists() and not actions
+    assert len(before) == 13 and not launcher.exists() and not actions
     assert f"{launchd.job_label(home, 'collect')}.plist" in before
     assert f"{launchd.job_label(home, 'complete-merges')}.plist" in before
     assert f"{launchd.job_label(home, 'check-merges')}.plist" in before
@@ -351,29 +350,32 @@ def test_upgrade_reloads_ten_minute_harvester(tmp_path, launchctl):
         ["bootout", f"{domain}/{label}"], ["bootstrap", domain, str(job)]]
 
 
-def test_upgrade_provisions_legacy_reviewer_job_and_private_token(launchctl):
+def test_upgrade_retires_legacy_reviewer_job_and_ignores_its_settings(launchctl):
     home = config.root() / "demo"
     path = home / "config.toml"
     cfg, _ = config.init(path, project_name="demo")
-    original = {r: t for r, t in cfg.tokens.items() if r != "reviewer"}
     with config.edit_config(path) as doc:
-        del doc["roles"]["reviewer"]
+        doc["roles"]["reviewer"] = "retired"
+        doc["policy"].update(reviewer_model="old", lesson_issue_repo="example/app")
+        doc["agents"] = {"reviewer": ["old-command"]}
     loaded, actions = launchctl
     directory = home.parents[1] / "Library" / "LaunchAgents"
     directory.mkdir(parents=True)
     for label, content in launchd.definitions(cfg, home).items():
-        if not label.endswith(".reviewer"):
-            (directory / f"{label}.plist").write_bytes(content)
-            loaded.add(label)
+        (directory / f"{label}.plist").write_bytes(content)
+        loaded.add(label)
+    label = launchd.job_label(home, "reviewer")
+    job = directory / f"{label}.plist"
+    job.touch()
+    loaded.add(label)
     assert cli.main(["upgrade", "--finish"]) == 0
-    tokens = config.load(path).tokens
-    assert tokens == {**original, "reviewer": tokens["reviewer"]}
-    assert tokens["reviewer"] and tokens["reviewer"] not in original.values()
     assert path.stat().st_mode & 0o777 == 0o600
-    job = directory / (launchd.job_label(home, "reviewer") + ".plist")
-    assert ["bootstrap", f"gui/{os.getuid()}", str(job)] in actions
     assert cli.main(["upgrade", "--finish"]) == 0
-    assert config.load(path).tokens == tokens
+    assert label not in loaded and not job.exists()
+    current = config.load(path)
+    assert current.tokens == cfg.tokens
+    assert "reviewer" not in current.agents
+    assert current.policy == cfg.policy
 
 
 def test_upgrade_preserves_retired_settings_and_replays_old_events(monkeypatch, capsys):
@@ -389,6 +391,9 @@ def test_upgrade_preserves_retired_settings_and_replays_old_events(monkeypatch, 
                             payload={"reason": "Wait", "revisit_at": "2030-01-01T12:00:00Z"})
         store.append("hold_review_requested", actor="system:upgrade", subject="intake",
                      payload={"explicit_seqs": [hold.seq], "hold_seqs": []})
+        for kind in ("lesson_proposed", "lesson_proposal_decided", "lesson_issue_failed",
+                     "chief_context_measured", "chief_limit_changed"):
+            store.append(kind, actor="system:old", subject="old", payload={})
         store.append("shaper_input_measured", actor="shaper:old", subject="old", payload={"wiki_bytes": 42})
     assert cli.main(["upgrade", "--finish"]) == 0
     assert config.load(path).saved_policy == saved

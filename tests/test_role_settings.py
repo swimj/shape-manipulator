@@ -32,7 +32,7 @@ def question(cfg, home, agent):
 def test_all_launches_and_chief_fingerprint(instance, monkeypatch):
     cfg, home = config.load(), instance.parent
     monkeypatch.setattr(chief_host.shutil, "which", lambda _: "/bin/claude")
-    plans = [agents.plan_shaper(cfg, home), agents.plan_reviewer(cfg, home), wiki.plan(cfg, home),
+    plans = [agents.plan_shaper(cfg, home), wiki.plan(cfg, home),
              wiki.plan(cfg, home, rebuild=True), completion.plan(cfg, home, {"id": "packet"}, "task"),
              question(cfg, home, "claude")]
     for plan in plans:
@@ -89,7 +89,7 @@ def test_research_switches_and_catalog_validation(instance, monkeypatch, capsys,
     assert config.load().role_settings("research") == config.RoleSettings("codex", "gpt-6.3-astra", "medium")
     original = instance.read_bytes()
     for field, value in [("shaper_agent", "codex"), ("research_model", "absent"), ("research_effort", "max"),
-                         ("chief_effort", "unknown"), ("completion_model", "bad model"), ("reviewer_model", "gpt-6")]:
+                         ("chief_effort", "unknown"), ("completion_model", "bad model")]:
         assert cli.main(["config", "policy." + field, value]) != 0
         assert original == instance.read_bytes()
     assert "Available agents: claude" in capsys.readouterr().err
@@ -127,8 +127,8 @@ def test_reported_model_activity_and_replay(instance, capsys):
     with closing(Store(cfg.db_path)) as store:
         store.append("run_recorded", actor="shaper:old", subject="", payload={"role": "shaper", "run_id": "old"})
         agents.record(store, plan, agents.RunResult(plan.run_id, 0, "", 5, usage))
-        reviewer = agents.plan_reviewer(cfg, home)
-        agents.record(store, reviewer, agents.RunResult(reviewer.run_id, 1, "", 0))
+        compactor = wiki.plan(cfg, home)
+        agents.record(store, compactor, agents.RunResult(compactor.run_id, 1, "", 0))
     assert cli.main(["runs"]) == 0
     assert "shaper/claude/claude-opus-5-5/medium" in capsys.readouterr().out
     snapshot = overview.snapshot(cfg)
