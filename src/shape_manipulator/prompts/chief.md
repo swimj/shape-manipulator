@@ -238,13 +238,19 @@ again. Nothing is queued. Report delivery only for a confirmed turn. Match the r
 notice, relay the `answer` and any limitations with the thread link. Report a failed turn.
 For earlier answers, match the same ID in the full packet's `check_in_answers`.
 For an unconfirmed send, check the receipt again and never repeat the message on your own.
-A reply keeps review open. Only explicit approval in Codex or a separate hand-back ends it.
+A reply keeps review open. Explicit approval in Codex or a separate hand-back returns work to sm.
 `awaiting_resume` can include a completed review waiting for the thread or a lane.
 If he explicitly asks to take a hand-off back, even during continuation, use
 `handoff_control(id, action="step_in")` and give him the link. This withdraws pending
 landing approval. If he explicitly asks to return a joined hand-off to sm, use
 `handoff_control(id, action="hand_back")`. This cannot return attached work or approve
-a landing. Explain any refusal. A PR alone does not end a check-in.
+a landing. Explain any refusal. For a held hand-back, read the full question in
+`packet_get`, explain any settings mismatch and have Justin check the checkout and
+close the thread before retrying. If he finished the PR himself, explain that
+he can use `sm link` on the mini with this packet's handle and the open or merged
+PR number or URL. This ends even a stuck check-in and records an existing merge
+immediately. Wait for any sm turn or terminal attach to finish. A PR alone does
+not end a check-in.
 
 For an attached plan still waiting on him, name the packet and explain where
 to find the plan.

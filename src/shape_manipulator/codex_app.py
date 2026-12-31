@@ -66,6 +66,10 @@ class AppServerError(RuntimeError):
     pass
 
 
+class ResumeMismatch(AppServerError):
+    """A local comparison of the requested and effective review settings."""
+
+
 class AppServerDisconnected(AppServerError):
     """The server may have accepted the request before the connection was lost."""
 
@@ -349,6 +353,23 @@ def _open_thread(server: AppServer, method: str, options: dict, log: TextIO, res
     return result, None
 
 
+def _check_resume(fields: dict[str, tuple[Any, Any]], handback: bool) -> None:
+    differences = []
+    for field, (expected, returned) in fields.items():
+        if field in ("writableRoots", "runtimeWorkspaceRoots"):
+            if (isinstance(returned, list) and all(isinstance(path, str) for path in returned)
+                    and set(expected) == set(returned)):
+                continue
+        elif type(expected) is type(returned) and expected == returned:
+            continue
+        differences.append(f"{field} expected {json.dumps(expected)}, returned {json.dumps(returned)}")
+    if differences:
+        retry = "run sm hand-back <handle>" if handback else "ask Chief to resend your reply"
+        raise ResumeMismatch("Codex settings differ. " + ". ".join(differences)
+                             + f". Nothing sent. Check the checkout, close the thread in Codex and {retry}."
+                             " If you finished the PR yourself, use sm link <handle> <pr>.")
+
+
 def run_thread(
     argv: list[str],
     *,
@@ -394,7 +415,8 @@ def run_thread(
             server = (server_factory(argv, env=env, cwd=cwd) if server_factory
                       else AppServer(argv, env=env, cwd=cwd, pass_fds=pass_fds))
             resources.enter_context(closing(server))
-            server.initialize()
+            review = reply and (reply.handback or reply.check_in)
+            server.initialize(experimental=bool(review))
             options = {
                 "cwd": str(cwd),
                 "approvalPolicy": "never",
@@ -403,20 +425,29 @@ def run_thread(
             }
             if reply:
                 options.update(threadId=reply.thread_id, excludeTurns=True)
-            if reply and (reply.handback or reply.check_in):
+            if review:
                 thread = server.request("thread/read", {"threadId": reply.thread_id, "includeTurns": False})["thread"]
-                if thread.get("id") != reply.thread_id or thread.get("cwd") != str(cwd):
-                    raise AppServerError("The recorded Codex thread or checkout has changed")
+                _check_resume({"thread.id": (reply.thread_id, thread.get("id")),
+                               "thread.cwd": (str(cwd), thread.get("cwd"))}, reply.handback)
+                # Codex otherwise includes runtime roots saved by the reviewing client
+                # in addition to the writable roots from sandbox_workspace_write.
+                roots = config["sandbox_workspace_write"]["writable_roots"]
+                options["runtimeWorkspaceRoots"] = [str(cwd), *roots]
             method = "thread/resume" if reply else "thread/start"
             response, connection = _open_thread(server, method, options, log, resources, inbox)
-            if reply and response.get("thread", {}).get("id") != reply.thread_id:
-                raise AppServerError("app-server resumed a different thread")
-            if reply and (reply.handback or reply.check_in):
+            if review:
                 sandbox = response.get("sandbox") or {}
-                if (response.get("cwd") != str(cwd) or response.get("approvalPolicy") != "never"
-                        or sandbox.get("type") != "workspaceWrite" or sandbox.get("networkAccess") is not reply.handback
-                        or set(sandbox.get("writableRoots", ())) != set(config["sandbox_workspace_write"]["writable_roots"])):
-                    raise AppServerError("Codex did not restore the hand-off checkout and permissions")
+                _check_resume({
+                    "thread.id": (reply.thread_id, response.get("thread", {}).get("id")),
+                    "cwd": (str(cwd), response.get("cwd")),
+                    "approvalPolicy": ("never", response.get("approvalPolicy")),
+                    "sandbox.type": ("workspaceWrite", sandbox.get("type")),
+                    "networkAccess": (reply.handback, sandbox.get("networkAccess")),
+                    "writableRoots": (roots, sandbox.get("writableRoots")),
+                    "runtimeWorkspaceRoots": (options["runtimeWorkspaceRoots"], response.get("runtimeWorkspaceRoots")),
+                }, reply.handback)
+            elif reply and response.get("thread", {}).get("id") != reply.thread_id:
+                raise AppServerError("app-server resumed a different thread")
         result.thread_id = response["thread"]["id"]
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()

@@ -843,7 +843,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_shelved, packet_dismissed, packet_retried, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss, routing and shelving are chief-only) |
 | dispatch | packet_route_waiting, packet_checkout_waiting, packet_queued, run_started, run_resumed, run_joined, run_handback_requested, check_in_reply, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_landing_approved, pr_landing_progress, pr_landing_cancelled, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), Chief (run_joined, run_blocked), Codex review or Justin (run_handback_requested), Chief and Codex review (check_in_reply), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), Justin via Chief, Mac or terminal for landing approvals and cancellations, `system:landing` for progress, restacks and required-check fixes, chief for PR feedback and PR discovery when shelving, chief, terminal, `human:app`, harvester or `system:landing` for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm link` (pr_opened), shaper or Chief (packet_abandoned) |
-| completion | packet_merged, completion_recorded | dispatcher or harvester for the merge, completion worker with harvester actor for the record |
+| completion | packet_merged, completion_recorded | dispatcher, harvester or `sm link` for the merge, completion worker with harvester actor for the record |
 | checks | merge_checks_updated, merge_check_failed, merge_check_passed, merge_check_dismissed | `system:merge-checks` for observations, Chief or terminal for dismissal |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
 | context | context_written, context_deleted | chief or sync on Justin's explicit word |
@@ -2436,8 +2436,16 @@ in Needs you, `sm status` and Chief's `check_ins` with
 The Mac app links to Codex on the mini. Keep `sm attach` as the terminal
 fallback. This stop releases its lane, takes no hands-on slot and cannot
 become a shaper question or answer. Leave the thread, checkout and any
-PR with Justin. Suppress discovery, linking, landing, restacking, feedback,
-automatic fixes, steering and archiving during review.
+PR with Justin. Suppress automatic PR discovery, landing, restacking,
+feedback, automatic fixes, steering and archiving during review.
+
+If Justin finishes the work himself, `sm link <handle> <pr>` ends the
+check-in, including a held hand-back. Accept an open or merged PR only.
+Hold the same exclusive locks as a Chief reply through lookup and recording.
+Refuse while sm owns the thread, a terminal is attached or a return is queued,
+running or awaiting verification. Clear the check-in and keep the packet joined.
+Track an open PR normally. For an already merged PR, record the link and merge
+together and queue completion. No approval message or further turn is needed.
 
 Justin can discuss the options directly in Codex or ask Chief to pass on his
 exact words with `check_in_reply(id, message, review_seq)`. Only a joined,
@@ -2483,8 +2491,14 @@ and dispatch can claim a lane. Harvest wakes dispatch again for outstanding
 returns. Never time out ownership. Under the attach and join locks, verify
 the recorded thread, registered packet checkout, Git directories, starting
 revision and any existing PR. Allow local edits and a detached start.
-Acquire the writer with `thread/resume` and confirm the checkout, original
-workspace-write permissions, Git roots, network and approval policy. Verify
+For both hand-back and Chief replies, acquire the writer with `thread/resume`.
+Replace the reviewing client's saved `runtimeWorkspaceRoots` with the packet
+checkout, both Git directories and the current instance artifacts directory.
+Check the returned runtime roots, checkout, workspace-write sandbox, writable
+folders, network (on for hand-back, off for Chief) and approval policy
+(`never`). If they differ, send nothing. Report each expected and returned
+value in the log and the held message or Chief error. Check the checkout,
+close the thread in Codex and retry explicitly, or link the finished PR. Verify
 the latest completed turn again before sending. On a changed turn or
 failed verification, keep the packet with Justin and show why. A busy
 writer waits. A new check-in or join supersedes an outstanding return.
@@ -2514,9 +2528,9 @@ If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with
 
 Outside a check-in, a hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
 
-If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. You can link a blocked or failed packet in either execution mode outside review or hand-back verification. A running packet must be attached or joined. Link checks that packet's locks and refuses while a dispatcher or PR turn owns its thread or an `sm attach` session is open. An idle archived thread can be linked directly.
+If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. You can link a blocked or failed packet in either execution mode outside a queued or active hand-back or hand-back verification. At a [check-in](#codex-check-ins), the explicit link ends review. A running packet must be attached or joined. Link checks that packet's locks and refuses while a dispatcher or PR turn owns its thread or an `sm attach` session is open. An idle archived thread can be linked directly.
 
-The command looks up the PR in the instance's GitHub repository and records its URL, head branch and GitHub state in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest records `packet_merged` and queues its completion.
+The command looks up the PR in the instance's GitHub repository and records its URL, head branch and GitHub state in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, sm records `packet_merged` and queues its completion immediately at a check-in and on the next harvest otherwise.
 
 ### Shelving started work
 

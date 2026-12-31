@@ -27,6 +27,7 @@ sm config --all-instances implementer.service_tier fast --until 23:59  # restore
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
 sm -i <project> hand-back <handle> # return a joined hand-off after review
+sm -i <project> link <handle> <pr> # end a check-in with an open or merged PR number or URL
 sm -i <project> rebase <handle>  # rebase an unjoined hand-off PR or retry a stop
 sm -i <project> land <pr> [<pr> ...]  # handles, numbers or links with open parents. Use one for --cancel
 sm -i <project> complete-merges  # write pending summaries in merge order

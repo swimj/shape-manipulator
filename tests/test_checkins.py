@@ -48,7 +48,8 @@ class Github(FakeGh):
 
 @CODEX
 @pytest.mark.skipif(not DESKTOP.exists(), reason="Codex app runtime not installed")
-def test_bundled_runtime_review(instance, codex_config, tool_calls, tmp_path, monkeypatch):
+@pytest.mark.parametrize("archive", [False, True])
+def test_bundled_runtime_review(instance, codex_config, tool_calls, tmp_path, monkeypatch, archive):
     _, core = instance
     pid = approve_review(core)
     store = core.store
@@ -114,8 +115,10 @@ server.serve_forever()
             assert result["thread"]["turns"][-1]["items"][-1]["text"] == answers[2]
             (wt / "changes").write_text("Keep this choice")
             finished.clear()
-            app.request("turn/start", {"threadId": tid, "input": [{"type": "text", "text": "I'm happy"},
-                                                                    {"type": "localImage", "path": str(image)}]})
+            # A desktop review can persist roots unrelated to the packet.
+            app.request("turn/start", {"threadId": tid, "runtimeWorkspaceRoots": [str(wt), str(tmp_path)],
+                                       "input": [{"type": "text", "text": "I'm happy"},
+                                                 {"type": "localImage", "path": str(image)}]})
             wait_for(lambda: len(requests) == 4)
             assert "input_image" in str(requests[2]["input"])
             assert any(i.get("call_id") == "call_3" and "input_image" in str(i.get("output"))
@@ -136,6 +139,10 @@ server.serve_forever()
             assert len(requests) == 4
         store.rebuild_index()
         assert harvest._harvest_locked(cfg, store, home, gh)[1]
+
+        if archive:
+            for archived in (True, False):
+                codex_app.set_thread_archived(implementer.app_server_argv(cfg), wt, tid, archived=archived)
 
         def deliver():
             assert (wt / "changes").read_text() == "Keep this choice"
@@ -240,7 +247,7 @@ def test_stop_surfaces_and_fallback(review, monkeypatch):
     assert core.packet_get(CHIEF, pid, view="current")["review"] == "user"
     with pytest.raises(HandleError):
         core.tension_open(SHAPER, "Which?", packet_id=pid)
-    with pytest.raises(ValueError, match="review"):
+    with agents.locked(home, f"implementer-{pid}"), pytest.raises(ValueError, match="in use"):
         harvest.link_pr(cfg, store, home, pid, "1", cmd=gh)
     with pytest.raises(HandleError):
         core.pr_feedback(CHIEF, pid, "Continue")
@@ -259,6 +266,42 @@ def test_stop_surfaces_and_fallback(review, monkeypatch):
         outcome = dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail)
         assert "waiting" in outcome
     assert not store.events(kinds=["run_resumed"])
+    assert store.verify() == []
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_link_finished_check_in(review, merged, monkeypatch):
+    cfg, core, pid, gh, turn = review
+    store, home = core.store, cfg.instance_dir
+    monkeypatch.setattr(dispatch.launchd, "kick_worker", lambda *args: None)
+    p = core._packet(pid)
+    if merged:
+        assert checkins.request(cfg, store, p)
+        with pytest.raises(ValueError, match="verify"):
+            harvest.link_pr(cfg, store, home, pid, "1", cmd=gh)
+        store.append("run_blocked", actor="dispatcher:test", subject=pid,
+                     payload={"stop_reason": "check_in", "turn_id": turn["id"], "question": "Hand-back held"})
+        store.rebuild_index()
+    pr = gh.deliver(Path(p["worktree"]), merged=merged)
+    turn["items"] = []
+    assert not harvest._harvest_locked(cfg, store, home, gh)[1]
+    assert core.status(CHIEF, peek=True)["check_ins"]
+    state, pr["state"] = pr["state"], "CLOSED"
+    with pytest.raises(ValueError, match="open or merged"):
+        harvest.link_pr(cfg, store, home, pid, "1", cmd=gh)
+    pr["state"] = state
+    assert pr["url"] in harvest.link_pr(cfg, store, home, p["handle"], pr["url"], cmd=gh)
+    store.rebuild_index()
+    linked = core._packet(pid)
+    assert linked["state"] == ("merged" if merged else "pr_open")
+    assert linked["joined"] and not linked["handback"] and not linked["stop_reason"]
+    assert not chief_events.notice_page(cfg, 0, 50)["needs_you"]
+    assert not core.status(CHIEF, peek=True)["check_ins"]
+    if not merged:
+        pr["state"] = "MERGED"
+        harvest._harvest_locked(cfg, store, home, gh)
+    event, = store.events(kinds=["packet_merged"])
+    assert event.payload["completion_input"]["prs"][0]["url"] == pr["url"]
     assert store.verify() == []
 
 
@@ -443,7 +486,7 @@ def test_only_new_codex_handoff_joins_poll_for_return(instance, archive_codex, m
     assert store.verify() == []
 
 
-@pytest.mark.parametrize("fault", ["changed", "unfinished", "wrong_cwd", "offline"])
+@pytest.mark.parametrize("fault", ["changed", "unfinished", "wrong_cwd", "offline", "permissions"])
 def test_recheck_under_writer(review, monkeypatch, fault):
     from test_codex_app import FakeServer
 
@@ -465,16 +508,33 @@ def test_recheck_under_writer(review, monkeypatch, fault):
             if method == "thread/resume":
                 assert params["threadId"] == p["thread_id"]
                 roots = params["config"]["sandbox_workspace_write"]["writable_roots"]
+                if fault == "permissions":
+                    return {"thread": thread, "approvalPolicy": "on-request", "cwd": "/other",
+                            "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
+                            "sandbox": {"type": "readOnly", "networkAccess": False, "writableRoots": ["/extra"]}}
                 return {"thread": thread, "approvalPolicy": "never", "cwd": p["worktree"],
+                        "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
                         "sandbox": {"type": "workspaceWrite", "networkAccess": fault != "offline", "writableRoots": roots}}
             assert method != "turn/start"
             return super().request(method, params, **kwargs)
     monkeypatch.setattr(codex_app, "AppServer", lambda argv, env, cwd, **kw:
                         Server(argv, env=env, cwd=cwd, script=[], turns=[turn]))
-    assert "Hand-back held" in dispatch.dispatch_once(cfg, store, home, cmd=gh)
+    outcome = dispatch.dispatch_once(cfg, store, home, cmd=gh)
+    assert "Hand-back held" in outcome
     assert not store.events(kinds=["run_resumed"]) and "turn/start" not in seen
     assert core._packet(pid)["joined"] and not holds_handoff_lane(store, pid)
     assert core.status(CHIEF, peek=True)["check_ins"][0]["question"].startswith("Hand-back held")
+    question = core._packet(pid)["question"]
+    assert question in outcome
+    if fault == "permissions":
+        for detail in (f'cwd expected "{p["worktree"]}", returned "/other"',
+                       'approvalPolicy expected "never", returned "on-request"',
+                       'sandbox.type expected "workspaceWrite", returned "readOnly"',
+                       'networkAccess expected true, returned false', 'writableRoots expected [',
+                       f'{home}/artifacts"], returned ["/extra"]', "Nothing sent", "sm hand-back", "sm link"):
+            assert detail in question
+        assert any(question.removeprefix("Hand-back held · ") in log.read_text()
+                   for log in (home / "runs").glob("*.log"))
     assert store.verify() == []
 
 
@@ -596,8 +656,9 @@ def test_chief_review_turn(instance, codex_config, tool_calls):
 
         tool_calls[3] = "list_mcp_resources", adjust
         with closing(codex_app.AppServer(implementer.app_server_argv(cfg), cwd=wt, env={})) as app:
-            app.initialize()
-            app.request("thread/resume", {"threadId": p["thread_id"]})
+            app.initialize(experimental=True)
+            # Simulate a saved workspace from before sm added its artifacts folder.
+            app.request("thread/resume", {"threadId": p["thread_id"], "runtimeWorkspaceRoots": [str(wt)]})
             with pytest.raises(HandleError, match="open in Codex"):
                 core.check_in_reply(CHIEF, pid, message, p["updated_seq"])
             assert len(requests) == 2 and not store.events(kinds=["check_in_reply"])

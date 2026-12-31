@@ -16,7 +16,7 @@ from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane
 from . import check_fix, checkins, chief_copy, implementer, launchd, merge_completion, pr_feedback
-from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs,
+from .dispatch import (CommandError, Cmd, Project, _record_turn_pr, _wake_after_merge, dispatch_waiting, find_prs,
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
 from .restack import PRIdentityChanged, Restack, pending
@@ -54,16 +54,15 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
     # The dispatcher also takes this lock before resuming a blocked packet.
     with locked(instance_dir, "harvester"), ExitStack() as locks:
         packet = Core(store)._packet(packet_ref)
-        if packet["stop_reason"] == "check_in" or (packet["handback"] or {}).get("stage") in ("queued", "running", "verify"):
+        check_in = packet["state"] == "blocked" and packet["stop_reason"] == "check_in"
+        if (packet["handback"] or {}).get("stage") in ("queued", "running", "verify"):
             raise ValueError("Finish the review and let sm verify the hand-off PR")
-        if packet["state"] == "running":
+        if packet["state"] == "running" or check_in:
             if packet["execution"] != "attached" and not packet["joined"]:
                 raise ValueError(f"packet {packet['handle']} is an unjoined running hand-off")
             pid = packet["id"]
             try:
-                locks.enter_context(locked(instance_dir, f"attach-{pid}"))
-                locks.enter_context(implementer.join_lock(instance_dir, pid, wait=False))
-                locks.enter_context(locked(instance_dir, f"implementer-{pid}"))
+                locks.enter_context(implementer.exclusive_thread(instance_dir, pid))
             except LockBusy as exc:
                 raise ValueError(f"packet {packet['handle']}'s thread is in use. Retry after the dispatcher "
                                  "or PR turn finishes and any sm attach session closes.") from exc
@@ -83,16 +82,33 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
         # A URL passed directly to gh can select a different repository. Resolve the
         # number in the same repository harvest uses and check the URL against it.
         repo_args = ["--repo", proj.github] if proj.github else []
-        pr = json.loads(cmd(["gh", "pr", "view", number, *repo_args, "--json", "url,headRefName,headRefOid,state"], cwd=proj.repo))
+        fields = "url,headRefName,headRefOid,state"
+        if check_in:
+            fields += ",number,title,body,baseRefName,baseRefOid,mergeCommit"
+        pr = json.loads(cmd(["gh", "pr", "view", number, *repo_args, "--json", fields], cwd=proj.repo))
         url, branch = pr.get("url"), pr.get("headRefName")
         if not url or not branch:
             raise ValueError(f"GitHub returned no URL or head branch for PR {number}")
         if ref != number and ref.casefold() != url.casefold():
             raise ValueError(f"{pr_ref} does not match the project's PR {url}")
-        recorded, wake = _record_pr_outcome(store, packet, "pr_opened", "human:link", pr_fields(pr), cfg.handoff_lanes)
-        if not recorded:
-            raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
-    if wake:
+        payload = pr_fields(pr)
+        if check_in:
+            if payload["pr_state"] not in ("OPEN", "MERGED"):
+                raise ValueError("Ending a review requires an open or merged PR")
+            payload["ends_check_in"] = True
+        merged = check_in and payload["pr_state"] == "MERGED"
+        with store.transaction():
+            if merged:
+                if not store.query_one("SELECT 1 FROM packets WHERE id=? AND updated_seq=?", (pid, packet["updated_seq"])):
+                    raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
+                _, _, wake = _record_turn_pr(cfg, store, pid, "human:link", [pr], None, payload)
+            else:
+                recorded, wake = _record_pr_outcome(store, packet, "pr_opened", "human:link", payload, cfg.handoff_lanes)
+                if not recorded:
+                    raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
+    if merged:
+        _wake_after_merge(instance_dir, wake)
+    elif wake:
         launchd.kick_dispatcher(instance_dir)
     if packet["state"] == "blocked":  # a failed run already had its archive attempt
         implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
