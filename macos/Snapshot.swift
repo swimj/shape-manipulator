@@ -810,7 +810,7 @@ struct Setting: Codable, Identifiable {
     }
 }
 
-struct SettingEdit: Identifiable {
+struct SettingEdit: Identifiable, Codable {
     var id: String { key }
     let setting: Setting
     var value: String
@@ -849,13 +849,20 @@ struct SettingEdit: Identifiable {
     }
 }
 
-struct SettingsDraft {
+struct SettingsDraft: Codable {
     let base: InstanceSettings
     private(set) var edits: [SettingEdit] = []
     var saving = false
     var failure: String?
-    var failureDetail: String?
     var pendingSave: UUID?
+    var saved = false
+
+    var submitted: Bool { saving || saved }
+
+    func displayed(_ row: Setting) -> String {
+        if failure != nil { return row.displayed }
+        return edit(for: row.key)?.proposed ?? row.displayed
+    }
 
     init(_ base: InstanceSettings) { self.base = base }
 
@@ -1277,10 +1284,25 @@ struct Connection: Hashable, Codable {
 
     @MainActor
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
-        let body = ChangeBody(revision: draft.base.revision, edits: draft.changes, restart: restart && !draft.restartKeys.isEmpty)
-        if try await ReadTransport.shared.change(self, target: .settings, body: body) { return }
-        try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
-                          timeout: restart ? nil : 30, write: true) { _ in () }
+        let transport = ReadTransport.shared
+        let attempt = draft.saving ? draft : transport.beginSettings(self, draft: draft)
+        guard let id = attempt.pendingSave else { throw CancellationError() }
+        let body = ChangeBody(request_id: id, revision: attempt.base.revision, edits: attempt.changes, restart: restart)
+        do {
+            if try await transport.change(self, target: .settings, body: body, settings: attempt) { return }
+            try await command("config", arguments: attempt.arguments(restart: restart), sshConfig: nil,
+                              timeout: restart ? nil : 30, write: true) { _ in () }
+            transport.settingsSaved(self, id: id)
+        } catch {
+            var rejected = attempt
+            rejected.saving = false
+            rejected.failure = error is TransportFailure
+                ? "The mini didn’t confirm the save. Check settings before trying again."
+                : error.localizedDescription
+            if transport.unfinished(instance, .settings) != id { rejected.pendingSave = nil }
+            transport.settingsDrafts[self] = rejected
+            throw error
+        }
     }
 
     func merges(after: Int, before: Int?) async throws -> MergePage {

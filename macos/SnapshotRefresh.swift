@@ -207,8 +207,19 @@ struct SettingsRead {
         store.save(read, as: .settings, for: connection)
     }
 
+    // Revisions are content hashes. Order uncached reads by when they
+    // started relative to submission and receipt, never by comparing hashes.
+    @MainActor
+    mutating func record(_ settings: InstanceSettings, generation: Int, transport: ReadTransport) throws -> Bool {
+        guard generation == transport.settingsGeneration[connection, default: 0],
+              transport.settingsDrafts[connection]?.saving != true else { return false }
+        try record(settings)
+        if transport.settingsDrafts[connection]?.saved == true { transport.settingsDrafts[connection] = nil }
+        return true
+    }
+
     func canSave(_ draft: SettingsDraft) -> Bool {
-        live && latest?.value.revision == draft.base.revision && !draft.saving
+        live && latest?.value.revision == draft.base.revision && !draft.submitted
     }
 }
 

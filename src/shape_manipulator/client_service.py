@@ -17,6 +17,7 @@ from weakref import WeakValueDictionary
 
 import uvicorn
 from sse_starlette import EventSourceResponse
+from starlette.background import BackgroundTasks
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
@@ -486,10 +487,14 @@ def application(bind: Settings) -> Router:
             replay = "x-sm-replay" in request.headers
             if replay and not phone and request.headers.getlist("x-sm-replay") != ["1"]:
                 return _error(400, "invalid_request")
+            background = None
+            if request.headers.get("x-sm-confirm-save") == "1":
+                background = request.state.after_save = BackgroundTasks()
             async with client_timing.queue(writes.setdefault(match[1], asyncio.Lock())):
                 try:
                     status, body = await client_timing.worker(
-                        client_writes.change, store, digest, device, *match.groups(), data, replay_only=replay)
+                        client_writes.change, store, digest, device, *match.groups(), data,
+                        replay_only=replay, background=background)
                 except WriteRefused:
                     raise
                 except (Exception, SystemExit):
@@ -537,6 +542,7 @@ def application(bind: Settings) -> Router:
             return await respond(request)
         with client_timing.request() as timing:
             response = await respond(request)
+            response.background = getattr(request.state, "after_save", response.background)
             with suppress(Exception):
                 if response.status_code != 200:
                     timing.changed = None  # A late refusal must not reveal the age of a project event.

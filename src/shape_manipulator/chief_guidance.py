@@ -57,10 +57,12 @@ class Guidance:
 
 def build(project: dict[str, Any], settings: Config | None = None, *, hosted: bool = False) -> Guidance:
     from .mcp_server import INSTRUCTIONS
+    from .settings_view import restart_guidance
 
     cfg = Config(project=project)
     surface = agents.prompt("chief-hosted.md" if hosted else "chief-terminal.md").strip()
     body = agents.prompt("chief.md").replace("{surface}", surface).replace("{project}", cfg.name)
+    body = body.replace("{restart_guidance}", restart_guidance())
     if settings and settings.diagnostics:
         body += "\n" + agents.prompt("diagnostics.md")
     if not project.get("repo_path"):

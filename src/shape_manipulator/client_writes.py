@@ -7,6 +7,8 @@ import re
 import time
 from contextlib import closing, nullcontext, suppress
 
+from starlette.background import BackgroundTasks
+
 from . import agents, app_actions, client_timing, config, dispatch, inspection, landing, launchd, projector, restack
 from .client_store import ClientStore, WriteRefused, WriteRequest
 from .core import Core, HandleError, HandinReviewed, PacketChanged
@@ -63,7 +65,8 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
 
 
 def change(registry: ClientStore, digest: bytes, device: str, project: str,
-           packet: str | None, handin: str | None, data: dict, *, replay_only: bool = False) -> tuple[int, dict]:
+           packet: str | None, handin: str | None, data: dict, *, replay_only: bool = False,
+           background: BackgroundTasks | None = None) -> tuple[int, dict]:
     # Macs include this optional field on both sends. A pre-replay service
     # rejects the unknown field even if it ignores the recovery header.
     _require(data.get("mini_id", registry.mini_id) == registry.mini_id)
@@ -78,7 +81,7 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
     if name == "settings":
         from .client_settings import save
 
-        return save(registry, digest, req, home, data, replay_only=replay_only)
+        return save(registry, digest, req, home, data, replay_only=replay_only, background=background)
 
     # Never hold a project writer across a harvester wait, Git or a worker wake.
     with client_timing.acquire(agents.locked(home, "harvester", wait=True)) if name == "pr_rebase" else nullcontext():

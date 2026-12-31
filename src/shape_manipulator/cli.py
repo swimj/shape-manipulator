@@ -37,7 +37,7 @@ from .core import (
 )
 from .ids import is_handle
 from .inspection import public_identifier
-from .settings_view import (EDITABLE, policy_label, catalog_view, research_catalog, research_choices, runbook_warning,
+from .settings_view import (EDITABLE, restart_guidance, policy_label, catalog_view, research_catalog, research_choices, runbook_warning,
                             settings_view, validation_message)
 from .store import Store, dumps
 
@@ -2230,6 +2230,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.epilog += ("\n\nPolicy values show (default) or (saved), even when equal. Use KEY --clear to inherit again.\n"
                  "Setting policy.max_pending_proposals or policy.max_hands_on to none removes the limit. Clearing restores the default.\n"
                  "Run sm install-launchd after clearing a launchd interval.")
+    p.epilog += "\n" + restart_guidance()
     p.epilog += "\n\nWhen changes take effect\n" + "\n".join(
         f"  {key}  {note}" for key, note in EDITABLE.items())
     p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")

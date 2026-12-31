@@ -221,6 +221,42 @@ def test_review_over_loopback(mini, tmp_path):
         assert db.verify() == [] and db.max_seq() == seq
 
 
+def test_settings_confirm_before_notification(mini, tmp_path):
+    launcher = """
+import sys, time
+from pathlib import Path
+from shape_manipulator import client_service, settings_batch
+
+def notify(*args, **kwargs):
+    for _ in range(150):
+        if Path(sys.argv[1]).exists():
+            return True
+        time.sleep(.05)
+    return False
+
+settings_batch.notify_change = notify
+client_service.serve(client_service.settings())
+"""
+    release = tmp_path / "release"
+    with running(tmp_path, launcher=["-c", launcher, str(release)]) as client:
+        client.headers.update(write_access(client)[0])
+        data = batch(client)
+        try:
+            reply = client.post(SETTINGS, json=data, headers={"X-Sm-Confirm-Save": "1"})
+            assert reply.json() == {"changed": True, "saved": True, "restart": "not_requested",
+                                    "notification": "pending"}
+            assert config.load(mini[0].instance_dir / "config.toml").handoff_lanes == 3
+            assert client.post(SETTINGS, json=data, headers={"X-Sm-Replay": "1"}).json()["notification"] == "unknown"
+        finally:
+            release.touch()
+        for _ in range(50):
+            if client.post(SETTINGS, json=data, headers={"X-Sm-Replay": "1"}).json()["notification"] == "succeeded":
+                break
+            time.sleep(.05)
+        else:
+            pytest.fail("Notification receipt did not settle")
+
+
 def test_settings_loopback_stream_stale_and_no_duplicate_restart(mini, tmp_path, monkeypatch):
     cfg, _ = mini
     path = cfg.instance_dir / "config.toml"

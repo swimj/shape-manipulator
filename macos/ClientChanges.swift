@@ -55,6 +55,8 @@ struct PendingChange: Codable, Identifiable, Equatable {
     var body: Data
     let waitsForWork: Bool
     var delivery: Delivery?
+    // Local presentation only. The original body remains lookup-only.
+    var settingsDraft: Data?
     var path: [String] { ["projects", project] + target.path }
     var label: String { "\(project) · \(target.label)" }
     var noticeLabel: String {
@@ -205,7 +207,6 @@ struct ChangeNotice: Identifiable {
     let id: UUID
     let text: String
     var needsReview = false
-    var saved = false
     var routine = false
 }
 
@@ -238,11 +239,11 @@ enum ChangeReply {
                 let outcome = try? JSONDecoder().decode(HandinResult.self, from: data)
                 return .refused("This hand-in was already reviewed. Check the current outcome.", outcome)
             case (409, "stale_revision"):
-                return .refused("Settings changed. Discard the draft and review the latest values before saving.")
+                return .refused("Settings changed on the mini. Review the latest values alongside your draft.")
             case (409, "save_interrupted"):
-                return .refused("Settings weren’t saved. The server didn’t restart. Review the latest values before saving again.")
+                return .refused("Settings weren’t saved. Review the latest values before saving again.")
             case (409, "save_unknown"):
-                return .unknown("The save outcome is unknown. The server didn’t restart. Check settings on the mini.")
+                return .unknown("The save outcome is unknown. Check settings on the mini.")
             case (409, "receipt_missing"), (409, "request_conflict"), (410, "request_expired"):
                 return .unknown(unknown)
             case (400, "invalid_request"):
@@ -275,19 +276,20 @@ enum ChangeReply {
             return .success(value.state == .accepted ? "Accepted into intake." : "Hand-in dismissed.", value, seq: seq)
         case .settings:
             guard result.saved == true, let changed = result.changed else { return .lost }
-            var message = changed ? "Settings saved." : "Settings saved without changes."
+            var message = ""
             switch result.restart {
-            case "not_requested": message += " No restart requested."
+            case "not_requested", nil: break
             case "succeeded": message += " Server restarted."
             case "failed": message += " Server restart failed."
             case "not_started": message += " Server restart didn’t start."
             default: message += " Server restart outcome unknown. It won’t be repeated."
             }
-            if changed && result.notification != "succeeded" {
+            if changed && result.notification != "succeeded" && result.notification != "pending" {
                 message += " Couldn’t confirm the settings notification or context update."
             }
             if result.warning != nil { message += " Check the managed service runbook on the mini." }
-            return .success(message)
+            if message.isEmpty { return .success("") }
+            return .success((changed ? "Settings saved." : "Settings saved without changes.") + message)
         }
     }
 }

@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 
+from starlette.background import BackgroundTasks
+
 from . import client_timing, config, inspection, launchd, server_restart, settings_batch
 from .client_store import ClientStore, WriteRefused, WriteRequest
 from .store import dumps
@@ -40,7 +42,8 @@ def _recover(registry: ClientStore, req: WriteRequest, path: Path, receipt: dict
 
 
 def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, data: dict, *,
-         replay_only: bool = False) -> tuple[int, dict]:
+         replay_only: bool = False,
+         background: BackgroundTasks | None = None) -> tuple[int, dict]:
     path = (home / "config.toml").resolve()
     restart = data.get("restart", False)
     body = {"saved": True, "restart": "not_started" if restart else "not_requested"}
@@ -98,12 +101,24 @@ def save(registry: ClientStore, digest: bytes, req: WriteRequest, home: Path, da
             body["restart"] = "unknown"
         registry.record_settings(req, {"status": 200, "body": body})
 
-    if body["changed"]:
+    def notify():
         try:
             ok = settings_batch.notify_change(home, context="project.context_path" in edits)
         except (Exception, SystemExit):
             ok = False
-        body["notification"] = "succeeded" if ok else "failed"
+        return "succeeded" if ok else "failed"
+
+    if body["changed"]:
+        if background is not None and not restart:
+            def finish():
+                result = {**body, "notification": notify()}
+                registry.record_settings(req, {"status": 200, "body": result})
+
+            background.add_task(finish)
+            # The journal retains "unknown" until the task finishes, even
+            # if the process exits before sending the response.
+            return 200, {**body, "notification": "pending"}
+        body["notification"] = notify()
     if restart:
         try:
             managed = home.resolve()
