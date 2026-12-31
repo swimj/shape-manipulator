@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
 
-from . import chief_attach as wire, chief_guidance, chief_host, chief_supervision, config, launchd, upgrade_pending
+from . import chief_attach as wire, chief_guidance, chief_host, chief_supervision, config, launchd, running, upgrade_pending
 from .chief_devices import Devices, LEASE_SECONDS
 from .chief_history import History
 from .chief_timing import Timings
@@ -34,6 +34,7 @@ class Session:
         self.timings = timings or Timings()
         self.selected = self.listening = self.timings.start
         self.sm_version = version("shape-manipulator")  # The installation can change while we run.
+        self.sm_commit = running.installed_commit()
         self.target_version = self.sm_version
         self.server_definitions: str | None = None
         self.launch = None
@@ -202,6 +203,7 @@ class Session:
 
     def status(self):
         return {"type": "status", "running": self.started.is_set(), "sm_version": self.sm_version,
+                "sm_commit": self.sm_commit,
                 "session": self.conversation_id, "if_detached": True, "ready": self.client is not None,
                 "stream": self.stream, "attached": self.writer is not None,
                 "busy": bool(self.chat and self.chat.busy), "pending": len(self.pending)}

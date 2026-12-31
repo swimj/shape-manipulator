@@ -227,3 +227,54 @@ def test_not_declared_and_continuation(app, monkeypatch):
 def test_invalid_contract(fields):
     with pytest.raises(ValueError):
         deployment._observation({"version": 1, "components": [{"name": "web", "commit": None}], **fields})
+
+
+def test_sm_running_commits(instance, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from starlette.testclient import TestClient
+
+    from shape_manipulator import chief_attach, chief_session, client_service, running
+
+    cfg, core = instance
+    origin = f"http://127.0.0.1:{cfg.port}"
+    declaration = (Path(__file__).parents[1] / "ops/diagnostics.toml").read_text()
+    publish(cfg, declaration.replace("http://127.0.0.1:8738", origin))
+    cfg = approve(cfg, {origin: []})
+    repo = Path(cfg.project["repo_path"]).parent / "repo"
+    old = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "-qm", "new", "--allow-empty")
+    new = git(repo, "rev-parse", "HEAD")
+    handle, _ = merge(core, "New work", new)
+    url = origin + "/diagnostics/deployment"
+    with serving(cfg, core):
+        assert httpx.get(url).json() == {"version": 1, "components": [{"name": "project-server", "commit": None}]}
+        assert core.deployment_status(CHIEF, handle)["state"] == "unknown"
+
+    installed = old
+    metadata = SimpleNamespace(read_text=lambda name: json.dumps({"vcs_info": {"vcs": "git", "commit_id": installed}}))
+    monkeypatch.setattr(running, "distribution", lambda name: metadata)
+
+    async def host():
+        session = chief_session.Session(cfg.instance_dir, None)
+        session.started.set()
+        return session
+
+    chief = asyncio.run(host())
+    monkeypatch.setattr(chief_attach, "query", lambda home, kind, timeout: chief.status())
+    with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736") as client:
+        monkeypatch.setattr(client_service, "health", lambda bind, timeout: client.get("/v1/health").json())
+        with serving(cfg, core):
+            installed = new
+            assert httpx.get(url).json() == {"version": 1, "components": [
+                {"name": "project-server", "commit": old}, {"name": "client-service", "commit": old},
+                {"name": "hosted-chief", "commit": old}]}
+            assert core.deployment_status(CHIEF)["waiting_total"] == 1
+        with serving(cfg, core):
+            chief = asyncio.run(host())
+            assert core.deployment_status(CHIEF, handle)["packet"]["components"] == {
+                "project-server": "live", "client-service": "waiting", "hosted-chief": "live"}
+            monkeypatch.setattr(client_service, "health", lambda bind, timeout: {"sm_commit": "/private/path"})
+            assert core.deployment_status(CHIEF, handle)["state"] == "unknown"

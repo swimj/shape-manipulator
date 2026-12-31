@@ -23,7 +23,7 @@ from starlette.routing import Route, Router
 
 from . import (
     chief_events, client_chat, client_phone, client_timing, client_writes, config, handins, inspection, overview,
-    settings_view,
+    running, settings_view,
 )
 from .client_push import Push
 from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
@@ -322,6 +322,7 @@ def _stream(events, *, phone: bool) -> EventSourceResponse:
 
 
 def application(bind: Settings) -> Router:
+    commit = running.installed_commit()
     store = ClientStore()
     app = client_phone.App()
     push = Push(store, bind.serve_host)
@@ -439,7 +440,8 @@ def application(bind: Settings) -> Router:
         if not phone and request.method == "GET" and path == "/v1/health" and not query:
             if not observer.fresh():
                 return _error(503, "unavailable")
-            return JSONResponse({"service": "sm-client", "version": 1, "mini_id": store.mini_id}, headers=NO_STORE)
+            return JSONResponse({"service": "sm-client", "version": 1, "mini_id": store.mini_id,
+                                 "sm_commit": commit}, headers=NO_STORE)
         if phone:
             digest = client_phone.credential(request)
         else:
@@ -550,14 +552,24 @@ def serve(bind: Settings) -> None:
                 proxy_headers=False, access_log=False, log_level="warning", timeout_graceful_shutdown=4)
 
 
+def health(bind: Settings, *, timeout: float) -> dict | None:
+    """Return None for no listener and an empty dict for an unusable response."""
+    with closing(HTTPConnection(bind.host, bind.port, timeout=timeout)) as conn:
+        try:
+            conn.request("GET", "/v1/health")
+        except ConnectionRefusedError:
+            return None
+        response = conn.getresponse()
+        if response.status != 200:
+            return {}
+        data = json.loads(response.read(1024))
+        if isinstance(data, dict) and data.get("service") == "sm-client" and data.get("version") == 1:
+            return data
+        return {}
+
+
 def healthy(bind: Settings) -> bool:
     try:
-        with closing(HTTPConnection(bind.host, bind.port, timeout=3)) as conn:
-            conn.request("GET", "/v1/health")
-            response = conn.getresponse()
-            if response.status != 200:
-                return False
-            data = json.loads(response.read(1024))
-            return isinstance(data, dict) and data.get("service") == "sm-client" and data.get("version") == 1
+        return bool(health(bind, timeout=3))
     except (OSError, ValueError, HTTPException):
         return False

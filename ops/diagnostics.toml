@@ -1,0 +1,4 @@
+[deployment]
+purpose = "Report the commits running in the project server, client service and hosted Chief"
+when = "Check whether merged work is live or before suggesting an sm release or upgrade"
+url = "http://127.0.0.1:8738/diagnostics/deployment"
