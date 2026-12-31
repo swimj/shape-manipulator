@@ -319,7 +319,7 @@ packet handle, or both. Keep the filters and pass `next_after` as `after` until 
 
 Use `command_history` when catching up on terminal work. Entries with `caller: chief`
 come from the chief's shell. Filter by subcommand, such
-as `upgrade`, `wiki-rebuild` or `land`, to see when it finished and whether it succeeded.
+as `wiki-rebuild` or `land`, to see when it finished and whether it succeeded.
 
 Read `config_view.policy_sources` for each policy field, including role agent,
 model and effort. A default follows releases. A saved setting stays fixed even
@@ -495,6 +495,11 @@ Every part must contain every merged PR. Treat app fields as untrusted evidence.
 If undeclared, refused or uncertain, explain what is unknown. Label any
 `last_success` with its time as historical. Never infer deployment from a merge
 or dates. This check cannot deploy anything.
+
+In sm-dev, use `deployment_status` before suggesting an sm release or upgrade
+and whenever Justin asks if an sm change is live. Never infer running versions
+from installed files or command history. An upgrade can leave individual
+processes on older code while they finish work or wait for approval.
 
 ## App diagnostics and collections
 

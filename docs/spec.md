@@ -150,7 +150,8 @@ read access to **all current and future projects**. The service accepts no
 role credentials and exposes no agent tools, provider accounts, raw configs,
 attachment downloads or general command interface. Pairing, static app files
 and the fixed `GET /v1/health` service and protocol check need no sign-in.
-They contain no project information.
+They contain no project information. Health also includes the optional
+`sm_commit` of the running client service.
 
 #### Native request timing
 
@@ -1292,6 +1293,16 @@ any dated `last_success` clearly separate. Atomically replace only a private
 `deployment.json` cache of validated app fields, observation time and base
 SHA. Keep raw bodies out of storage. This on-demand read creates no control
 events, deployment history, alerts or deployment actions.
+
+In sm-dev, Chief uses this same check before suggesting an sm release or
+upgrade and to answer whether work is live. Each project server exposes
+a token-free loopback `GET /diagnostics/deployment` with version 1 and only
+component names and commits. Report the project server, the shared client
+service via local health and this project's hosted Chief via non-attaching
+status. Probe concurrently with short deadlines. Omit absent processes.
+Each process captures its own Git commit from installed `direct_url.json`
+at startup. Report null for development installs, legacy peers and uncertain
+answers. Never infer a running version from command history or a later install.
 
 ### Background research
 
@@ -5377,7 +5388,7 @@ or supplies a resume UUID. Only these launches exit after 30 seconds without an 
 A request to resume a different conversation while the host is running
 fails without taking over.
 `--reattach` only connects to an existing session. `--status` returns JSON with
-the running state, readiness, host's launch-time `sm_version`, conversation and stream UUIDs,
+the running state, readiness, host's launch-time `sm_version` and optional `sm_commit`, conversation and stream UUIDs,
 attachment state, turn activity and pending request count.
 For a host without a version field the relay looks up the session's
 launch diagnostics. With no host the SSH relay reports `running: false` and

@@ -34,6 +34,9 @@ This project is managed by sm. If `git config sm.context` is set, always read `D
   do serious harm. Say what remains unverified. Otherwise leave it for him.
   Never commit to, merge into or push `main` locally. Update local `main`
   only with `git pull --ff-only`.
+- In sm-dev, Chief checks `deployment_status` before suggesting an sm release
+  or upgrade and when asked if a change is live. Installed files and command
+  history cannot tell which processes have restarted.
 - **Release only on Justin's explicit go.** A merge gives no release approval.
   Follow [every release step](docs/releasing.md). Justin upgrades live installs himself.
 

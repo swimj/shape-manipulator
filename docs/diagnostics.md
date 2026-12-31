@@ -94,6 +94,22 @@ check time and fetched base SHA in a private instance file. It never polls
 for deployments. You can still use `diagnostic_call(endpoint="deployment")`
 directly, even if the route serves a different response format.
 
+### Check sm itself
+
+In sm-dev, Chief checks `deployment_status()` before recommending a release
+or upgrade. For a specific merged change, use `deployment_status(id="…")`.
+The project server serves `GET /diagnostics/deployment` on loopback without
+a token. It lists its own commit, the shared client service and this project's
+hosted Chief when running. Each reads its Git commit at startup. During an
+upgrade the server may be draining work or Chief may be waiting for approval,
+so check each part. Installed files and command history cannot establish
+what is running. Development installs and older peers can report unknown.
+
+After upgrading to a build with the route and letting the sm-dev server
+restart, fetch the merged declaration with `chief_refresh`. For the next
+step use `ops/diagnostics.toml` and approve `"http://127.0.0.1:8738" = []`
+under `[diagnostics.origins]`. No token file is needed.
+
 ## 2. Justin approves access on the mini
 
 Use `chief_refresh` to fetch the merged base. Review the declaration with Justin.
