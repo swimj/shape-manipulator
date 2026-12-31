@@ -1186,12 +1186,9 @@ private struct DeliverySummary: View {
             let prompts = changes.filter {
                 transport.expired($0) || $0.delivery?.unresolved != nil || !transport.enabled
             }
-            let waiting = changes.count - prompts.count
-            if waiting > 0 {
+            if transport.deliveryProblem != nil && prompts.count < changes.count {
                 HStack {
-                    Text(transport.deliveryProblem == nil
-                         ? "Waiting for the mini to confirm \(waiting) \(waiting == 1 ? "change" : "changes")…"
-                         : "Delivery paused. Check the connection and write access.")
+                    Text("Delivery paused. Check the connection and write access.")
                     Spacer()
                 }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 4)
             }
