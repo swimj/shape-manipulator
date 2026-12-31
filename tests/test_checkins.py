@@ -48,7 +48,8 @@ class Github(FakeGh):
 
 @CODEX
 @pytest.mark.skipif(not DESKTOP.exists(), reason="Codex app runtime not installed")
-def test_bundled_runtime_review(instance, codex_config, tool_calls, tmp_path, monkeypatch):
+@pytest.mark.parametrize("archive", [False, True])
+def test_bundled_runtime_review(instance, codex_config, tool_calls, tmp_path, monkeypatch, archive):
     _, core = instance
     pid = approve_review(core)
     store = core.store
@@ -114,8 +115,10 @@ server.serve_forever()
             assert result["thread"]["turns"][-1]["items"][-1]["text"] == answers[2]
             (wt / "changes").write_text("Keep this choice")
             finished.clear()
-            app.request("turn/start", {"threadId": tid, "input": [{"type": "text", "text": "I'm happy"},
-                                                                    {"type": "localImage", "path": str(image)}]})
+            # A desktop review can persist roots unrelated to the packet.
+            app.request("turn/start", {"threadId": tid, "runtimeWorkspaceRoots": [str(wt), str(tmp_path)],
+                                       "input": [{"type": "text", "text": "I'm happy"},
+                                                 {"type": "localImage", "path": str(image)}]})
             wait_for(lambda: len(requests) == 4)
             assert "input_image" in str(requests[2]["input"])
             assert any(i.get("call_id") == "call_3" and "input_image" in str(i.get("output"))
@@ -136,6 +139,10 @@ server.serve_forever()
             assert len(requests) == 4
         store.rebuild_index()
         assert harvest._harvest_locked(cfg, store, home, gh)[1]
+
+        if archive:
+            for archived in (True, False):
+                codex_app.set_thread_archived(implementer.app_server_argv(cfg), wt, tid, archived=archived)
 
         def deliver():
             assert (wt / "changes").read_text() == "Keep this choice"
@@ -443,7 +450,7 @@ def test_only_new_codex_handoff_joins_poll_for_return(instance, archive_codex, m
     assert store.verify() == []
 
 
-@pytest.mark.parametrize("fault", ["changed", "unfinished", "wrong_cwd", "offline"])
+@pytest.mark.parametrize("fault", ["changed", "unfinished", "wrong_cwd", "offline", "permissions"])
 def test_recheck_under_writer(review, monkeypatch, fault):
     from test_codex_app import FakeServer
 
@@ -465,16 +472,33 @@ def test_recheck_under_writer(review, monkeypatch, fault):
             if method == "thread/resume":
                 assert params["threadId"] == p["thread_id"]
                 roots = params["config"]["sandbox_workspace_write"]["writable_roots"]
+                if fault == "permissions":
+                    return {"thread": thread, "approvalPolicy": "on-request", "cwd": "/other",
+                            "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
+                            "sandbox": {"type": "readOnly", "networkAccess": False, "writableRoots": ["/extra"]}}
                 return {"thread": thread, "approvalPolicy": "never", "cwd": p["worktree"],
+                        "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
                         "sandbox": {"type": "workspaceWrite", "networkAccess": fault != "offline", "writableRoots": roots}}
             assert method != "turn/start"
             return super().request(method, params, **kwargs)
     monkeypatch.setattr(codex_app, "AppServer", lambda argv, env, cwd, **kw:
                         Server(argv, env=env, cwd=cwd, script=[], turns=[turn]))
-    assert "Hand-back held" in dispatch.dispatch_once(cfg, store, home, cmd=gh)
+    outcome = dispatch.dispatch_once(cfg, store, home, cmd=gh)
+    assert "Hand-back held" in outcome
     assert not store.events(kinds=["run_resumed"]) and "turn/start" not in seen
     assert core._packet(pid)["joined"] and not holds_handoff_lane(store, pid)
     assert core.status(CHIEF, peek=True)["check_ins"][0]["question"].startswith("Hand-back held")
+    question = core._packet(pid)["question"]
+    assert question in outcome
+    if fault == "permissions":
+        for detail in (f'cwd expected "{p["worktree"]}", returned "/other"',
+                       'approvalPolicy expected "never", returned "on-request"',
+                       'sandbox.type expected "workspaceWrite", returned "readOnly"',
+                       'networkAccess expected true, returned false', 'writableRoots expected [',
+                       f'{home}/artifacts"], returned ["/extra"]', "Nothing sent", "sm hand-back", "sm link"):
+            assert detail in question
+        assert any(question.removeprefix("Hand-back held · ") in log.read_text()
+                   for log in (home / "runs").glob("*.log"))
     assert store.verify() == []
 
 
@@ -596,8 +620,9 @@ def test_chief_review_turn(instance, codex_config, tool_calls):
 
         tool_calls[3] = "list_mcp_resources", adjust
         with closing(codex_app.AppServer(implementer.app_server_argv(cfg), cwd=wt, env={})) as app:
-            app.initialize()
-            app.request("thread/resume", {"threadId": p["thread_id"]})
+            app.initialize(experimental=True)
+            # Simulate a saved workspace from before sm added its artifacts folder.
+            app.request("thread/resume", {"threadId": p["thread_id"], "runtimeWorkspaceRoots": [str(wt)]})
             with pytest.raises(HandleError, match="open in Codex"):
                 core.check_in_reply(CHIEF, pid, message, p["updated_seq"])
             assert len(requests) == 2 and not store.events(kinds=["check_in_reply"])

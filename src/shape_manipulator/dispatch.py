@@ -33,7 +33,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from . import agents, checkins, config, conflicts, implementer, launchd, merge_completion, project_context, upgrade_pending
-from .codex_app import AppServer, AppServerDisconnected, AppServerError
+from .codex_app import AppServer, AppServerDisconnected, AppServerError, ResumeMismatch
 from .codex_trust import trust_worktree
 from .config import Config
 from .core import HOLDS_HANDOFF_LANE, NEEDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row, holds_handoff_lane
@@ -484,7 +484,7 @@ def _recover_kickoff(cfg: Config, store: Store, instance_dir: Path, actor: str, 
         if kind == "packet_merged":
             _wake_after_merge(instance_dir, wake)
         if kind == "run_blocked" and payload.get("stop_reason") == "check_in":
-            return _check_in_message(cfg, packet, payload["question"])
+            return _check_in_message(cfg, packet, _brief(payload["question"]))
         if kind != "run_blocked":
             implementer.archive_finished_thread(cfg, store, instance_dir, pid)
         return f"{pid}: recovered {kind}"
@@ -977,9 +977,10 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
     except (CommandError, AppServerError, ValueError, OSError) as exc:
         if handback:
-            if isinstance(exc, AppServerError) and "already has an active writer" in str(exc):
+            if (isinstance(exc, AppServerError) and not isinstance(exc, ResumeMismatch)
+                    and "already has an active writer" in str(exc)):
                 return f"{packet['id']}: waiting for Codex to release the thread"
-            question = f"Hand-back held · {str(exc)[:400]}"
+            question = "Hand-back held · " + (str(exc) if isinstance(exc, ResumeMismatch) else str(exc)[:400])
             with store.transaction():
                 check_handback()
                 store.append("run_blocked", actor=actor, subject=packet["id"],
@@ -1053,7 +1054,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if wake_dispatcher:
         launchd.kick_dispatcher(instance_dir)
     if where.get("stop_reason") == "check_in":
-        return _check_in_message(cfg, {**packet, "thread_id": result.thread_id}, question)
+        return _check_in_message(cfg, {**packet, "thread_id": result.thread_id}, _brief(question))
     if result.thread_id:
         join = cfg.attach_command(packet["handle"])
         next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"
@@ -1065,7 +1066,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
 def _check_in_message(cfg: Config, packet: dict | Row, question: str) -> str:
     info = checkins.details(dict(packet), cfg.name)
-    message = f"{info['thread_title']} · {_brief(question)} · {info['link']} · {info['attach']}"
+    message = f"{info['thread_title']} · {question} · {info['link']} · {info['attach']}"
     return f"{packet['id']}: check-in: {message}"
 
 
