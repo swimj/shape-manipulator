@@ -28,8 +28,8 @@ from uuid import UUID
 import tomlkit
 
 from . import (
-    app_actions, arcs, chief_config, command_log, config, feedback_reply, handin_files, handins, project_context,
-    upgrade_pending,
+    app_actions, arcs, chief_config, command_log, config, conversation_notes, feedback_reply, handin_files, handins,
+    project_context, upgrade_pending,
 )
 from .core import (
     HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, HandinReviewed, RoleError, available_handles,
@@ -636,12 +636,15 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     db = str(cfg.db_path.resolve())
     # A terminal launch can coexist with a hosted conversation for this instance.
     mcp_path = instance_dir / ("mcp-chief-host.json" if hosted else "mcp-chief.json")
-    guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
+    notes = conversation_notes.directory(instance_dir, "chief-" + session.id,
+                                         create=prepare_uploads and not session.resume_arg)
+    note_file = str(notes / "notes.md") if notes else ""
+    guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory), note_file])
     guard_args = [sys.executable, "-I", chief_reads.__file__, str(memory),
                   "workspace" if code else "memory", str(code) if code else "", db,
                   str(Path(repo).expanduser().absolute()) if repo else "",
                   "--rex-uploads" if rex_granted else "", instance, "--handins" if handins_granted else ""]
-    read_guard = shlex.join([*guard_args, "", "--hosted"] if hosted else guard_args)
+    read_guard = shlex.join([*guard_args, "", "--hosted" if hosted else "", note_file])
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
@@ -653,7 +656,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
              "hooks": [{"type": "command", "command": read_guard, "onFailure": "block"}]},
         ]},
     }
-    facts = []
+    facts = [conversation_notes.destination(notes)] if notes or not session.resume_arg else []
     if launch_id is not None:
         facts.append(f"This boot's diagnostics are available with chief_launch(launch_id={launch_id}).")
     if snapshot:
@@ -678,6 +681,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         directories.append(str(handins))
         write_denials.append(f"/{handins}")  # Claude permission rules use // for absolute paths.
         facts.append(f"The read-only hand-in attachment directory is {handins}.")
+    if notes:
+        directories.append(str(notes))
     if directories:
         settings["permissions"]["additionalDirectories"] = directories
         settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
@@ -1827,6 +1832,9 @@ def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]
     restored = restore_if_needed(project, store, packet)
     directory, artifacts = agents.run_artifacts(instance_dir, packet["id"], packet["run_id"])
     roots = [*project.git_writable_roots(worktree), directory]
+    if packet["execution"] == "attached" and packet["run_id"]:
+        if notes := conversation_notes.directory(instance_dir, packet["run_id"]):
+            roots.append(str(notes))
     # Codex restores the thread's model, effort and tier. CLI 0.179.0
     # refuses --add-dir on resume, even in the original linked worktree.
     command = codex_resume.local_command("sandbox_workspace_write.network_access=true",
@@ -2186,7 +2194,7 @@ def build_parser() -> argparse.ArgumentParser:
     unattended = "also allow this server and its tools without prompting in the unattended first turn"
     start.add_argument("--unattended", action="store_true", help=unattended)
     start.add_argument("--ref", action="append", default=[],
-                       help="item or tension ID, wiki path, packet handle or ID, answered question (q-…) "
+                       help="notes:… ref, item or tension ID, wiki path, packet handle or ID, answered question (q-…) "
                             "or hand-in (hin_…) accepted or filed as a reference")
     actions.add_parser("list", help="show open and closed research threads and commands to join open ones")
     servers = actions.add_parser("servers", help="list available MCP server names and optionally a thread's grants")

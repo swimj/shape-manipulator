@@ -3213,6 +3213,15 @@ class Core:
             event = self.store.append(kind, actor=caller.actor, subject=path, payload=payload)
         return {"path": path, "version": event.seq, "seq": event.seq}
 
+    @handle("chief", "shaper")
+    def notes_read(self, caller: Caller, ref: str, offset: int = 0) -> dict[str, Any]:
+        from . import conversation_notes
+
+        _require(offset >= 0, "Expected a nonnegative offset")
+        content = conversation_notes.read(self.instance_dir, ref)
+        end = offset + 12000
+        return {"ref": ref, "content": content[offset:end], "next_offset": end if end < len(content) else None}
+
     # -- wiki -----------------------------------------------------------------
 
     def _wiki_page(self, path: str) -> dict[str, Any] | None:

@@ -389,6 +389,7 @@ def run_thread(
     server_factory: Callable[..., AppServer] | None = None,
     pass_fds: tuple[int, ...] = (),
     inbox: AbstractContextManager[implementer_tools.Connection] | None = None,
+    instructions: str | None = None,
 ) -> ThreadResult:
     """Run the brief in a new thread, or deliver a reply to an existing thread once."""
     started = time.monotonic()
@@ -416,7 +417,7 @@ def run_thread(
                       else AppServer(argv, env=env, cwd=cwd, pass_fds=pass_fds))
             resources.enter_context(closing(server))
             review = reply and (reply.handback or reply.check_in)
-            server.initialize(experimental=bool(review))
+            server.initialize(experimental=bool(review or instructions))
             options = {
                 "cwd": str(cwd),
                 "approvalPolicy": "never",
@@ -476,6 +477,11 @@ def run_thread(
                     server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
                 except AppServerError:
                     pass  # a name is a convenience
+            if instructions:
+                # Save guidance with the conversation without replacing personal instructions.
+                server.request("thread/inject_items", {"threadId": result.thread_id, "items": [
+                    {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": instructions}]}
+                ]})
             if kickoff:
                 turn_params["clientUserMessageId"] = kickoff.client_id
                 kickoff.record("sending")

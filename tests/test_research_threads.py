@@ -254,7 +254,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     gate = guidance.index("Only when Justin asks for a hand-in")
     assert gate < guidance.index("handoff --source")
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
-                 '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "current sm state", opened.payload["commit"],
+                 '--attach "$TMPDIR/report.md"', "deletes $TMPDIR", "current sm state", opened.payload["commit"],
                  "without asking for more access", "retry the same command", "returns the original ID",
                  "wiki text", "investigate expansion", "blocked personal MCP server", "chief to allow it",
                  rt.source_label(thread_id, "investigate expansion")]:
@@ -279,7 +279,9 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     fs = policy["permissions"][rt.PROFILE]["filesystem"]
     assert fs[str(connection)] == "deny"
     assert fs[":root"] == "read"
-    assert [p for p, access in fs.items() if access == "write"] == [str(code.parent / "tmp")]
+    notes = cfg.instance_dir / "conversation-notes" / code.parent.name
+    assert str(notes / "notes.md") in guidance
+    assert {p for p, access in fs.items() if access == "write"} == {str(code.parent / "tmp"), str(notes)}
     assert fs[str(cfg.instance_dir / "config.toml")] == "deny"
     assert policy["approvals_reviewer"] == "user"
     assert policy["features"]["exec_permission_approvals"]
@@ -1343,7 +1345,9 @@ def test_research_block_list_covers_other_instances_and_late_files(instance, cod
     root = Path(core.store.events(kinds=[rt.OPENED])[0].payload["checkout"]).parent
     layer = tomllib.loads((root / ".codex/config.toml").read_text())
     rules = layer["permissions"][rt.PROFILE]["filesystem"]
-    assert {k: v for k, v in rules.items() if v != "deny"} == {":root": "read", str(root / "tmp"): "write"}
+    assert {k: v for k, v in rules.items() if v != "deny"} == {
+        ":root": "read", str(root / "tmp"): "write", str(cfg.instance_dir / "conversation-notes" / root.name): "write",
+    }
 
     def denied(path):
         return any(path.match(pattern) or any(parent.match(pattern) for parent in path.parents)
@@ -1421,3 +1425,30 @@ def test_linked_scratch_and_project_approval_overrides_rejected(instance, codex,
     with pytest.raises(HandleError, match="command rules"):
         with rt.join(cfg, core.store, thread):
             pytest.fail("accepted checkout-supplied approvals")
+
+
+def test_private_notes_survive_join_close_and_follow_intake(instance, codex):
+    cfg, core = instance
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    thread = core.open_research_thread(chief, "design", idle=True)["thread_id"]
+    opened, = core.store.events(kinds=[rt.OPENED])
+    root = Path(opened.payload["checkout"]).parent
+    notes = cfg.instance_dir / "conversation-notes" / root.name / "notes.md"
+    ref = "notes:" + root.name
+    notes.write_text("Justin: use ochre\n")
+    with rt.join(cfg, core.store, thread):
+        with notes.open("a") as file:
+            file.write("Correction: burnt sienna")
+    core.close_research_thread(chief, thread)
+    assert not root.exists()
+    item = core.intake_add(chief, "palette", refs=[ref])
+    link, = core.item_get(shaper, item["id"])["refs"]
+    assert core.call(shaper, "notes_read", ref=link)["content"] == "Justin: use ochre\nCorrection: burnt sienna"
+    core.open_research_thread(chief, "follow-up", idle=True, refs=[link])
+    assert "burnt sienna" in [p for m, p in codex if m == "thread/inject_items"][-1]["items"][0]["content"][0]["text"]
+    assert "burnt sienna" not in str(core.store.events())
+    notes.unlink()
+    notes.symlink_to(cfg.instance_dir / "config.toml")
+    for bad in (ref, "notes:../outside"):
+        with pytest.raises(HandleError, match="unreadable"):
+            core.notes_read(shaper, bad)

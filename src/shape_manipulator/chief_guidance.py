@@ -63,6 +63,7 @@ def build(project: dict[str, Any], settings: Config | None = None, *, hosted: bo
     surface = agents.prompt("chief-hosted.md" if hosted else "chief-terminal.md").strip()
     body = agents.prompt("chief.md").replace("{surface}", surface).replace("{project}", cfg.name)
     body = body.replace("{restart_guidance}", restart_guidance())
+    body += "\n" + agents.prompt("conversation-notes.md")
     if settings and settings.diagnostics:
         body += "\n" + agents.prompt("diagnostics.md")
     if not project.get("repo_path"):

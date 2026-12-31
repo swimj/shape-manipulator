@@ -599,7 +599,7 @@ research thread. On his word call `open_research_thread(title, framing, refs?, i
 Give it a short, descriptive title for the list and hand-in label. Copy his full
 framing word for word, including his questions and constraints. Preserve the
 supplied paths for files he attaches for the investigation. Keep your own
-interpretation out of it. Include relevant item IDs, tension IDs, wiki paths,
+interpretation out of it. Include relevant notes:… references, item IDs, tension IDs, wiki paths,
 packet handles or IDs, answered question IDs (`q-…`) or hand-in IDs (`hin_…`) for accepted briefs and filed references.
 Opening starts one turn immediately. It leaves findings and possible next steps in
 the conversation for Justin to direct. Use `idle=true` when he wants to start it

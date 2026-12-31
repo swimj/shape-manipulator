@@ -18,10 +18,10 @@ from typing import Any
 
 import tomlkit
 
-from . import browser_sites, codex_app, codex_permissions, codex_resume, handoff_socket, inspection
-from . import research, research_mcp, research_permissions
+from . import browser_sites, codex_app, codex_permissions, codex_resume, conversation_notes
+from . import handoff_socket, inspection, research, research_mcp, research_permissions
 from .adapters import codex
-from .agents import locked, prompt
+from .agents import locked, notes_prompt, prompt
 from .codex_permissions import PROFILE
 from .codex_trust import trust_worktree
 from .config import Config, LockBusy, lock_config_directory
@@ -46,7 +46,9 @@ MCP_ONLY = {"granular": {"sandbox_approval": False, "rules": False, "skill_appro
 def references(core: Core, caller: Caller, refs: list[str]) -> list[dict]:
     result = []
     for ref in refs:
-        if ref.endswith(".md"):
+        if ref.startswith("notes:"):
+            view = {"private_background": conversation_notes.read(core.instance_dir, ref)}
+        elif ref.endswith(".md"):
             view = core.wiki_read(caller, ref)
             if not view["exists"]:
                 raise HandleError(f"no wiki page {ref!r}")
@@ -108,7 +110,7 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         "details out of all web requests, including shell commands.\n"
         "Use your scratch directory $TMPDIR freely. Write and run one-off scripts there with installed tools, "
         "analyze data, draw pictures and make HTML pages to explain intermediate results. Give Justin the "
-        "full absolute path of anything you make for him to open. Other locations are read-only by default.\n"
+        "full absolute path of anything you make for him to open. Other paths except private notes are read-only by default.\n"
         "Use Codex's native command approval for any command needing more access. Until Justin joins, "
         "the unattended worker immediately refuses requests. Do not wait or keep retrying. Finish what you "
         "can and report the exact command and access needed. After he joins, Justin answers directly. "
@@ -123,7 +125,7 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         "Only when Justin asks for a hand-in, send the chief a self-contained brief with findings, "
         "sources, open points and wiki-worthy facts (suggest a page for each).\n"
         f"{command} --summary <one-line-summary> --body-file - (UTF-8 stdin)\n"
-        'Use $TMPDIR. Repeat --attach "$TMPDIR/notes.md" (10 regular files maximum, 10 MiB each, 32 MiB total). '
+        'Use $TMPDIR. Repeat --attach "$TMPDIR/report.md" (10 regular files maximum, 10 MiB each, 32 MiB total). '
         "Run this command in the default sandbox without asking for more access. If delivery is uncertain, "
         "retry the same command once in this thread with identical input and files. An identical submission "
         "returns the original ID. Report any remaining error without escalating. "
@@ -386,6 +388,7 @@ def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], 
             allowed = _read_server(root, tools)
             if browser:
                 allowed.update(_browser_server(root))
+            notes = conversation_notes.directory(home, root.name, create=True)
             # Check credential links before trust can replace the user's config.
             settings = _settings(cfg, root, handoff_socket.path(home), allowed, handoff_key)
             trust_worktree(root)
@@ -432,6 +435,7 @@ def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], 
                             f"After preparation, only on Justin’s word: {', '.join(writes)}."]
             else:
                 messages = [seed(cfg.name, thread_id, title, context, revision, tools, browser=browser)]
+            messages[0] = notes_prompt(notes) + "\n" + messages[0]
             if idle and framing:
                 messages.append(framing)
             server.request("thread/inject_items", {"threadId": thread_id, "items": [

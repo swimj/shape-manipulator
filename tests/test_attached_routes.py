@@ -255,6 +255,8 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     assert requests[0]["model"] == plan["model"] and requests[0]["reasoning"]["effort"] == "high"
 
     waiting = core._packet(pid)
+    notes = cfg.instance_dir / "conversation-notes" / waiting["run_id"] / "notes.md"
+    assert str(notes) in json.dumps(requests[0])
     before = codex_config.read_bytes()
     failed = subprocess.run([*SM, "attach", pid], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
     assert failed.returncode != 0
@@ -308,6 +310,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     with terminal(f"sm attach {pid}") as (expect, send):
         expect(b"Change456")
         later = ask(send, b"Rejoin789")
+        assert str(notes) in json.dumps(later) and "Append in order" in json.dumps(later)
         assert later["model"] == changed["model"]
         assert later["reasoning"]["effort"] == changed["reasoning"]["effort"]
         expect(b"state=done")

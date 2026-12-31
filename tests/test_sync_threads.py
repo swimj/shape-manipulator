@@ -53,6 +53,8 @@ def test_sync_open_once_and_direct_app_resume(instance, provider, tool_calls, co
                          "sync.last_held_at", "candidate_list()",
                          "event_query(since=", "publication_error", "outcome=", "gist="):
             assert fragment in seed
+        notes = cfg.instance_dir / "conversation-notes" / root.name
+        assert "Append in order" in seed and str(notes / "notes.md") in seed
         assert token not in str(requests)
         release.set()
         wait_for(lambda: core.store.events(kinds=[rt.FINISHED]) and not rt.owned(root))
@@ -74,6 +76,7 @@ def test_sync_open_once_and_direct_app_resume(instance, provider, tool_calls, co
             assert (resumed["approvalPolicy"], resumed["approvalsReviewer"]) == ("on-request", "user")
             effective = app.request("config/read", {"cwd": opened.payload["checkout"]})["config"]
             assert effective["permissions"][rt.PROFILE]["filesystem"][str(root / rt.CONNECTION)] == "deny"
+            assert effective["permissions"][rt.PROFILE]["filesystem"][str(notes)] == "write"
             assert not effective["permissions"][rt.PROFILE]["network"]["enabled"]
             active = app.request("mcpServerStatus/list", {"threadId": thread})["data"]
             connected = {s["name"]: set(s["tools"]) for s in active if s["runtimeStatus"] == "connected"}
