@@ -6,7 +6,6 @@ struct ProjectSettings: View {
     let ready: Bool
     let serviceFailure: ReadFailure?
     let reconnect: () -> Void
-    @Binding var drafts: [Connection: SettingsDraft]
     let refreshSnapshot: () -> Void
     @ViewState private var read: SettingsRead?
     private var settings: InstanceSettings? { read?.latest?.value }
@@ -25,9 +24,15 @@ struct ProjectSettings: View {
     @ViewState private var loadingResearch = false
     @ViewState private var catalogAttempt = 0
 
-    private var draft: SettingsDraft? { drafts[connection] }
+    private var draft: SettingsDraft? { transport.settingsDrafts[connection] }
     private var needsResearchCatalog: Bool {
         (draft?.base ?? settings)?.groups.contains { $0.rows.contains { $0.modelEfforts == true } } == true
+    }
+
+    private struct ReadKey: Equatable {
+        let attempt, connectionChange: Int
+        let ready, saving: Bool
+        let generation: Int
     }
 
     private func reload() {
@@ -59,21 +64,17 @@ struct ProjectSettings: View {
                 ReadProblem(failure: failure).padding(.horizontal)
             }
             Divider()
-            if let draft {
+            if let draft, !draft.submitted {
                 HStack {
-                    if draft.saving {
-                        ProgressView("Saving…").controlSize(.small)
-                    } else {
-                        Text(transport.unfinished(connection.instance, .settings) == nil ?
-                             "Unsaved changes (\(draft.edits.count))" : "Checking save…").fontWeight(.semibold)
-                    }
+                    Text("Unsaved changes (\(draft.edits.count))").fontWeight(.semibold)
                     Spacer()
-                    Button("Discard") { drafts[connection] = nil }
+                    Button("Discard") { transport.settingsDrafts[connection] = nil }
                     Button("Save…") { confirming = true }
-                        .buttonStyle(.borderedProminent).disabled(stale || draft.pendingSave != nil)
-                }.padding().disabled(draft.saving)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(stale || !ready || unreachable || read?.canSave(draft) != true)
+                }.padding()
                 if stale {
-                    Text("Settings changed on the mini. Discard this draft to review the reloaded values.")
+                    Text("Settings changed on the mini. Review the current values before starting a new draft.")
                         .foregroundStyle(.orange).padding(.horizontal)
                 }
                 Divider()
@@ -81,7 +82,6 @@ struct ProjectSettings: View {
             if let error = draft?.failure {
                 ScrollView {
                     Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled).padding()
-                        .help(draft?.failureDetail ?? error)
                 }.frame(maxHeight: 100)
             }
             if let base = draft?.base ?? settings {
@@ -109,16 +109,19 @@ struct ProjectSettings: View {
         }
         // A save can outlive this tab. Reload on completion even if Justin has
         // switched projects and returned before the save completes.
-        .task(id: draft?.saving == true ? nil : [attempt, connectionChange, ready ? 1 : 0]) {
+        .task(id: ReadKey(attempt: attempt, connectionChange: connectionChange, ready: ready,
+                          saving: draft?.saving == true, generation: transport.settingsGeneration[connection, default: 0])) {
+            transport.restoreSettings(connection)
             guard draft?.saving != true else { return }
-            if read == nil { read = SettingsRead(connection, store: .shared) }
+            if read == nil { read = SettingsRead(connection, store: transport.readStore) }
             read?.invalidate()
             guard ready else { return }
             while !Task.isCancelled {
                 do {
+                    let generation = transport.settingsGeneration[connection, default: 0]
                     let result = try await connection.settings()
                     try Task.checkCancellation()
-                    try read?.record(result)
+                    guard try read?.record(result, generation: generation, transport: transport) == true else { return }
                     if failure != nil, catalog == nil, !loadingCatalog { catalogAttempt += 1 }
                     failure = nil
                     needsUpdate = false
@@ -142,7 +145,7 @@ struct ProjectSettings: View {
 
     private func settingsList(_ current: SettingsDraft) -> some View {
         List {
-            if !current.edits.isEmpty {
+            if !current.submitted && !current.edits.isEmpty {
                 Section("Draft") {
                     ForEach(current.edits) { edit in
                         HStack {
@@ -160,7 +163,7 @@ struct ProjectSettings: View {
                     }
                 }
             }
-            ForEach(current.base.groups, id: \.title) { group in
+            ForEach((current.failure == nil ? current.base : settings ?? current.base).groups, id: \.title) { group in
                 Section {
                     ForEach(group.visibleRows) { row in
                         let change = current.edit(for: row.key)
@@ -168,11 +171,13 @@ struct ProjectSettings: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(verbatim: row.title).fontWeight(.medium)
-                                    if change != nil {
+                                    if change != nil, current.saving {
+                                        Text("Confirming…").font(.caption).foregroundStyle(.secondary)
+                                    } else if change != nil, !current.saved, current.failure == nil {
                                         Text("Unsaved").font(.caption).foregroundStyle(Color.accentColor)
                                     }
                                 }
-                                Text(verbatim: change?.proposed ?? row.displayed).monospacedDigit().textSelection(.enabled)
+                                Text(verbatim: current.displayed(row)).monospacedDigit().textSelection(.enabled)
                                 Text(verbatim: row.note).font(.caption).foregroundStyle(.secondary)
                             }.help(row.key)
                             Spacer()
@@ -184,11 +189,12 @@ struct ProjectSettings: View {
                                     updated.stage(reset, replacing: row.key, research: research)
                                     update(updated)
                                 }
+                                    .disabled(current.submitted)
                                     .accessibilityLabel("Reset \(row.title) to default")
                             }
                             if row.editable == true {
                                 Button("Edit…") { selected = change ?? SettingEdit(row) }
-                                    .disabled((row.modelEfforts == true ? loadingResearch : loadingCatalog && current.usesCodex(row)) ||
+                                    .disabled(current.submitted || (row.modelEfforts == true ? loadingResearch : loadingCatalog && current.usesCodex(row)) ||
                                               current.hasNoEffort(row, research: research))
                                     .accessibilityLabel("Edit \(row.title)")
                             }
@@ -206,7 +212,6 @@ struct ProjectSettings: View {
                 }
             }
         }
-        .disabled(current.saving)
         .sheet(item: $selected) { edit in
             let models = current.modelCatalog(for: edit.setting, codex: catalog, research: research)
             EditSetting(instance: connection.instance, draft: current, catalog: models, initial: edit) { result in
@@ -225,35 +230,17 @@ struct ProjectSettings: View {
     }
 
     private func update(_ updated: SettingsDraft) {
-        drafts[connection] = updated.edits.isEmpty ? nil : updated
+        transport.settingsDrafts[connection] = updated.edits.isEmpty ? nil : updated
     }
 
     private func save(_ current: SettingsDraft) {
         guard blocked == nil, ready, !unreachable, draft?.saving == false, read?.canSave(current) == true else { return }
         read?.invalidate()
         confirming = false
-        drafts[connection]?.saving = true
-        drafts[connection]?.failure = nil
+        let submitted = transport.beginSettings(connection, draft: current)
         Task { @MainActor [connection] in
-            do {
-                try await connection.save(current, restart: false)
-            } catch {
-                if let id = transport.unfinished(connection.instance, .settings) {
-                    // Keep the draft until the receipt arrives. The transport
-                    // reports the uncertainty and any eventual result.
-                    drafts[connection]?.pendingSave = id
-                    drafts[connection]?.saving = false
-                    return
-                }
-                let message = error is TransportFailure
-                    ? "The mini didn’t confirm the save. Check settings before trying again."
-                    : error.localizedDescription
-                drafts[connection]?.saving = false
-                drafts[connection]?.failure = message
-                drafts[connection]?.failureDetail = error is TransportFailure ? nil : error.localizedDescription
-                return
-            }
-            drafts[connection] = nil
+            do { try await connection.save(submitted, restart: false) }
+            catch { return } // The transport retains the attempt and the reason.
             refreshSnapshot()
         }
     }

@@ -4503,7 +4503,7 @@ on opening, on project switch and on Reload settings. This separate read uses th
 unpinned. The unsaved model follows releases. Each row includes a timing note. The editable keys share their timing table
 with `sm config --help`. The response includes no role credentials, MCP configuration,
 or agent command lines. A mini without this command leaves Settings
-unavailable unless a saved view exists. While visible, Settings retries transient failures after 15 seconds and reloads on connection changes. Local drafts stay in memory. Both Save buttons require a live settings read matching the draft revision. The other views use their usual protocols.
+unavailable unless a saved view exists. While visible, Settings retries transient failures after 15 seconds and reloads on connection changes. Unsubmitted drafts stay in memory. Both Save buttons require a live settings read matching the draft revision. The other views use their usual protocols.
 
 The app shows the groups from `settings_view.py` in order. **Hand-offs and implementers**,
 **Chief**, **Shaper**, **Managed service**, **Wiki**, **Research**,
@@ -4573,6 +4573,22 @@ More views indicates unsaved edits, a pending save or a failure. Saves use the
 original connection and draft revision even after a project switch. The app
 reloads the saved settings after the attempt and
 never retries a write or falls back to individual edits on an older mini.
+
+On confirmation, show proposed values immediately with inline “Confirming…”
+on each changed row. Keep the submitted display values with the private
+service request for lookup-only recovery. Clear the labels when the mini
+confirms the save. Ask for the early receipt so notification and context
+publication can finish separately. On SSH or older services, wait for
+the command or response. Show no routine save banner.
+
+Keep the confirmed display copy in the private read cache per host and
+instance across project switches and relaunches. It cannot authorize edits.
+Ignore reads started before submission or confirmation. The first complete,
+uncached read started after confirmation supersedes the copy, even if someone
+else has since changed the settings. Revisions are hashes, not sequence numbers.
+On refusal or an unknown outcome, show the latest mini values in the groups,
+keep the attempted edits in Draft and explain the outcome. A late receipt
+can resolve that attempt without overwriting subsequent edits.
 
 When recovering older requests, report restart failures separately and never
 repeat a restart. Hosted Chief automatically reloads

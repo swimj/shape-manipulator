@@ -691,7 +691,9 @@ final class ReadTransport: ObservableObject {
     private var snapshotThrough: [String: Int] = [:]
     private var inboxThrough: [String: Int] = [:]
     private var pendingReviews: [String: Set<String>] = [:]
-    private let readStore: ReadStore
+    let readStore: ReadStore
+    @Published var settingsDrafts: [Connection: SettingsDraft] = [:]
+    private(set) var settingsGeneration: [Connection: Int] = [:]
     @Published private var journalError: String?
     private let changeDirectory: URL
     private(set) lazy var connectionLog = ConnectionLog(directory: changeDirectory.deletingLastPathComponent()
@@ -1035,6 +1037,7 @@ final class ReadTransport: ObservableObject {
             pending = try store.load()
             confirmed = try store.results()
             for change in pending {
+                restoreAttempt(change, host: host)
                 if let message = change.delivery?.unresolved {
                     notices.append(ChangeNotice(id: change.id, text: "\(change.noticeLabel) · \(message)", needsReview: true))
                 }
@@ -1048,9 +1051,60 @@ final class ReadTransport: ObservableObject {
         }
     }
 
+    func beginSettings(_ connection: Connection, draft: SettingsDraft) -> SettingsDraft {
+        var attempt = draft
+        attempt.pendingSave = UUID()
+        attempt.saving = true
+        attempt.failure = nil
+        settingsGeneration[connection, default: 0] += 1
+        settingsDrafts[connection] = attempt
+        return attempt
+    }
+
+    func restoreSettings(_ connection: Connection) {
+        guard settingsDrafts[connection] == nil,
+              let result: SavedRead<SettingsDraft> = readStore.load(.settingsResult, for: connection),
+              result.value.saved else { return }
+        settingsDrafts[connection] = result.value
+    }
+
+    // Commit the display copy before retiring a service receipt. Never use
+    // its base revision for another write. A fresh read replaces it in full.
+    func settingsSaved(_ connection: Connection, id: UUID) {
+        guard var result = settingsDrafts[connection], result.pendingSave == id else { return }
+        settingsGeneration[connection, default: 0] += 1
+        // A late lookup may arrive after a live read already observed this
+        // edit or a successor. Never paint the earlier proposal over it.
+        if !result.saving, let read: SavedRead<InstanceSettings> = readStore.load(.settings, for: connection),
+           read.value.revision != result.base.revision {
+            settingsDrafts[connection] = nil
+            return
+        }
+        result.saving = false
+        result.saved = true
+        result.failure = nil
+        settingsDrafts[connection] = result
+        readStore.save(SavedRead(result), as: .settingsResult, for: connection)
+        readStore.flush()
+    }
+
+    private func restoreAttempt(_ change: PendingChange, host: String) {
+        let connection = Connection(host: host, instance: change.project)
+        guard change.target == .settings, settingsDrafts[connection] == nil,
+              let data = change.settingsDraft,
+              var draft = try? JSONDecoder().decode(SettingsDraft.self, from: data) else { return }
+        restoreSettings(connection)
+        guard settingsDrafts[connection] == nil else { return }
+        draft.saving = false
+        draft.pendingSave = change.id
+        draft.failure = "The save outcome is unknown. Checking the receipt when connected."
+        settingsDrafts[connection] = draft
+    }
+
     // false is reserved for an explicitly selected SSH route. Settings await
     // their result here. Decisions return as soon as the journal commits.
-    func change(_ connection: Connection, target: ChangeTarget, body: ChangeBody, title: String = "") async throws -> Bool {
+    func change(_ connection: Connection, target: ChangeTarget, body: ChangeBody, title: String = "",
+                settings: SettingsDraft? = nil) async throws -> Bool {
         let deadline = now().addingTimeInterval(PendingChange.Delivery.limit)
         let service = try await service(on: connection.host)
         if let problem = blocked(connection.instance, target) { throw ConnectionError.message(problem) }
@@ -1070,7 +1124,7 @@ final class ReadTransport: ObservableObject {
         let change = PendingChange(id: body.request_id, project: connection.instance, target: target,
                                    body: try JSONEncoder().encode(body),
                                    waitsForWork: body.restart == true,
-                                   delivery: delivery)
+                                   delivery: delivery, settingsDraft: try settings.map { try JSONEncoder().encode($0) })
         try service.validate(change)
         do { try journal.save(change) } catch {
             throw ConnectionError.message("Can’t save a recovery copy on this Mac. Nothing sent.")
@@ -1212,10 +1266,24 @@ final class ReadTransport: ObservableObject {
         }
         let unknown = "The outcome is unknown. Only the receipt will be checked when connected with write access."
         guard service === client else { throw ConnectionError.message(unknown) }
-        func report(_ message: String, needsReview: Bool = false, saved: Bool = false, routine: Bool = false) {
+        func report(_ message: String, needsReview: Bool = false, routine: Bool = false) {
             notices.removeAll { $0.id == id || (routine && $0.routine) }
             notices.append(ChangeNotice(id: id, text: "\(change.noticeLabel) · \(message)", needsReview: needsReview,
-                                        saved: saved, routine: routine))
+                                        routine: routine))
+        }
+        if change.target == .settings, let host {
+            let connection = Connection(host: host, instance: change.project)
+            if case .success = reply {
+                settingsSaved(connection, id: id)
+            } else if !originalSave, settingsDrafts[connection]?.pendingSave == id {
+                switch reply {
+                case .missed, .expired:
+                    settingsDrafts[connection]?.failure = "The mini didn’t receive this change. Review the current settings."
+                case .refused(let reason, _), .unknown(let reason):
+                    settingsDrafts[connection]?.failure = reason
+                default: break
+                }
+            }
         }
         switch reply {
         case .success(let message, _, let seq):
@@ -1228,7 +1296,7 @@ final class ReadTransport: ObservableObject {
                 guard saveResults(next) else { return }
             }
             finish(id)
-            report(message, saved: change.target == .settings, routine: effect != nil && !manualLookup)
+            if !message.isEmpty { report(message, routine: effect != nil && !manualLookup) }
             resolved.send((change, reply))
             return
         case .missed, .expired:

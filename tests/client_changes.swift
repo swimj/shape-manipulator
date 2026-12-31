@@ -15,7 +15,8 @@ let suite = "sm-write-test.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suite)!
 defer { defaults.removePersistentDomain(forName: suite) }
 let directory = root.appending(path: "journal")
-let route = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: directory)
+let store = ReadStore(directory: root.appending(path: "views"))
+let route = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: directory, readStore: store)
 ReadTransport.shared = route
 SharedSSH.app.select(a.host)
 var account = ServiceAccount(address: address, deviceID: device, enabled: true)
@@ -77,7 +78,6 @@ if first {
 }
 route.select(a.host, account: account)
 let inbox = InboxModel(store: NoticeStore(directory: root.appending(path: "inbox")), defaults: defaults)
-let store = ReadStore(directory: root.appending(path: "views"))
 let updates = ClientUpdates(host: a.host, inbox: inbox, store: store, transport: route)
 let live = Task { await updates.follow() }
 try await until { inbox.verified([a, b]) && route.access != nil }
@@ -232,17 +232,56 @@ if first {
         precondition(route.notices.last?.text.contains("already reviewed") == true)
     }
 
+    // A read launched before Save cannot replace the held model. A newer
+    // edit on the mini wins even if this Mac never read its own revision.
+    let model = #"{"revision":"r1","groups":[{"title":"Models","rows":[{"key":"implementer.model","title":"Model","note":"Next kickoff","value":"old","editable":true}]}]}"#
+    let before = try JSONDecoder().decode(InstanceSettings.self, from: Data(model.utf8))
+    var readModel = SettingsRead(b, store: store)
+    try readModel.record(before)
+    var proposal = SettingsDraft(before)
+    var edit = SettingEdit(before.groups[0].rows[0])
+    edit.value = "new"
+    proposal.stage(edit, replacing: edit.key)
+    let generation = route.settingsGeneration[b, default: 0]
+    let sending = route.beginSettings(b, draft: proposal)
+    precondition(sending.displayed(edit.setting) == "new" && sending.saving)
+    route.settingsSaved(b, id: sending.pendingSave!)
+    let staleRead = try readModel.record(before, generation: generation, transport: route)
+    precondition(!staleRead && route.settingsDrafts[b]?.displayed(edit.setting) == "new")
+    let newer = model.replacingOccurrences(of: "old", with: "later").replacingOccurrences(of: "r1", with: "r3")
+    let successor = try JSONDecoder().decode(InstanceSettings.self, from: Data(newer.utf8))
+    let accepted = try readModel.record(successor, generation: route.settingsGeneration[b]!, transport: route)
+    precondition(accepted && route.settingsDrafts[b] == nil)
+    precondition(SettingsRead(b, store: store).latest?.value.implementerValue("model") == "later")
+
     let original = try await a.settings()
     try mark("fail-restart")
     try mark("fault", "lose-reply")
-    try await a.save(draft(original, value: "3"), restart: true)
+    let attempt = route.beginSettings(a, draft: draft(original, value: "3"))
+    let lanes = attempt.edits[0].setting
+    precondition(attempt.saving && attempt.displayed(lanes).hasPrefix("3"))
+    try await a.save(attempt, restart: true)
+    precondition(route.settingsDrafts[a]?.saved == true && route.settingsDrafts[a]?.saving == false)
+    let cold = ReadTransport(readStore: store)
+    cold.restoreSettings(b)
+    precondition(cold.settingsDrafts[b] == nil)
+    cold.restoreSettings(a)
+    precondition(cold.settingsDrafts[a]?.displayed(lanes) == attempt.displayed(lanes))
     precondition(route.notices.last?.text.contains("Settings saved. Server restart failed.") == true)
     try files.removeItem(atPath: "fail-restart")
     await refused("Settings changed") { try await a.save(draft(original, value: "5"), restart: false) }
     let saved = try await a.settings()
     precondition(SettingsDraft(saved).value("policy.handoff_lanes") == "3")
+    let latestLanes = saved.groups.flatMap(\.rows).first { $0.key == lanes.key }!
+    let rejected = route.settingsDrafts[a]!
+    precondition(rejected.failure?.contains("Settings changed") == true)
+    precondition(rejected.displayed(latestLanes) == latestLanes.displayed && rejected.edit(for: lanes.key)?.value == "5")
     try await a.save(draft(saved, value: nil), restart: false)
+    precondition(!route.notices.contains { $0.id == route.settingsDrafts[a]?.pendingSave })
     let current = try await a.settings()
+    var liveSettings = SettingsRead(a, store: store)
+    _ = try liveSettings.record(current, generation: route.settingsGeneration[a]!, transport: route)
+    precondition(route.settingsDrafts[a] == nil)
     precondition(SettingsDraft(current).value("policy.handoff_lanes") == SettingsDraft(original).value("policy.handoff_lanes"))
     let timings = route.connectionLog.text
     for row in ["action go timeout", "action go gateway", "action land badResponse", "receipt land ok",
@@ -267,9 +306,13 @@ if first {
     _ = readLine() // Killed here by Python.
 } else {
     try await until { route.notices.contains { $0.text.contains("Settings saved. Server restarted.") } }
+    precondition(route.settingsDrafts[a]?.saved == true && route.settingsDrafts[a]?.value("policy.handoff_lanes") == "4")
     let remaining = try journal.load()
     precondition(remaining.isEmpty && route.pending.isEmpty)
     let current = try await a.settings()
+    var liveSettings = SettingsRead(a, store: store)
+    _ = try liveSettings.record(current, generation: route.settingsGeneration[a]!, transport: route)
+    precondition(route.settingsDrafts[a] == nil)
     precondition(SettingsDraft(current).value("policy.handoff_lanes") == "4")
     precondition(!files.fileExists(atPath: "ssh-writes"))
 
@@ -295,5 +338,6 @@ if first {
     let review = try await a.reviewHandin("hin_test", action: .accept, value: "Test")
     precondition(review?.applied == true && review?.state == .accepted)
     try await a.save(draft(current, value: "5"), restart: true)
+    precondition(route.settingsDrafts[a]?.saved == true && route.settingsDrafts[a]?.value("policy.handoff_lanes") == "5")
     signal("recovered")
 }

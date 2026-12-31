@@ -18,7 +18,7 @@ struct SavedRead<Value: Codable>: Codable {
 // One replacement per view and connection. Serialize writes off the main thread.
 // A cold read or deletion waits for prior writes, including a closing chat's last save.
 final class ReadStore: Sendable {
-    enum Kind: String { case updates, projects, snapshot, merges, wiki, settings, chief, handin }
+    enum Kind: String { case updates, projects, snapshot, merges, wiki, settings, settingsResult, chief, handin }
     static let shared = ReadStore(directory: URL.applicationSupportDirectory
         .appending(path: "Shape Manipulator/ReadCache", directoryHint: .isDirectory))
 
@@ -58,6 +58,9 @@ final class ReadStore: Sendable {
         queue.async { [self] in
             do {
                 try writePrivate(JSONEncoder().encode(read), to: path(kind, for: connection))
+                // Retire a confirmed display copy only after replacing its
+                // old public read. The queue also orders subsequent saves.
+                if kind == .settings { unlink(path(.settingsResult, for: connection).path) }
                 if let saved { Task { @MainActor in saved() } }
             } catch {
                 // Disk failure must not invalidate a successful live read.

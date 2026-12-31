@@ -421,7 +421,6 @@ private struct ProjectCommands: Commands {
 struct ShapeMonitor: App {
     @NSApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
     @StateObject private var refreshes = SnapshotRefresh()
-    @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
     #if SM_UPDATES
     @StateObject private var updates = AppUpdates()
     #endif
@@ -430,7 +429,7 @@ struct ShapeMonitor: App {
         // A primary Window quits on close. Give the group one stable value so
         // notification clicks reuse the same workspace, including when minimized.
         WindowGroup("Shape Manipulator", id: "overview", for: String.self) { _ in
-            Overview(refreshes: refreshes, monitor: notificationDelegate, settingsDrafts: $settingsDrafts)
+            Overview(refreshes: refreshes, monitor: notificationDelegate)
                 #if SM_UPDATES
                 .environmentObject(updates)
                 #endif
@@ -506,7 +505,9 @@ private struct Overview: View {
     @ViewState private var mergesRefresh = 0
     @ViewState private var openedMerge: MergeItem?
     private var chiefs: ChiefChats { monitor.chiefs }
-    @Binding var settingsDrafts: [Connection: SettingsDraft]
+    private var settingsDrafts: [Connection: SettingsDraft] {
+        transport.settingsDrafts.filter { !$0.value.saved }
+    }
     @StateObject private var wikiCache = WikiCache(store: .shared)
     @ViewState private var error: ReadFailure?
     @ViewState private var confirmation: PacketDecision?
@@ -712,15 +713,6 @@ private struct Overview: View {
                 serviceBackground.enqueue(Connection(host: host, instance: change.project))
             }
         }
-        .onReceive(transport.$notices) { notices in
-            // A late receipt may finish after a tab or project switch. Keep
-            // any edits Justin has made since the original confirmation.
-            for (project, draft) in settingsDrafts {
-                if let id = draft.pendingSave, notices.contains(where: { $0.id == id && $0.saved }) {
-                    settingsDrafts[project] = nil
-                }
-            }
-        }
         .onReceive(monitor.disconnections) { failure in
             discoveryError = transport.problem == nil ? failure : nil
         }
@@ -883,8 +875,7 @@ private struct Overview: View {
     private var content: some View {
         if view == .settings {
             ProjectSettings(connection: connection, connectionChange: connectionChange, ready: projectReady,
-                            serviceFailure: service ? readError : nil, reconnect: { refresh() },
-                            drafts: $settingsDrafts) { [connection] in
+                            serviceFailure: service ? readError : nil, reconnect: { refresh() }) { [connection] in
                 if connection == self.connection {
                     snapshots.invalidate()
                     refresh(discoverProjects: false)
