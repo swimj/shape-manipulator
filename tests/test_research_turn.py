@@ -176,16 +176,16 @@ def terminal(command):
     def expect(fragment):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
+            if fragment in re.sub(rb"\x1b\[[?<>]?[\d;]*[a-zA-Z]", b"", transcript):
+                return
             if select.select([master], [], [], 0.1)[0]:
                 data = os.read(master, 65536)
                 if b"\x1b[6n" in data:
                     os.write(master, b"\x1b[1;1R")
                 transcript.extend(data)
-                if fragment in re.sub(rb"\x1b\[[?<>]?[\d;]*[a-zA-Z]", b"", transcript):
-                    return
             elif proc.poll() is not None:
                 break
-        pytest.fail(f"Did not see {fragment!r} in terminal, exit {proc.poll()}")
+        pytest.fail(f"Did not see {fragment!r} in terminal, exit {proc.poll()}: {bytes(transcript[-2500:])!r}")
 
     try:
         yield expect, lambda text: os.write(master, text)
@@ -474,8 +474,15 @@ def test_manual_command_prompt(instance, provider, tool_calls, live, codex_confi
     with joined_turn(core, provider, live) as (expect, send):
         expect(b"Yes, proceed")
         expect(b"network")
+        expect(b"esc to cancel")
+        # Let the approval popup settle before sending input, as in the approval test.
+        time.sleep(1)
         send(b"\x1b")
         expect(b"interrupted")
+    if live:
+        wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+        outcome, = core.store.events(kinds=[rt.FINISHED])
+        assert outcome.payload == {"state": "failed", "reason": research_turn.INTERRUPTED}
     assert any("with_additional_permissions" in str(item.get("tools"))
                for item in [requests[0], *requests[0]["input"]])
     assert len(requests) == (2 if live else 3)
