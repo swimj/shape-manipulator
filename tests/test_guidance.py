@@ -36,6 +36,7 @@ def start(method):
         "mcpServerStatus/list": {"data": []},
         "thread/start": {"thread": {"id": "thread"}, "model": "test", "reasoningEffort": "low"},
         "thread/name/set": {},
+        "thread/inject_items": {},
         "turn/start": {"turn": {"id": "turn"}},
     }[method]
 
