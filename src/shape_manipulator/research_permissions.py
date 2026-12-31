@@ -7,7 +7,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import browser_sites, diagnostics
+from . import browser_sites, conversation_notes, diagnostics
 from .core import HandleError
 
 CONNECTION = "reads.json"
@@ -66,6 +66,8 @@ def filesystem(home: Path, root: Path) -> dict[str, str]:
         if rules_dir.is_symlink() or any(rules_dir.glob("*.rules")):
             raise HandleError("Unexpected project command rules in the research thread")
     rules = {":root": "read", str(scratch): "write"}
+    if notes := conversation_notes.directory(home, root.name):
+        rules[str(notes)] = "write"
     if sys.platform == "darwin":
         # Seatbelt compiles these basename denials without walking the disk.
         rules.update({f"/**/{name}": "deny" for name in (*_PROJECT, *_BROWSER)})

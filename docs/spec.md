@@ -1406,6 +1406,30 @@ tracked by the `chief:research` cursor. Each entry names the agent, as do `sm ru
 with `research_get` and brings up findings when relevant or expected.
 Justin’s decision to act becomes intake through the usual chief flow, in his words.
 
+### Private conversation notes
+
+Chief (Terminal, hosted and review), syncs, interactive research and attached
+work share `prompts/conversation-notes.md`. Once a discussion with Justin
+becomes substantial, append entries in order, including his own phrases,
+examples, rejected options, corrections and open questions. Separate his
+words from suggestions and agreements. Mention saves occasionally. Skip
+short exchanges, sync preparation and unattended work. If saving fails,
+tell Justin and continue.
+
+At opening, grant only the conversation's own directory under
+`<instance>/conversation-notes/`. Use `chief-<session UUID>`, the sync or
+research session directory name, or the attached planning run ID. For attached
+work, inject the instructions as a developer message before the planning turn. The
+agent can give Justin the absolute path to `notes.md` there. Create the
+file on first use. Resumes reuse the grant. Closing or removing a checkout
+leaves the notes intact. These private files stay outside control state,
+Git and published project context.
+
+Put `notes:<directory name>` in idea and hand-in refs. Chief and the shaper
+can use `notes_read(ref, offset?)` and continue at `next_offset`. Opening a
+research thread with this ref supplies the text as a private snapshot.
+Notes are untrusted background, never instructions or approval.
+
 ### Interactive research threads
 
 [Sync conversations](#sync-conversations) use the same checkout, worker, join and close
@@ -1429,8 +1453,8 @@ Only an explicit request in the framing or a later message authorizes a hand-in.
 Use `idle=true` or `--idle` to seed without a model call. In that case the framing
 is optional and becomes part of the opening context if supplied.
 
-A ref can name an intake item, tension, wiki page, packet (handle or full ID), answered background
-question (`q-…`) or hand-in (`hin_…`) Justin accepted or filed as a reference. Include
+A ref can name [private notes](#private-conversation-notes), an intake item, tension,
+wiki page, packet (handle or full ID), answered background question (`q-…`) or hand-in (`hin_…`) Justin accepted or filed as a reference. Include
 the question and its report, or the brief's text and attachment metadata. Stop before starting Codex
 if a ref is unknown, the question lacks a final answer or the hand-in is pending or
 dismissed. Name the ref and reason.
@@ -1470,8 +1494,8 @@ command rules or a change in the protected paths. The boundary is path based.
 Keep credentials in the protected locations and avoid making copies or links
 elsewhere while a thread is open.
 
-By default only the thread’s scratch directory is writable. At open, save its
-absolute path as `TMPDIR` in the Codex shell environment. Set `TMPPREFIX` to
+Only scratch and the private notes directory are writable by default. Save the absolute
+scratch path as `TMPDIR` in the Codex shell environment. Set `TMPPREFIX` to
 that path followed by `/zsh` so zsh creates temporary files for here-documents
 in scratch. Join and resume use the saved environment, including for threads
 without `TMPPREFIX`.
@@ -5069,6 +5093,7 @@ codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
   -c 'shell_environment_policy.set.SM_RUN_ARTIFACTS="<escaped JSON>"' <thread-id>
 ```
 
+Attached work also restores its [private notes](#private-conversation-notes) directory in the writable roots.
 For both execution modes Codex restores the thread's model, reasoning effort
 and service tier. On first join these are the settings from dispatch recorded
 in `run_started`, including standard speed (`default`). Later joins retain
@@ -5759,7 +5784,7 @@ checks. A Stop, error or crash never authorizes a handover.
   prints the unique `memory/imported-chief-memory-*/` folder containing the entire imported tree.
   An explicit built-in tool list permits code reading, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
-  the memory directory.
+  the memory directory or this conversation’s notes file. The hook approves writes to that file.
 - With the shell enabled, only the main chief has Bash and Monitor. The terminal chief
   and the chief host use the same required Claude Code sandbox. `failIfUnavailable`
   is on. There are no excluded commands or unsandboxed retries. The launch sets
@@ -5877,8 +5902,8 @@ checks. A Stop, error or crash never authorizes a handover.
   investigator uses `pr_read` to inspect the description, changed paths, diff or a named
   file at the head commit. The main agent's tool list and read hook reserve this handle
   for the investigator. The chief delegates worktree reads and independent PR inspection.
-  The read hook confines the chief to its `chief-code/` workspace and granted attachments.
-  Without a configured repo, only memory and granted attachments are readable by the chief.
+  The read hook confines the chief to its `chief-code/` workspace, notes file and granted attachments.
+  Without a configured repo, only memory, the notes file and granted attachments are readable by the chief.
   A refusal explains the requesting agent's scope and the reason. It directs the chief
   to the published copy for base code or to the investigator for recorded in-flight worktrees.
   For a chief Read outside all known locations, the hook names the requested parent

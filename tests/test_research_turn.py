@@ -693,7 +693,10 @@ except PermissionError:
     pass
 else:
     raise AssertionError("Readable credential hard link in scratch")
-for path in (Path("source.txt"), home / "outside"):
+notes = Path({str(cfg.instance_dir / "conversation-notes" / code.parent.name / "notes.md")!r})
+with notes.open("a") as file:
+    file.write("first entry")
+for path in (Path("source.txt"), home / "outside", notes.parent.parent / "outside"):
     try:
         path.write_text("unauthorized")
     except PermissionError:
@@ -711,6 +714,7 @@ print(page)
     release.set()
     wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
     assert str(scratch / "report.html") in shell_output(requests)
+    assert (cfg.instance_dir / "conversation-notes" / code.parent.name / "notes.md").read_text() == "first entry"
     assert (scratch / "report.html").read_text() == "<p>beforeafter</p>"
     assert (code / "source.txt").read_text() == "committed source"
     assert not (tmp_path / "outside").exists()

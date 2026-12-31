@@ -22,7 +22,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import checkins, holds, implementer_tools
+from . import checkins, conversation_notes, holds, implementer_tools
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy, RoleSettings, load_for_server
@@ -85,6 +85,10 @@ def prompt(name: str) -> str:
     return (files("shape_manipulator") / "prompts" / name).read_text()
 
 
+def notes_prompt(folder: Path | None) -> str:
+    return prompt("conversation-notes.md") + conversation_notes.destination(folder) + "\n"
+
+
 @dataclass
 class RunPlan:
     role: str
@@ -112,6 +116,7 @@ class RunPlan:
     private_output: bool = False
     unset_env: tuple[str, ...] = ()
     artifact_home: Path | None = None
+    attached: bool = False
 
     def __post_init__(self) -> None:
         if self.settings and self.settings.agent == "claude" and self.argv:
@@ -330,6 +335,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
         "implementer", run_id, repo, argv, task,
         instance_dir / "runs" / f"{run_id}.log",
         mcp_path, subject=packet["id"], last_message_path=last_message, artifact_home=instance_dir,
+        attached=packet.get("execution") == "attached" and not amendment,
         thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
         app_server_config=app_server_config, turn_timeout=turn_timeout,
         revision_note=packet["rationale"] if not amendment and packet.get("revision_kept_go") else None,
@@ -381,13 +387,20 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bo
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     # Codex protects the linked worktree's Git directory even when its parent is writable.
     config = {}
+    instructions = None
     if not (plan.reply and plan.reply.read_only):
         assert plan.artifact_home is not None
         directory, artifacts = run_artifacts(plan.artifact_home, plan.subject, plan.run_id)
+        roots = [*git_dirs, directory]
+        if plan.attached:
+            notes = conversation_notes.directory(plan.artifact_home, plan.run_id, create=True)
+            instructions = notes_prompt(notes)
+            if notes:
+                roots.append(str(notes))
         config = {
             **plan.app_server_config,
             "shell_environment_policy.set.SM_RUN_ARTIFACTS": artifacts,
-            "sandbox_workspace_write": {"network_access": network_access, "writable_roots": [*git_dirs, directory]},
+            "sandbox_workspace_write": {"network_access": network_access, "writable_roots": roots},
         }
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
@@ -399,7 +412,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bo
                        task=plan.task, config=config, log=log, timeout=plan.turn_timeout, reply=plan.reply,
                        defer_answer=plan.defer_answer, steering=steering, settings=settings,
                        activity_path=plan.log_path.with_suffix(".activity.jsonl"), on_thread_started=on_thread_started,
-                       pass_fds=pass_fds, inbox=connection)
+                       pass_fds=pass_fds, inbox=connection, instructions=instructions)
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
         if r.usage:
             log.write(f"# usage: {json.dumps(r.usage)}\n")

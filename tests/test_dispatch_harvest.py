@@ -816,6 +816,9 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
         assert agents.HANDOFF_INSTRUCTION not in task and "Open your PR against" not in task
         assert agents.UNATTENDED_GITHUB_INSTRUCTION not in task
         assert "features.default_mode_request_user_input" not in kwargs["config"]
+        folder = kwargs["config"]["sandbox_workspace_write"]["writable_roots"][-1]
+        assert Path(folder).parent == instance / "conversation-notes"
+        assert str(Path(folder) / "notes.md") in kwargs["instructions"]
         assert "plan and questions" in defer_answer
         assert kwargs["steering"] is None and kwargs["inbox"] is None
         assert kwargs["settings"] == {"model": "packet-model", "reasoning_effort": "medium", "service_tier": "fast"}
@@ -1154,7 +1157,7 @@ def test_revision_wins_while_dispatch_is_opening_attached_thread(world, monkeypa
             if packet["body_md"] != body:
                 core.packet_revise(SHAPER, pid, body, rationale, minor=minor)
             return {"thread": {"id": "thread"}, "model": params["model"], "reasoningEffort": "low"}
-        if method == "thread/name/set":
+        if method in ("thread/name/set", "thread/inject_items"):
             return {}
         assert method == "turn/start"
         turns.append(params["input"][0]["text"])
@@ -2325,6 +2328,7 @@ def test_handoff_follows_builtins_and_records_thread_readback_on_start_and_resum
             if not event.payload.get("resumed"):
                 view = core.handoff_run(CHIEF, pid)
                 assert view["instructions"] == params["input"][0]["text"]
+                assert agents.prompt("conversation-notes.md") not in view["instructions"]
                 assert any("codex thread thread" in line for line in view["log_tail"])
             assert packet["state"] == "running" and packet["run_id"] == event.payload["run_id"]
             assert packet["thread_id"] == "thread"
@@ -2455,7 +2459,7 @@ def test_routed_kickoff_wait_and_handoff_reply(world, monkeypatch, choice, drift
             return {"data": [{"id": "first", "status": "completed", "itemsView": "full", "items": []}]}
         if method == "turn/start":
             return {"turn": {"id": "first"}}
-        assert method == "thread/name/set"
+        assert method == "thread/name/set" or (execution == "attached" and method == "thread/inject_items")
         return {}
 
     server.request.side_effect = request

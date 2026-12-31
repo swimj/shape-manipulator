@@ -104,6 +104,7 @@ class ReadScope:
     rex_granted: bool
     handins_granted: bool = False
     hosted: bool = False
+    notes: Path | None = None
 
     def relaunch(self, terminal: str) -> str:
         if self.hosted:
@@ -175,6 +176,11 @@ class ReadScope:
                     return "Role credentials are private. Use config_view for public settings."
                 if tool == "Grep" and path.is_dir() and private.stat().st_nlink > 1:
                     return "Cannot search directories while a credential file has multiple links."
+
+        if agent == "chief" and tool == "Read" and path == self.notes:
+            if path.resolve() == path and path.is_file() and path.stat().st_nlink == 1:
+                return None
+            return "Expected a regular private notes file without links."
 
         handins = home / "handins"
         if path.is_relative_to(handins):
@@ -290,13 +296,13 @@ def _missing_chief(event: dict, instance: str, scope: ReadScope) -> str:
 
 
 def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
-         instance: str = "", handins_flag: str = "", shell_flag: str = "", surface: str = "") -> int:
+         instance: str = "", handins_flag: str = "", shell_flag: str = "", surface: str = "", notes: str = "") -> int:
     # Running sessions retain their launch arguments. Only an explicit workspace
     # grant (including its legacy spelling) permits chief reads beyond memory.
     root = Path(memory).parent if grant in ("workspace", "transition") else Path(memory)
     scope = ReadScope(Path(memory), root, Path(code) if code else None,
                       Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads",
-                      handins_flag == "--handins", surface == "--hosted")
+                      handins_flag == "--handins", surface == "--hosted", Path(notes) if notes else None)
     instance_name = instance or scope.memory.parent.parent.name
     agent = "unrecognized agent"
     try:

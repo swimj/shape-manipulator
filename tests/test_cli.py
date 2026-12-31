@@ -1626,7 +1626,12 @@ def test_attached_first_join_and_rejoin_after_replay(sm_home, tmp_path, archive_
     assert "route" not in packet and packet.get("model") == settings.get("model")
     assert packet["model"] == settings.get("model")
 
-    roots = json.dumps([str(repo / ".git")] * 2 + [str(sm_home / "artifacts")])
+    writable = [str(repo / ".git")] * 2 + [str(sm_home / "artifacts")]
+    if not legacy:
+        notes = sm_home / "conversation-notes/plan"
+        notes.mkdir(parents=True)
+        writable.append(str(notes))
+    roots = json.dumps(writable)
     base = [str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
             "-c", f"sandbox_workspace_write.writable_roots={roots}", "-c", artifact_option(sm_home, pid, store)]
     for _ in range(2):

@@ -211,7 +211,7 @@ def test_shell_settings_and_read_scope(instance, repo, monkeypatch):
             assert denied.isdisjoint(fs["allow" + action])
         uploads = Path.home() / ".claude/uploads" / launch.session.id
         handins = home / "handins"
-        grants = {uploads, rex, handins, memory}
+        grants = {uploads, rex, handins, memory, home / "conversation-notes" / ("chief-" + launch.session.id)}
         if repo:
             grants.update(workspace / name for name in (*chief_copy.CHECKOUT_SLOTS, "current"))
         assert set(perms["additionalDirectories"]) == set(map(str, grants))
@@ -578,3 +578,23 @@ for line in sys.stdin:
         asyncio.run(exercise(endpoint))
     saved = config.load(path)
     assert saved.merge_policy == "auto" and saved.tokens == cfg.tokens
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_notes_grant_on_launch_and_resume(instance, hosted):
+    from shape_manipulator.chief_launch import Session
+
+    home, cfg = instance
+    first = cli.chief_launch_config(cfg, home, hosted=hosted, prepare_uploads=True)
+    notes = home / "conversation-notes" / ("chief-" + first.session.id) / "notes.md"
+    assert "Append in order" in first.prompt and str(notes) in str(first.settings)
+    write = hook(first, "Write", {"file_path": str(notes)})
+    assert json.loads(write.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
+    notes.write_text("first entry")
+    resumed = cli.chief_launch_config(cfg, home, hosted=hosted, prepare_uploads=True,
+                                      session=Session.select(home, resume=first.session.id))
+    assert hook(resumed, "Read", {"file_path": str(notes)}).returncode == 0
+    edit = hook(resumed, "Edit", {"file_path": str(notes)})
+    assert json.loads(edit.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
+    other = cli.chief_launch_config(cfg, home, prepare_uploads=True)
+    assert hook(other, "Edit", {"file_path": str(notes)}).returncode == 2
