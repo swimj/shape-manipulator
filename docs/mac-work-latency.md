@@ -96,6 +96,28 @@ lookups doubled the POST count. The 10 follow-up snapshots took a median
 updates resumed in 5.21 s median. A narrower link or more projects could
 behave differently.
 
+## Recent use on a paired Mac
+
+Use the [connections diagnostic](diagnostics.md#paired-mac-timings) on the
+mini first. Allow a three-minute upload cycle. A backlog comes in after
+reconnection, so check raw `entry.time` (Mac Unix milliseconds) to see when
+the activity occurred. Never use its difference from `received` (mini Unix
+seconds) as a latency measurement.
+
+For each device and version pair, `mean_network_ms` estimates elapsed
+request time less mini time. It **includes** setup. For example, 800 ms
+network with 300 ms setup and 200 ms mini means about 1,000 ms overall
+when all three cover the same requests. Reused connections contribute
+zero setup. Each mean omits its own unknowns and is null without samples.
+Missing or excessive mini time makes network unknown. In raw results use
+`entry.milliseconds` and `entry.timing.mini.total` for that subtraction.
+Inspect `timing.link` and the mini breakdown below for individual delays.
+
+Failures without a version header and older services have unknown service
+version. Stream state and Work observations use the last version seen in
+the current connection. Uploads capture stream opens before late metrics
+may be available. For sign-in or those late metrics use the local copy.
+
 ## A few minutes on the distant laptop
 
 1. In service mode, keep Work active on one quiet project. Note local

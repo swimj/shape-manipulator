@@ -4202,7 +4202,32 @@ measurements unknown. Label total less mini time as approximate network time.
 Allow old rows without timings. Persist asynchronously without holding up
 requests. Keep only fixed words, flags, times and numbers. Exclude addresses,
 identifiers, credentials, proxy identity, contents and raw errors from file
-and clipboard. Keep the log local.
+and clipboard.
+
+Send new paired events only to the verified mini. Keep sign-in attempts
+and the existing clipboard history local. Every three minutes in service
+mode, drain a separate private queue through a background URLSession.
+Scope it to the mini and paired device. Keep up to 64 chunks of 64 events
+across launches, carrying forward the number evicted before acknowledgement.
+Stop on deselection, including a switch to SSH. Never follow redirects,
+log uploads, show upload errors or wait for them during user operations.
+Retry unacknowledged chunks on the next cycle, including with an older mini.
+
+Native `POST /v1/connections` takes up to 64 KiB of JSON with 1–64
+`rows`. Authenticate like a read. Validate the entire batch against the
+fixed log vocabulary, bounded integers, booleans, sample UUIDs and numeric
+versions or `unknown`. Stamp app version at capture. Read service version
+from the original response's `X-Sm-Version`, never from the receiving
+process at upload time. The service returns 204 after committing and
+deduplicates by authenticated device and sample UUID. Keep at most 100,000
+rows in private `$SM_ROOT/.client/connections.db`. Expire after 21 days
+by receipt, pruning on upload. This is disposable data outside project
+state and the device registry.
+
+Expose [connections](diagnostics.md#paired-mac-timings) through the
+project server on loopback. Report all paired Macs across projects.
+Use the mini's receipt clock for ranges and preserve the original Mac
+event time. Compute durations only from measurements on one machine.
 
 When visible Work applies a snapshot in the same history and its newest
 outside event exceeds the previous sequence, record its approximate age

@@ -110,6 +110,31 @@ restart, fetch the merged declaration with `chief_refresh`. For the next
 step use `ops/diagnostics.toml` and approve `"http://127.0.0.1:8738" = []`
 under `[diagnostics.origins]`. No token file is needed.
 
+### Paired Mac timings
+
+After updating the Mac app, shared client service and sm-dev project
+server, use the same declaration and loopback approval as `deployment`
+above. Refresh the merged base. Existing approval for that origin covers
+`connections`. There is no new token or write grant. The read-only route
+`GET /diagnostics/connections` shows all paired Macs across projects to
+local processes, without project, host or device names.
+
+Ask for the last hour with `diagnostic_call(endpoint="connections", params={})`.
+Use `params={"mode":"raw"}` for the entries. Both modes accept string
+`start` (inclusive) and `end` (exclusive) in Unix seconds on the **mini's
+receipt clock**, up to 21 days apart. To continue, pass the returned
+`start` and `end` and set `offset` to `next_offset`, all as decimal strings.
+Each page has up to 50 rows. Stop at null. Expiry or eviction during a
+long read can shift offsets.
+
+Summary rows group by paired device ID, app version and service version.
+Compare `requests` and the three `unknown_*` counts before comparing means.
+`events` also counts stream state and Work age observations. `dropped`
+counts unacknowledged entries evicted on the Mac, reported with a later
+sample. The mini retains up to 100,000 events across devices. An empty
+window can also mean the Mac is offline or has yet to upload.
+See [interpreting measurements](mac-work-latency.md#recent-use-on-a-paired-mac).
+
 ## 2. Justin approves access on the mini
 
 Use `chief_refresh` to fetch the merged base. Review the declaration with Justin.
