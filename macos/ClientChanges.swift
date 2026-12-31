@@ -283,7 +283,7 @@ enum ChangeReply {
             case "not_started": message += " Server restart didn’t start."
             default: message += " Server restart outcome unknown. It won’t be repeated."
             }
-            if changed && result.notification != "succeeded" {
+            if changed && result.notification != "succeeded" && result.notification != "pending" {
                 message += " Couldn’t confirm the settings notification or context update."
             }
             if result.warning != nil { message += " Check the managed service runbook on the mini." }

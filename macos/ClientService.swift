@@ -313,7 +313,9 @@ final class ClientService: Sendable {
             #endif
             let kind: ConnectionLog.Event
             switch change.target {
-            case .settings: kind = .save
+            case .settings:
+                kind = .save
+                request.setValue("1", forHTTPHeaderField: "X-Sm-Confirm-Save")
             case .handin:
                 let action = try? JSONDecoder().decode(ChangeBody.self, from: change.body).action
                 kind = action == "accept" ? .accept : .dismissHandin

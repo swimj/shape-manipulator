@@ -562,7 +562,11 @@ A late lookup can still return an existing receipt.
   `unknown`. A failed or unmanaged restart leaves `saved:true` and
   `restart:"failed"`. Changed saves report `notification` for the Chief hint
   and any context publication (`succeeded`, `failed`, `not_started` or `unknown`). A runbook
-  check can add a public `warning`. Refresh settings for the new revision.
+  check can add a public `warning`. With `X-Sm-Confirm-Save: 1` and no restart,
+  return the recorded save with `notification:"pending"` before running the
+  notification. A receipt lookup reports the final result when available,
+  otherwise `unknown`. Older services can ignore this header. Refresh settings
+  for the new revision.
 * The shared application logic records decisions and reviews as `human:app`
   for Chief catch-up. Wake the dispatcher and shaper as for the CLI after
   commit, once on the original request. Other devices refresh from the usual
