@@ -247,7 +247,7 @@ def test_stop_surfaces_and_fallback(review, monkeypatch):
     assert core.packet_get(CHIEF, pid, view="current")["review"] == "user"
     with pytest.raises(HandleError):
         core.tension_open(SHAPER, "Which?", packet_id=pid)
-    with pytest.raises(ValueError, match="review"):
+    with agents.locked(home, f"implementer-{pid}"), pytest.raises(ValueError, match="in use"):
         harvest.link_pr(cfg, store, home, pid, "1", cmd=gh)
     with pytest.raises(HandleError):
         core.pr_feedback(CHIEF, pid, "Continue")
@@ -266,6 +266,42 @@ def test_stop_surfaces_and_fallback(review, monkeypatch):
         outcome = dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=pytest.fail)
         assert "waiting" in outcome
     assert not store.events(kinds=["run_resumed"])
+    assert store.verify() == []
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_link_finished_check_in(review, merged, monkeypatch):
+    cfg, core, pid, gh, turn = review
+    store, home = core.store, cfg.instance_dir
+    monkeypatch.setattr(dispatch.launchd, "kick_worker", lambda *args: None)
+    p = core._packet(pid)
+    if merged:
+        assert checkins.request(cfg, store, p)
+        with pytest.raises(ValueError, match="verify"):
+            harvest.link_pr(cfg, store, home, pid, "1", cmd=gh)
+        store.append("run_blocked", actor="dispatcher:test", subject=pid,
+                     payload={"stop_reason": "check_in", "turn_id": turn["id"], "question": "Hand-back held"})
+        store.rebuild_index()
+    pr = gh.deliver(Path(p["worktree"]), merged=merged)
+    turn["items"] = []
+    assert not harvest._harvest_locked(cfg, store, home, gh)[1]
+    assert core.status(CHIEF, peek=True)["check_ins"]
+    state, pr["state"] = pr["state"], "CLOSED"
+    with pytest.raises(ValueError, match="open or merged"):
+        harvest.link_pr(cfg, store, home, pid, "1", cmd=gh)
+    pr["state"] = state
+    assert pr["url"] in harvest.link_pr(cfg, store, home, p["handle"], pr["url"], cmd=gh)
+    store.rebuild_index()
+    linked = core._packet(pid)
+    assert linked["state"] == ("merged" if merged else "pr_open")
+    assert linked["joined"] and not linked["handback"] and not linked["stop_reason"]
+    assert not chief_events.notice_page(cfg, 0, 50)["needs_you"]
+    assert not core.status(CHIEF, peek=True)["check_ins"]
+    if not merged:
+        pr["state"] = "MERGED"
+        harvest._harvest_locked(cfg, store, home, gh)
+    event, = store.events(kinds=["packet_merged"])
+    assert event.payload["completion_input"]["prs"][0]["url"] == pr["url"]
     assert store.verify() == []
 
 

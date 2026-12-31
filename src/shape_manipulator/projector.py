@@ -1638,6 +1638,8 @@ def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE packets SET check_fix=NULL WHERE id=? AND pr_url IS NOT ?", (e.subject, _str(p.get("pr_url"))))
     fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None, "pr_head": _str(p.get("pr_head")) or None,
               "pr_state": _str(p.get("pr_state")) or None, "pr_conflicting": p.get("pr_conflicting") is True}
+    if p.get("ends_check_in"):
+        fields.update(handback=None, stop_reason=None, question=None, blocked_seq=None, blocked_turn_id=None)
     if e.kind == "pr_merge_blocked":
         fields.update(state="merge_blocked", failure=_str(p.get("reason")), question=None)
     for col in ("branch", "worktree", "thread_id"):
