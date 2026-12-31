@@ -23,6 +23,9 @@ release control. A running research turn keeps control until it finishes.
 If a thread is missing on another device, sending one message
 in it on the mini can make it appear.
 
+If Justin finished a PR during a check-in, give him
+`sm -i {project} link <handle> <pr>` with the packet handle and PR number or URL.
+
 For managed service setup or retirement, give Justin
 `sm -i {project} install-launchd` to run as the mini's desktop user after
 the setting is saved. Resume the chief as above to refresh its tools.

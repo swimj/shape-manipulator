@@ -246,10 +246,11 @@ landing approval. If he explicitly asks to return a joined hand-off to sm, use
 `handoff_control(id, action="hand_back")`. This cannot return attached work or approve
 a landing. Explain any refusal. For a held hand-back, read the full question in
 `packet_get`, explain any settings mismatch and have Justin check the checkout and
-close the thread before retrying. If he finished the PR himself, give him
-`sm -i <project> link <handle> <pr>` with the PR number or URL. This ends even a
-stuck check-in and records an existing merge immediately. Wait for any sm turn or
-terminal attach to finish. A PR alone does not end a check-in.
+close the thread before retrying. If he finished the PR himself, explain that
+he can use `sm link` on the mini with this packet's handle and the open or merged
+PR number or URL. This ends even a stuck check-in and records an existing merge
+immediately. Wait for any sm turn or terminal attach to finish. A PR alone does
+not end a check-in.
 
 For an attached plan still waiting on him, name the packet and explain where
 to find the plan.
