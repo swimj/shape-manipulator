@@ -1,6 +1,6 @@
 """Thin MCP layer over core.py, served over streamable HTTP on localhost.
 
-Every request must carry a configured or scoped bearer credential.
+Every MCP request must carry a configured or scoped bearer credential.
 The SDK's bearer middleware rejects unknown tokens
 with 401 before any MCP handling. Each tool call then maps its own request's
 token to a role, and core.py decides whether that role may call the handle.
@@ -26,7 +26,7 @@ from mcp.server.mcpserver.tools import Tool, ToolManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import CallToolResult, TextContent
 
-from . import agents, chief_guidance, implementer_tools, inspection, project_context, research
+from . import agents, chief_guidance, implementer_tools, inspection, project_context, research, running
 from .chief_pages import PAGED_READS, ChiefPages
 from .config import Config, load_for_server
 from .core import HANDLES, Caller, Core, HandleError, RoleError, available_handles
@@ -130,6 +130,7 @@ async def handin_arguments(ctx, call_next):
 
 
 def build_server(core: Core, cfg: Config) -> MCPServer:
+    commit = running.installed_commit()
     verifier = RoleTokenVerifier(cfg, core)
     pages = ChiefPages()
 
@@ -210,6 +211,13 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         from starlette.responses import JSONResponse
 
         return JSONResponse({"ok": True, "through_seq": core.store.max_seq()})
+
+    @mcp.custom_route("/diagnostics/deployment", methods=["GET"])
+    async def deployment(request: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        data = await running.snapshot(cfg.instance_dir or core.instance_dir, commit)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     return mcp
 
