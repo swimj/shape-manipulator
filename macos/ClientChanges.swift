@@ -240,9 +240,9 @@ enum ChangeReply {
             case (409, "stale_revision"):
                 return .refused("Settings changed. Discard the draft and review the latest values before saving.")
             case (409, "save_interrupted"):
-                return .refused("Settings weren’t saved. The server didn’t restart. Review the latest values before saving again.")
+                return .refused("Settings weren’t saved. Review the latest values before saving again.")
             case (409, "save_unknown"):
-                return .unknown("The save outcome is unknown. The server didn’t restart. Check settings on the mini.")
+                return .unknown("The save outcome is unknown. Check settings on the mini.")
             case (409, "receipt_missing"), (409, "request_conflict"), (410, "request_expired"):
                 return .unknown(unknown)
             case (400, "invalid_request"):
@@ -277,7 +277,7 @@ enum ChangeReply {
             guard result.saved == true, let changed = result.changed else { return .lost }
             var message = changed ? "Settings saved." : "Settings saved without changes."
             switch result.restart {
-            case "not_requested": message += " No restart requested."
+            case "not_requested": break
             case "succeeded": message += " Server restarted."
             case "failed": message += " Server restart failed."
             case "not_started": message += " Server restart didn’t start."

@@ -108,7 +108,7 @@ struct ProjectSettings: View {
             loadingResearch = false
         }
         // A save can outlive this tab. Reload on completion even if Justin has
-        // switched projects and returned while the restart is still waiting.
+        // switched projects and returned before the save completes.
         .task(id: draft?.saving == true ? nil : [attempt, connectionChange, ready ? 1 : 0]) {
             guard draft?.saving != true else { return }
             if read == nil { read = SettingsRead(connection, store: .shared) }
@@ -218,8 +218,8 @@ struct ProjectSettings: View {
         .sheet(isPresented: $confirming) {
             ConfirmSettings(instance: connection.instance, draft: current, blocked: blocked,
                             stale: stale,
-                            canSave: ready && !unreachable && read?.canSave(current) == true) { restart in
-                save(current, restart: restart)
+                            canSave: ready && !unreachable && read?.canSave(current) == true) {
+                save(current)
             }
         }
     }
@@ -228,7 +228,7 @@ struct ProjectSettings: View {
         drafts[connection] = updated.edits.isEmpty ? nil : updated
     }
 
-    private func save(_ current: SettingsDraft, restart: Bool) {
+    private func save(_ current: SettingsDraft) {
         guard blocked == nil, ready, !unreachable, draft?.saving == false, read?.canSave(current) == true else { return }
         read?.invalidate()
         confirming = false
@@ -236,7 +236,7 @@ struct ProjectSettings: View {
         drafts[connection]?.failure = nil
         Task { @MainActor [connection] in
             do {
-                try await connection.save(current, restart: restart)
+                try await connection.save(current, restart: false)
             } catch {
                 if let id = transport.unfinished(connection.instance, .settings) {
                     // Keep the draft until the receipt arrives. The transport
@@ -276,9 +276,8 @@ private struct ConfirmSettings: View {
     let blocked: String?
     let stale: Bool
     let canSave: Bool
-    let save: (Bool) -> Void
+    let save: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var restart = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -286,12 +285,6 @@ private struct ConfirmSettings: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(draft.edits) { ChangeSummary(edit: $0) }
-                    if !draft.restartKeys.isEmpty {
-                        Divider()
-                        Toggle("Restart the server after saving", isOn: $restart)
-                        Text("Applies to \(draft.restartKeys.joined(separator: ", ")). Active work finishes before restart. New dispatches wait.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 320)
             WritePrompt(blocked: blocked)
@@ -301,7 +294,7 @@ private struct ConfirmSettings: View {
                 if stale {
                     Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave || blocked != nil)
+                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(!canSave || blocked != nil)
             }
         }.padding(24).frame(width: 480)
     }

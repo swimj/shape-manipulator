@@ -3952,7 +3952,7 @@ Development and release builds copy the committed `macos/Tangram.icns` into `Con
 
 **Connection.** Preferences (⌘,) selects SSH by default. The selected connection
 handles Chief chat, reads, packet actions, hand-in reviews and settings batches
-including resets and an optional restart. Switching modes preserves the sign-in,
+including resets. Switching modes preserves the sign-in,
 project, navigation, saved views, Inbox history, cleared IDs and banner coverage.
 Keep the same chat model, transcript, reading position, draft and attachments.
 Sign Out removes the local credential and explicitly selects SSH.
@@ -4558,9 +4558,8 @@ or discard the draft. Reloading or switching projects preserves the original dra
 and its revision. When the loaded revision differs, the view blocks Save and offers
 Discard to show the latest saved values.
 
-**Save…** opens one confirmation with the instance and every change. On a managed
-instance the sheet lists the changed rows marked for restart and offers one restart
-if that list is nonempty. Confirmation sends the public batch and original
+**Save…** opens one confirmation with the instance and every change. No editable
+row requires a restart. Ignore legacy restart suggestions. Confirmation sends the public batch and original
 revision to the service settings endpoint or runs one `sm config --batch`
 command with `--if-current` over SSH. The revision covers the instance name, the
 public view including active overrides, and the built-in pairs shown for resets. The selected directory name must match the
@@ -4571,10 +4570,8 @@ original connection and draft revision even after a project switch. The app
 reloads the saved settings after the attempt and
 never retries a write or falls back to individual edits on an older mini.
 
-A requested SSH `--restart` waits without a deadline for active work to finish.
-Show the service's save and restart outcomes separately. Never repeat a restart
-when the result is unknown. A failed
-restart leaves the saved batch in place. Hosted Chief automatically reloads
+When recovering older requests, report restart failures separately and never
+repeat a restart. Hosted Chief automatically reloads
 changed launch settings when idle. Terminal chats use them at launch or resume.
 Timer changes need a LaunchAgent refresh.
 
@@ -5127,9 +5124,10 @@ Only on Justin's explicit word, the chief changes named settings for its own ins
 through the local `mcp__chief_settings__change` tool. It reads the key with
 `sm config KEY`, shows the value when useful, requests approval for the edit
 and reads it back to report `old -> new`. Sync frequency uses
-`sync_set_interval`. The implementer model, service tier, merge policy, hand-off lanes,
-shaper rules and hold defaults require no restart. For a required server restart the chief warns Justin about
-the interruption and uses `sm config KEY [VALUE] --restart`. If the restart fails,
+`sync_set_interval`. Every public setting declares whether it requires restarting
+`sm serve` in `settings_view.RESTART`. Project Settings, `sm config` and Chief
+guidance use that declaration. No editable setting requires it. Chief uses
+`--restart` only when Justin explicitly requests a restart. If the restart fails,
 the chief checks which value was saved and reports the failure separately.
 
 `sm init` writes instance identity, server settings and credentials. Leave
@@ -5160,7 +5158,7 @@ a change. Clearing the proposal limit restores the default limit.
 | App diagnostics | The server rechecks approvals on each call. Adding or removing the declaration changes the chief tool version. Chief discovers tools on hosted or terminal resume. New research runs and threads pick up the current grant. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current model and policy. Shaping uses `max_hands_on`, `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
-| Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
+| Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access, worktree root and base branch at startup. |
 | Refresh LaunchAgents | launchd reads `harvest_interval_seconds` and `shaper_custodial_interval_hours` from installed plists. Run `sm -i <project> install-launchd` or `sm upgrade --finish` to refresh them. Upgrading to a new release with `sm upgrade` also refreshes them. Restarting the server alone leaves the schedule unchanged. |
 
 - `[server]`: host `127.0.0.1`, port, database path

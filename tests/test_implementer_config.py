@@ -762,7 +762,16 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
         assert note and note in help_text and rows[key]["note"] == note
         assert cli._config_key(key)
     assert all(row["note"] for row in rows.values())
-    assert rows["project.merge_policy"]["restart"] and not rows["policy.chief_shell"]["restart"]
+    from shape_manipulator import chief_guidance, settings_view
+
+    assert set(settings_view.RESTART) >= {"policy." + key for key in config.DEFAULT_POLICY}
+    assert {key for key, row in rows.items() if row["restart"]} == {
+        "project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
+        "server.host", "server.port", "server.db_path",
+    }
+    guidance = settings_view.restart_guidance()
+    assert guidance.startswith("No editable setting") and guidance in help_text
+    assert guidance in chief_guidance.build({}).prompt
     assert not rows["service.runbook"]["restart"]
     assert not rows["project.context_path"]["restart"]
     assert not rows["policy.research_agent"]["restart"]
@@ -824,7 +833,7 @@ def test_confirmed_restart_only_after_validation(catalog, launchctl, capsys):
     actions.clear()
     capsys.readouterr()
     revision, rows = public_rows(capsys)
-    assert rows["policy.handoff_lanes"]["restart"]
+    assert not rows["policy.handoff_lanes"]["restart"]
     command = ["config", "--if-current=" + revision, "--restart", "--", "policy.handoff_lanes"]
     assert cli.main([*command, "0"]) == 1 and not actions
     assert cli.main([*command, "2"]) == 0

@@ -1277,7 +1277,7 @@ struct Connection: Hashable, Codable {
 
     @MainActor
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
-        let body = ChangeBody(revision: draft.base.revision, edits: draft.changes, restart: restart && !draft.restartKeys.isEmpty)
+        let body = ChangeBody(revision: draft.base.revision, edits: draft.changes, restart: restart)
         if try await ReadTransport.shared.change(self, target: .settings, body: body) { return }
         try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
                           timeout: restart ? nil : 30, write: true) { _ in () }

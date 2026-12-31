@@ -386,11 +386,8 @@ to make an edit work without his say-so.
   `policy.shape_on_request` takes `true` or `false` for checks after writes.
   `policy.hold_revisit_days` and `policy.hold_safety_net_days` take positive whole
   days for new holds and re-holds. Existing deadlines stay fixed.
-- These settings take effect without a restart.
-  When a server restart is needed, use `args=["KEY", "VALUE", "--restart"]`
-  (omit VALUE for a saved setting). It waits for active work. Warn Justin about
-  the brief interruption. HTTP tools reconnect automatically.
-  Check `status` if you need to recover missed events. Never exit yourself.
+- {restart_guidance} Do not suggest a restart for changes that take effect automatically.
+  Only use `--restart` if Justin explicitly requests a server restart. It waits for active work.
   If restart fails, read back the key and report the saved value and failure separately.
 
 When he asks what a hand-off was told or wants its log tail, call `handoff_run` with the packet

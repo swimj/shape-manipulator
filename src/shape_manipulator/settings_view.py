@@ -49,6 +49,39 @@ EDITABLE = {
 }
 
 
+# Whether sm serve keeps the value at startup, independent of launchd.
+# Index directly so a new public row cannot silently inherit a restart rule.
+RESTART = {
+    **dict.fromkeys((
+        "project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
+        "server.host", "server.port", "server.db_path", "tokens",
+    ), True),
+    **dict.fromkeys((
+        "project.merge_policy", "project.context_path", "service.runbook",
+        "implementer.model", "implementer.service_tier", "agents.implementer",
+        "policy.handoff_lanes", "policy.worktree_limit", "policy.worktree_idle_days",
+        "policy.chief_permission_mode", "policy.chief_shell", "policy.sync_interval_days",
+        "policy.hold_revisit_days", "policy.hold_safety_net_days", "policy.max_pending_proposals",
+        "policy.max_hands_on", "policy.build_bias_hours", "policy.shape_on_request",
+        "policy.shaper_quiet_minutes", "policy.shaper_min_spacing_minutes", "policy.shaper_custodial_interval_hours",
+        "policy.compactor_pending_threshold", "policy.compactor_interval_hours", "policy.harvest_interval_seconds",
+        "policy.auto_answer_questions", "policy.research_thread_timeout_seconds",
+        "policy.research_thread_model", "policy.research_thread_effort",
+        *config.ROLE_KEYS, *(f"agents.{role}" for role in config.ROLE_DEFAULTS),
+        "timer_seconds.dispatcher", "timer_seconds.chief-usage", "timer_seconds.shaper-check",
+        "timer_seconds.compactor", "timer_seconds.wiki-rebuild", "timer_seconds.research",
+        "timer_seconds.complete-merges", "timer_seconds.check-merges", "timer_seconds.collect",
+    ), False),
+}
+
+
+def restart_guidance() -> str:
+    required = sorted(key for key in EDITABLE if RESTART[key])
+    if required:
+        return "Only these editable settings require restarting sm serve: " + ", ".join(required) + "."
+    return "No editable setting requires restarting sm serve."
+
+
 def catalog_view(cfg: config.Config, home: Path) -> dict:
     from .implementer import model_choices, read_catalog
 
@@ -146,12 +179,9 @@ def runbook_warning(cfg: config.Config, value: str | None) -> str:
 
 
 def settings_view(cfg: config.Config, home: Path) -> dict:
-    from .launchd import job_installed
-
     public = inspection.public_settings(cfg, home)
     inputs = [home.name, public]
     revision = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-    managed = job_installed(home, "serve")
     thread_pins = cfg.research_thread_pins()
 
     def row(key, title, note=None, **fields):
@@ -173,10 +203,6 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
         if key in EDITABLE and "[redacted]" not in (name, value, fields.get("pinned")):
             result["editable"] = True
-            result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
-                                 and key not in ("service.runbook", "project.context_path", "policy.worktree_limit",
-                                                 "policy.worktree_idle_days", "policy.auto_answer_questions")
-                                 and not key.startswith("policy.chief_"))
         return result
 
     def role_rows(role, title):
@@ -188,7 +214,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         for field in ("agent", "model", "effort"):
             key = f"policy.{role}_{field}"
             result = dict(key=key, role=role, title=f"{title} {field}", value=values[field],
-                          note=EDITABLE[key], editable=True, restart=False)
+                          note=EDITABLE[key], editable=True)
             if role == research.FLOW.role:
                 result["modelEfforts"] = True
             if field == "agent":
@@ -203,7 +229,6 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
     def group(title, description, *rows):
         return {"title": title, "description": description, "rows": list(rows)}
 
-    restart = "Restart sm serve after changing this setting."
     groups = [
         group(
             "Hand-offs and implementers",
@@ -281,25 +306,28 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Project",
             "The context folder updates on save. Restart sm serve for changes to the checkout or project identity.",
-            row("project.name", "Project name", restart),
-            row("project.repo_path", "Local repository path", restart),
-            row("project.github", "GitHub repository", restart),
-            row("project.base_branch", "Base branch", restart),
-            row("project.worktree_root", "Worktree folder", restart),
+            row("project.name", "Project name"),
+            row("project.repo_path", "Local repository path"),
+            row("project.github", "GitHub repository"),
+            row("project.base_branch", "Base branch"),
+            row("project.worktree_root", "Worktree folder"),
             row("project.context_path", "Project context folder"),
         ),
         group(
             "Server",
             "Restart sm serve to change its address or database.",
-            row("server.host", "Server host", restart),
-            row("server.port", "Server port", restart),
-            row("server.db_path", "Database path", restart),
+            row("server.host", "Server host"),
+            row("server.port", "Server port"),
+            row("server.db_path", "Database path"),
         ),
     ]
     defaults = cfg.policy_defaults()
     for section in groups:
         for entry in section["rows"]:
             key = entry["key"]
+            entry["restart"] = RESTART[key]
+            if RESTART[key]:
+                entry["note"] = "Restart sm serve after changing this setting."
             name = key.removeprefix("policy.")
             if key.startswith("policy.") and name in public["policy_sources"]:
                 entry["source"] = public["policy_sources"][name]

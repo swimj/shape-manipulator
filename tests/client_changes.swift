@@ -89,7 +89,7 @@ func draft(_ settings: InstanceSettings, value: String?) -> SettingsDraft {
     if let value { change.value = value } else { change.clear = true }
     var result = SettingsDraft(settings)
     result.stage(change, replacing: row.key)
-    precondition(result.restartKeys == [row.key])
+    precondition(result.restartKeys.isEmpty)
     return result
 }
 
