@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -29,9 +30,17 @@ from test_mcp_server import call, free_port, payload, serving
 
 
 @pytest.fixture
-def instance(tmp_path, monkeypatch):
+def instance(tmp_path, monkeypatch, request):
     monkeypatch.setenv("HOME", str(tmp_path))
     home = tmp_path / "instance"
+    if getattr(request, "param", None) == "outside_tmp":
+        # Codex workspace-write includes /tmp by default. Permission tests
+        # need an instance outside that implicit grant, like a live instance.
+        cache = Path(__file__).resolve().parents[1] / ".pytest_cache"
+        cache.mkdir(exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(prefix="sm-instance-", dir=cache)
+        request.addfinalizer(scratch.cleanup)
+        home = Path(scratch.name) / "instance"
     monkeypatch.setenv("SM_HOME", str(home))
     cfg, _ = config.init(home / "config.toml", project_name="scratch", port=free_port())
     repo = tmp_path / "repo"

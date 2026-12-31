@@ -316,6 +316,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
 
 
 @CODEX
+@pytest.mark.parametrize("instance", ["outside_tmp"], indirect=True)
 def test_handoff_shell_can_record_but_not_write_instance(instance, provider, tool_calls, codex_config):
     from test_research_turn import shell_output
 
@@ -333,14 +334,15 @@ mkdir ops
 cp '{repo}/ops/pytest_timings.py' ops/
 cp '{repo}/conftest.py' .
 echo 'def test_ok(): pass' > test_example.py
-'{sys.executable}' -m pytest test_example.py
+'{sys.executable}' -m pytest --confcutdir=. test_example.py
 touch '{outside}'"""}
     progress.set()
     release.set()
     dispatch.dispatch_once(cfg, core.store, cfg.instance_dir, cmd=FakeGh())
     started, = core.store.events(kinds=["run_started"])
     assert not outside.exists()
-    assert "1 passed" in shell_output(requests)
+    output = shell_output(requests)
+    assert "1 passed" in output, output
     record, = (cfg.instance_dir / "artifacts/test-times").glob("*/run.json")
     meta = json.loads(record.read_text())
     assert meta["packet"] == pid and meta["run_id"] == started.payload["run_id"]
