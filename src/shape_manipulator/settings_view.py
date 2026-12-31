@@ -54,7 +54,7 @@ EDITABLE = {
 RESTART = {
     **dict.fromkeys((
         "project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
-        "server.host", "server.port", "server.db_path", "tokens",
+        "server.host", "server.port", "server.db_path", *(f"roles.{role}" for role in config.ROLES),
     ), True),
     **dict.fromkeys((
         "project.merge_policy", "project.context_path", "service.runbook",
@@ -67,7 +67,11 @@ RESTART = {
         "policy.compactor_pending_threshold", "policy.compactor_interval_hours", "policy.harvest_interval_seconds",
         "policy.auto_answer_questions", "policy.research_thread_timeout_seconds",
         "policy.research_thread_model", "policy.research_thread_effort",
-        *config.ROLE_KEYS, *(f"agents.{role}" for role in config.ROLE_DEFAULTS),
+        "policy.chief_agent", "policy.chief_model", "policy.chief_effort", "agents.chief",
+        "policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "agents.shaper",
+        "policy.research_agent", "policy.research_model", "policy.research_effort", "agents.research",
+        "policy.compactor_agent", "policy.compactor_model", "policy.compactor_effort", "agents.compactor",
+        "policy.completion_agent", "policy.completion_model", "policy.completion_effort", "agents.completion",
         "timer_seconds.dispatcher", "timer_seconds.chief-usage", "timer_seconds.shaper-check",
         "timer_seconds.compactor", "timer_seconds.wiki-rebuild", "timer_seconds.research",
         "timer_seconds.complete-merges", "timer_seconds.check-merges", "timer_seconds.collect",

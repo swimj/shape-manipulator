@@ -765,6 +765,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     from shape_manipulator import chief_guidance, settings_view
 
     assert set(settings_view.RESTART) >= {"policy." + key for key in config.DEFAULT_POLICY}
+    assert all(settings_view.RESTART[f"roles.{role}"] for role in config.ROLES)
     assert {key for key, row in rows.items() if row["restart"]} == {
         "project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
         "server.host", "server.port", "server.db_path",
