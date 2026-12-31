@@ -12,6 +12,7 @@ import tomllib
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from weakref import WeakValueDictionary
 
@@ -23,8 +24,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
 from . import (
-    chief_events, client_chat, client_phone, client_timing, client_writes, config, handins, inspection, overview,
-    running, settings_view,
+    chief_events, client_chat, client_phone, client_timing, client_writes, config, connection_log, handins,
+    inspection, overview, running, settings_view,
 )
 from .client_push import Push
 from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
@@ -324,6 +325,9 @@ def _stream(events, *, phone: bool) -> EventSourceResponse:
 
 def application(bind: Settings) -> Router:
     commit = running.installed_commit()
+    release = "unknown"
+    with suppress(PackageNotFoundError):
+        release = version("shape-manipulator")
     store = ClientStore()
     app = client_phone.App()
     push = Push(store, bind.serve_host)
@@ -451,6 +455,10 @@ def application(bind: Settings) -> Router:
         session = digest and await asyncio.to_thread(store.session, digest)
         if not session:
             return _error(401, "unauthorized")
+        if not phone and request.method == "POST" and path == "/v1/connections" and not query:
+            body = await _json(request, 64 * 1024)
+            await asyncio.to_thread(connection_log.save, session["device_id"], body)
+            return Response(status_code=204, headers=NO_STORE)
         if phone:
             if request.method == "POST":
                 if request.headers.getlist("x-sm-device") != [session["device_id"]]:
@@ -546,6 +554,7 @@ def application(bind: Settings) -> Router:
             with suppress(Exception):
                 if response.status_code != 200:
                     timing.changed = None  # A late refusal must not reveal the age of a project event.
+                response.headers["X-Sm-Version"] = release
                 response.headers["Server-Timing"] = timing.header()
             return response
 

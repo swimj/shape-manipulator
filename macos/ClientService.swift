@@ -76,12 +76,13 @@ private final class DirectRequests: NSObject, URLSessionTaskDelegate {
                 end: ContinuousClock.Instant = .now) {
         guard let log else { return }
         let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Server-Timing")
+        let version = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Sm-Version")
         let mini = MiniTiming(header)
         if kind == .snapshot, let age = mini?.age {
             WorkObservation.current?.received(age: age, transfer: ticket.link?.transfer ?? 0, at: end)
         }
         Task { @MainActor in
-            log.request(stream, kind, reason, start: start, end: end, ticket: ticket, mini: mini, waiting: waiting)
+            log.request(stream, kind, reason, start: start, end: end, ticket: ticket, mini: mini, waiting: waiting, version: version)
         }
     }
 
@@ -161,15 +162,39 @@ final class ClientService: Sendable {
         self.endpoint = endpoint
         self.token = token
         self.log = log
+        session = URLSession(configuration: Self.configuration())
+    }
+
+    private static func configuration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 30 // Older minis ping every ten seconds.
-        session = URLSession(configuration: config)
+        return config
     }
 
     func stop() { session.invalidateAndCancel() }
+
+    static func uploadSession() -> URLSession {
+        let config = configuration()
+        config.networkServiceType = .background
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }
+
+    func uploadConnections(_ data: Data, using uploads: URLSession) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        do {
+            var request = try authorized(["connections"])
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = data
+            let delegate = DirectRequests(nil, .action, .other)
+            let (_, reply) = try await uploads.data(for: request, delegate: delegate)
+            return (reply as? HTTPURLResponse)?.statusCode == 204
+        } catch { return false }
+    }
 
     private enum Operation { case health, pair, projects, read, updates, chat }
 
@@ -885,6 +910,7 @@ final class ReadTransport: ObservableObject {
     func select(_ host: String, account: ServiceAccount) {
         revision += 1
         if account.enabled { connectionLog.resetEvidence() }
+        connectionLog.disconnect()
         client?.stop()
         client = nil
         opening?.cancel()
@@ -955,6 +981,9 @@ final class ReadTransport: ObservableObject {
         guard self.opening == opening, problem == nil else { throw CancellationError() }
         do {
             let new = try result.get()
+            if client == nil, account.verified(selected), let mini = account.miniID, let device = account.deviceID {
+                connectionLog.connect(new, mini: mini, device: device)
+            }
             client = new
             return new
         } catch {
@@ -980,6 +1009,7 @@ final class ReadTransport: ObservableObject {
         revision += 1
         client = nil
         opening = nil
+        connectionLog.disconnect()
         service.stop()
         chatChanged.send()
     }

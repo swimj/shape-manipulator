@@ -2,3 +2,9 @@
 purpose = "Report the commits running in the project server, client service and hosted Chief"
 when = "Check whether merged work is live or before suggesting an sm release or upgrade"
 url = "http://127.0.0.1:8738/diagnostics/deployment"
+
+[connections]
+purpose = "Compare paired Mac request timings by device, app and service version"
+when = "Investigate lag using setup, approximate network (includes setup), mini time and missing samples"
+url = "http://127.0.0.1:8738/diagnostics/connections"
+params = { start = "Inclusive mini receipt Unix seconds, defaults to one hour before end", end = "Exclusive mini receipt Unix seconds, defaults to now. Maximum span 21 days", mode = "summary (default) or raw", offset = "Use next_offset with the same start and end" }

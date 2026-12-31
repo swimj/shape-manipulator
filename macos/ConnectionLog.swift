@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import os
 
@@ -168,12 +169,18 @@ final class ConnectionLog: ObservableObject {
 
     func request(_ stream: Stream, _ kind: Event, _ reason: ConnectionReason,
                  start: ContinuousClock.Instant, end: ContinuousClock.Instant,
-                 ticket: RequestTicket, mini: MiniTiming?, waiting: Bool) {
+                 ticket: RequestTicket, mini: MiniTiming?, waiting: Bool, version: String? = nil) {
         let elapsed = start.duration(to: end)
         let total = Int64(elapsed / .milliseconds(1))
         let timing = RequestTiming(link: ticket.link, mini: mini)
         if stream == .read { fastRead = reason == .ok && elapsed < .seconds(2) ? end : nil }
-        record(stream, kind, reason, milliseconds: total, timing: timing, ticket: stream == .stream ? ticket : nil)
+        let paired = start >= selectedAt && kind != .health && kind != .pair
+        let service = version.flatMap { value in
+            value.range(of: #"\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z"#, options: .regularExpression) == nil ? nil : value
+        }
+        if paired, let service { lastService = service }
+        record(stream, kind, reason, milliseconds: total, timing: timing, ticket: stream == .stream ? ticket : nil,
+               upload: paired, version: service ?? "unknown")
         guard waiting, start >= resetAt, reason == .ok, let hint = timing.hint(total: total) else { return }
         slowHint = hint
         expiry?.cancel()
@@ -194,6 +201,119 @@ final class ConnectionLog: ObservableObject {
               let event = next.events.first(where: { $0.actor != "human:app" }),
               event.seq > previous.through_seq, let age = observation.age() else { return }
         record(.work, .change, .ok, milliseconds: age)
+    }
+
+    // All spool I/O runs on the history writer. Only a bounded chunk is
+    // rewritten as requests finish, even after days without connectivity.
+    private struct Sample: Codable {
+        let id: UUID
+        let app, service: String
+        var dropped: Int
+        let entry: Entry
+    }
+
+    private struct Spool {
+        let directory: URL
+        let capacity: Int
+
+        func files() throws -> [URL] {
+            guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" && Int($0.deletingPathExtension().lastPathComponent) != nil }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }
+
+        func read(_ file: URL) throws -> [Sample] {
+            try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file))
+        }
+
+        func append(_ sample: Sample) throws {
+            let chunks = try files()
+            var rows = try chunks.last.map(read) ?? []
+            if let tail = chunks.last, rows.count < 64 {
+                rows.append(sample)
+                try writePrivate(JSONEncoder().encode(rows), to: tail)
+                return
+            }
+            let last = chunks.last.flatMap { Int($0.deletingPathExtension().lastPathComponent) } ?? 0
+            let file = directory.appending(path: String(format: "%016lld.json", last + 1))
+            var next = sample
+            if chunks.count >= capacity, let oldest = chunks.first {
+                next.dropped = try read(oldest).reduce(0) { min(Int(Int32.max), $0 + $1.dropped + 1) }
+                try FileManager.default.removeItem(at: oldest)
+            }
+            try writePrivate(JSONEncoder().encode([next]), to: file)
+        }
+
+        func batch() throws -> (URL, UUID, Data)? {
+            guard let first = try files().first else { return nil }
+            let rows = try read(first)
+            guard let last = rows.last else { return nil }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .custom { date, encoder in
+                var value = encoder.singleValueContainer()
+                try value.encode(Int64(date.timeIntervalSince1970 * 1000))
+            }
+            return (first, last.id, try encoder.encode(["rows": rows]))
+        }
+
+        func acknowledge(_ file: URL, through id: UUID) throws {
+            // The tail may have grown or the chunk may have been evicted.
+            let rows = try read(file)
+            guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+            let remaining = rows.dropFirst(index + 1)
+            if remaining.isEmpty {
+                try FileManager.default.removeItem(at: file)
+            } else {
+                try writePrivate(JSONEncoder().encode(Array(remaining)), to: file)
+            }
+        }
+    }
+
+    private var spool: Spool?
+    private var uploading: Task<Void, Never>?
+    private var selectedAt = ContinuousClock.now
+    private var lastService = "unknown"
+    private let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+
+    func disconnect() {
+        uploading?.cancel()
+        uploading = nil
+        spool = nil
+        lastService = "unknown"
+    }
+
+    func connect(_ client: ClientService, mini: String, device: String, interval: Duration = .seconds(180), capacity: Int = 64) {
+        disconnect()
+        selectedAt = .now
+        let key = SHA256.hash(data: Data("\(mini):\(device)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let pending = Spool(directory: url.deletingLastPathComponent().appending(path: key), capacity: capacity)
+        spool = pending
+        uploading = Task.detached(priority: .background) { [weak client, queue] in
+            // Only this task invalidates its session, after any in-flight call returns.
+            let session = ClientService.uploadSession()
+            defer { session.invalidateAndCancel() }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let client else { return }
+                await Self.drain(pending, on: queue, to: client, using: session)
+            }
+        }
+    }
+
+    deinit { uploading?.cancel() }
+
+    nonisolated private static func drain(_ spool: Spool, on queue: DispatchQueue, to client: ClientService, using session: URLSession) async {
+        while !Task.isCancelled {
+            let batch = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: try? spool.batch()) }
+            }
+            guard let (file, id, data) = batch, await client.uploadConnections(data, using: session) else { return }
+            let removed = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: (try? spool.acknowledge(file, through: id)) != nil) }
+            }
+            if !removed { return }
+        }
     }
 
     private let url: URL
@@ -236,10 +356,15 @@ final class ConnectionLog: ObservableObject {
 
     fileprivate func record(_ stream: Stream, _ event: Event, _ reason: ConnectionReason,
                             since: ContinuousClock.Instant? = nil, milliseconds: Int64? = nil,
-                            progress: Progress? = nil, timing: RequestTiming? = nil, ticket: RequestTicket? = nil) {
+                            progress: Progress? = nil, timing: RequestTiming? = nil, ticket: RequestTicket? = nil,
+                            upload: Bool = true, version: String? = nil) {
         entries.append(Entry(time: Date(), stream: stream, event: event, reason: reason,
                              seconds: since?.duration(to: .now).components.seconds,
                              milliseconds: milliseconds, progress: progress, timing: timing, ticket: ticket))
+        if upload, let spool, let entry = entries.last {
+            let sample = Sample(id: UUID(), app: appVersion, service: version ?? lastService, dropped: 0, entry: entry)
+            queue.async { try? spool.append(sample) }
+        }
         if entries.count > Self.limit { entries.removeFirst() }
         persist()
     }

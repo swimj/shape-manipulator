@@ -546,3 +546,47 @@ def test_offline_delivery_expiry_and_crash_recovery(tmp_path):
         assert not db.events(kinds=["packet_go"])
     for name in ("requests", "deliveries", "swift.log", "server.log"):
         assert issued["token"] not in (tmp_path / name).read_text()
+
+
+def test_connection_upload(tmp_path):
+    from shape_manipulator import connection_log
+
+    port = free_port()
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    pairing = registry.exchange(registry.pair("Disposable Mac"))
+    faults = """
+        if scope["path"] == "/v1/connections":
+            if not Path("unsupported").exists():
+                Path("unsupported").touch()
+                return await Response(status_code=405)(scope, receive, send)
+            if not Path("uploading").exists():
+                Path("uploading").touch()
+                while not Path("resume").exists():
+                    await asyncio.sleep(.02)
+                async def discard(message):
+                    pass
+                await serve(scope, receive, discard)
+                return await Response(status_code=502)(scope, receive, send)
+"""
+    script = SERVER.replace('        if scope["path"] == "/v1/pair"', faults + '        if scope["path"] == "/v1/pair"')
+    with running(tmp_path, script), swift_client(tmp_path, "client_connections.swift") as (app, send, wait):
+        send(f"http://127.0.0.1:{port}")
+        send(registry.mini_id)
+        send(pairing["device_id"])
+        send(pairing["token"])
+        wait("read")
+        (tmp_path / "resume").touch()
+        for _ in range(200):
+            if not list((tmp_path / "Connections").glob("*/*.json")):
+                break
+            time.sleep(.05)
+        else:
+            pytest.fail("Pending connection samples did not drain")
+        send()
+        assert app.wait(timeout=10) == 0
+    rows = connection_log.report({})["rows"]
+    assert sum(r["requests"] for r in rows) == 66
+    assert sum(r["dropped"] for r in rows) == 64
+    assert {r["device"] for r in rows} == {pairing["device_id"]}
+    assert len(rows) == 2 and any(r["service"] == "unknown" and r["requests"] == 65 for r in rows)
