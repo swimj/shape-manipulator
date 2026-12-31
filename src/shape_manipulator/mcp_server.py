@@ -219,6 +219,24 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         data = await running.snapshot(cfg.instance_dir or core.instance_dir, commit)
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
+    @mcp.custom_route("/diagnostics/connections", methods=["GET"])
+    async def connections(request: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        from .connection_log import report
+
+        if (request.headers.getlist("host") != [f"127.0.0.1:{cfg.port}"]
+                or "origin" in request.headers or "sec-fetch-site" in request.headers):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        params = request.query_params
+        try:
+            if len(params.multi_items()) != len(params):
+                raise ValueError
+            data = await asyncio.to_thread(report, dict(params))
+        except ValueError:
+            return JSONResponse({"error": "invalid_parameters"}, status_code=400)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
     return mcp
 
 
