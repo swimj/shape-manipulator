@@ -702,7 +702,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
     # Reserved for the main chief.
     reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get", "research_thread_servers",
-              "candidate_list", "arc_get", "pr_land_preview", "deployment_status"}
+              "candidate_list", "arc_get", "pr_land_preview", "deployment_status", "notes_read"}
     reads -= {"service_logs", "service_status"}  # No managed service.
     reads -= {"diagnostic_list", "diagnostic_call"}
     reads -= {"project_list", "project_history"}
