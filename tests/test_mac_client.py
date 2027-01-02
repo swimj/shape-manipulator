@@ -265,6 +265,7 @@ def test_service_reads_and_resume(tmp_path):
             wait("config")
             cursor = registry.projects()["cursor"]
         add_notice(beta, "q-2")
+        (alpha.instance_dir / "config.toml").touch()  # Replay includes an equal-sequence change.
         with running(tmp_path):
             wait("stopped")
             # Force retention loss and replace an instance with a *higher*

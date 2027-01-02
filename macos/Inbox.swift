@@ -418,7 +418,9 @@ final class InboxModel: ObservableObject {
 
     // A change that arrives during a page read may have committed after that
     // read's transaction began. Coalesce a burst into one *subsequent* fetch.
-    func changed(_ connection: Connection) {
+    func changed(_ connection: Connection, catchingUp: Bool = false) {
+        // Summarize missed arrivals on return without interrupting a page.
+        if catchingUp { sessions[connection] = nil }
         if fetching[connection] != nil { pending.insert(connection) }
         else { refresh(connection) }
     }

@@ -12,8 +12,7 @@ struct RetryThrottle {
     }
 }
 
-// A checkpoint is a durable work list. Every stream open (including after a
-// crash) refreshes *all* listed projects from their own archives. A stream ID
+// On launch refresh every listed project from its own archive. A stream ID
 // can therefore be saved before a slow view or notice page finishes.
 struct UpdateCheckpoint: Codable {
     var list: ProjectList
@@ -33,10 +32,11 @@ struct UpdateCheckpoint: Codable {
         return false
     }
 
-    mutating func reconcile(_ incoming: ProjectList, baseline: Bool) throws -> Batch {
+    mutating func reconcile(_ incoming: ProjectList, baseline: Bool, replayed: Set<String>? = nil) throws -> Batch {
         guard incoming.valid else { throw ClientError.incompatible }
         var positions = Dictionary(uniqueKeysWithValues: list.projects.map { ($0.project, $0) })
         var resets = Set<String>()
+        var changed = Set<String>()
         for var next in incoming.projects {
             let name = next.project
             guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { throw ClientError.incompatible }
@@ -49,11 +49,14 @@ struct UpdateCheckpoint: Codable {
             if needsReset(next, replacing: positions[name]) { resets.insert(name) }
             if let id = next.history_id { histories[name] = id }
             next.reset = nil
+            if replayed?.contains(name) != false || positions[name] != next || resets.contains(name) {
+                changed.insert(name)
+            }
             positions[name] = next
         }
         let names = baseline ? incoming.names : positions.keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
         list = ProjectList(cursor: incoming.cursor, projects: names.compactMap { positions[$0] })
-        return Batch(names: names, changed: Set(incoming.names).intersection(names), resets: resets, baseline: baseline)
+        return Batch(names: names, changed: changed, resets: resets, baseline: baseline)
     }
 }
 
@@ -74,6 +77,9 @@ final class ClientUpdates {
     // durable checkpoint, which never advances past an unapplied reset.
     private var replayCursor: String?
     private var replayResets = Set<String>()
+    // nil requires a full refresh. On warm resumes keep even equal-sequence
+    // changes (e.g. settings edits) across interrupted replay attempts.
+    private var replayChanges: Set<String>?
     private var inlineBaseline = false
     private var backoff = 1
     private var retry: Task<Void, Never>?
@@ -185,7 +191,7 @@ final class ClientUpdates {
     private func apply(_ incoming: ProjectList, baseline: Bool) async throws {
         try Task.checkCancellation()
         var next = checkpoint
-        var batch = try next.reconcile(incoming, baseline: baseline)
+        var batch = try next.reconcile(incoming, baseline: baseline, replayed: baseline ? replayChanges : nil)
         for position in incoming.projects {
             // Replay can include a reset the selected read has already applied.
             if let id = readAhead[position.project], id == position.history_id {
@@ -205,7 +211,7 @@ final class ClientUpdates {
         if baseline || changedList { store.save(SavedRead(batch.names), as: .projects, for: root) }
         contact(true)
         inbox.keep(Set(batch.names.map(connection)))
-        for name in batch.changed { inbox.changed(connection(name)) }
+        for name in batch.changed { inbox.changed(connection(name), catchingUp: baseline) }
         updated(batch)
     }
 
@@ -217,6 +223,7 @@ final class ClientUpdates {
         try await apply(list, baseline: true)
         replayCursor = nil
         replayResets.removeAll()
+        replayChanges = []
     }
 
     private func connect(_ service: ClientService, reload: Bool) async throws {
@@ -266,6 +273,7 @@ final class ClientUpdates {
             let changes = ProjectList(cursor: event.id, projects: projects)
             if replay, let target {
                 guard changes.valid else { throw ClientError.incompatible }
+                self.replayChanges?.formUnion(changes.names)
                 for position in projects where position.reset == true {
                     self.replayResets.insert(position.project)
                 }
@@ -291,7 +299,13 @@ final class ClientUpdates {
 
     func sleep() { trace.close(.sleep) }
 
-    func refreshViews() {
+    func refreshViews(connected: Bool) {
+        guard connected else {
+            // The window missed batches while closed. Catch up on the next open.
+            replayChanges = nil
+            retryNow()
+            return
+        }
         let names = checkpoint.list.names
         updated(.init(names: names, changed: Set(names), resets: [], baseline: true))
     }
@@ -299,6 +313,7 @@ final class ClientUpdates {
     func follow() async {
         defer { trace.close(.cancelled) }
         inlineBaseline = false
+        replayChanges = nil
         var reload = checkpoint.list.cursor.isEmpty
         while !Task.isCancelled, transport.active {
             connecting()
@@ -309,6 +324,7 @@ final class ClientUpdates {
                 } catch is Reload {
                     trace.failed(.reload)
                     replayCursor = nil
+                    replayChanges = nil
                     reload = true
                     continue
                 } catch let reason as ClientError where reason.stopsService {
@@ -319,7 +335,7 @@ final class ClientUpdates {
             } catch {
                 guard !Task.isCancelled else { return }
                 reload = checkpoint.list.cursor.isEmpty
-                inbox.stop()
+                if !transport.active { inbox.stop() }
                 contact(false)
                 let reason = ConnectionReason(transport.problem ?? error)
                 if trace.madeProgress { backoff = 1 }

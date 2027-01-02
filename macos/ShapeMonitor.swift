@@ -219,12 +219,10 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         if let updates {
             // The stream outlives the workspace. Bring a reopened window up
             // to date without disconnecting the Inbox.
-            if connected {
-                Task { @MainActor [weak self] in
-                    guard self?.updates === updates, self?.connected == true else { return }
-                    updates.refreshViews()
-                }
-            } else { updates.retryNow() }
+            Task { @MainActor [weak self] in
+                guard let self, self.updates === updates else { return }
+                updates.refreshViews(connected: self.connected)
+            }
             return
         }
         poll()
@@ -724,7 +722,10 @@ private struct Overview: View {
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
             sleeping = true
-            if service { refreshes.cancel() }
+            if service {
+                refreshes.cancel()
+                serviceBackground = PendingSnapshots()
+            }
             snapshots.invalidate()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
@@ -846,7 +847,8 @@ private struct Overview: View {
     }
 
     private var nextBackground: BackgroundSnapshot? {
-        if service { return transport.active && monitor.delivering ? serviceBackground.next : nil }
+        // The task ID owns the download. Stream retries must leave it stable.
+        if service { return transport.active && !sleeping ? serviceBackground.next : nil }
         return snapshots.nextBackground(for: connection, projects: discovered ?? [], interval: .seconds(refreshInterval.rawValue))
     }
 
