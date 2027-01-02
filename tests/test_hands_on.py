@@ -235,3 +235,16 @@ def test_no_arc_and_existing_approvals(tmp_path):
         c.packet_decide(CHIEF, second["handle"], "go")
         assert len(c.status(CHIEF)["hands_on"]["active"]) == 2
         assert not store.verify()
+
+
+def test_replacement_reuses_attention_and_returns_saved_idea(core):
+    saved = add(core, "send")
+    now = add(core, "pick")
+    old = core.packet_propose(SHAPER, "Earlier", "S", "Do both", [saved, now], "Small", early_reason="Ready")
+    first = propose(core, now, execution="attached", supersedes=old["id"])
+    item = core.item_get(CHIEF, saved)
+    assert (item["state"], item["place"]) == ("saved", "send")
+    second = propose(core, now, execution="attached", supersedes=first["id"])
+    assert core.arc_get(CHIEF)["hands_on"]["pending"][0]["handle"] == second["handle"]
+    core.packet_decide(CHIEF, second["id"], "no_go")
+    assert core.arc_get(CHIEF)["hands_on"]["pending"][0]["handle"] == first["handle"]

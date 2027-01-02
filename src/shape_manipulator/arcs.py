@@ -77,14 +77,14 @@ def capture(db: sqlite3.Connection, place: str | None = None) -> dict:
     return placement(plan, place)
 
 
-def pacing(db: sqlite3.Connection, limit: int | str) -> dict:
+def pacing(db: sqlite3.Connection, limit: int | str, *, excluding: str | None = None) -> dict:
     """One attention budget per active arc. A proposal reserves its place until a decision."""
     active = [{"start_seq": seq, "title": short(title)}
               for seq, title in db.execute("SELECT seq, title FROM hands_on_sessions ORDER BY seq")]
     pending = []
     for handle, title, state in db.execute(f"""
-        SELECT handle, substr(title,1,121), state FROM packets WHERE {PACED_PACKET} ORDER BY created_seq
-    """):
+        SELECT handle, substr(title,1,121), state FROM packets WHERE {PACED_PACKET} AND id IS NOT ? ORDER BY created_seq
+    """, (excluding,)):
         group = pending if state in ("proposed", "discuss") else active
         group.append({"handle": handle, "title": short(title), "state": state})
     return {"limit": limit, "active": active, "pending": pending,

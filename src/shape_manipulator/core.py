@@ -74,7 +74,7 @@ LESSONS_BY_STATE = """
     WHERE i.state = ? ORDER BY i.seq
 """
 JSON_COLUMNS = {"handback", "additions", "evidence", "referenced_by", "restack_job", "check_fix", "landing", "implementer", "refs", "labels", "item_ids",
-                "wiki_refs", "source_seqs", "completion", "wiki_delta"}
+                "moved_item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
     "id", "handle", "title", "state", "execution", "joined", "merge_policy", "implementer",
@@ -679,6 +679,7 @@ class Core:
         fields = "*"
         if current:
             fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, route_wait, pr_conflicting, check_fix, restack_job, landing,
+                supersedes, replaced_by, moved_item_ids,
                 worktree, thread_id, handback, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
                 {", ".join(SHELF_FIELDS)},
                 {replies.stage_sql()} AS reply_stage"""
@@ -693,6 +694,7 @@ class Core:
 
     def _parent_id(self, ref: str, packet_id: str) -> str:
         parent = self._packet(ref)
+        _require(not parent["replaced_by"], "Cannot build on a replaced proposal")
         ancestors = self.store.query_one("""
             WITH RECURSIVE ancestors(id) AS (
                 SELECT ? UNION SELECT p.builds_on FROM packets p JOIN ancestors ON p.id = ancestors.id
@@ -721,7 +723,8 @@ class Core:
         return [self._item(i) for i in item_ids]
 
     def _check_packet_items(self, item_ids: list[str], execution: str, partial_item_ids: list[str] | None,
-                            *, existing: list[str] | None = None, early_reason: str | None = None) -> list[dict]:
+                            *, existing: list[str] | None = None, replacing: str | None = None,
+                            early_reason: str | None = None) -> list[dict]:
         """Validate the requested links under the write lock and return only new members."""
         items = self._check_items(item_ids) if item_ids or existing is None else []
         if partial_item_ids is not None:
@@ -738,23 +741,25 @@ class Core:
             _require(early_reason is None, "early_reason requires a saved idea")
         for item in items:
             _require(not item["split_completed_seq"], f"item {item['id']} is already complete")
-            if item["state"] in ("open", "held", "saved"):
-                if item["last_partial_merge_seq"] and item["id"] not in (partial_item_ids or []):
-                    raise HandleError(f"item {item['id']} has merged work. Include it in partial_item_ids "
-                                      "for every remaining part, including the last.")
-                continue
             if item["state"] == "in_packet":
-                # MIN is NULL with no live links, 0 if any one covers the whole item.
+                # Ignore only the retiring link. Other live parts still require sharing.
                 live = self.store.query_one(f"""
-                    SELECT min(l.partial), max(p.state='shelved') FROM item_packets l JOIN packets p ON p.id = l.packet_id
+                    SELECT min(l.partial) FILTER (WHERE p.id IS NOT ?), max(p.state='shelved'), max(p.id IS ?)
+                    FROM item_packets l JOIN packets p ON p.id = l.packet_id
                     WHERE l.item_id = ? AND p.state IN ({_placeholders(LIVE_PACKET_STATES)})
-                """, (item["id"], *LIVE_PACKET_STATES))
+                """, (replacing, replacing, item["id"], *LIVE_PACKET_STATES))
                 _require(not live[1], f"item {item['id']} belongs to shelved work")
                 if item["id"] in (partial_item_ids or []) and live[0] == 1:
                     continue
-                raise HandleError(f"item {item['id']} is in_packet. Sharing requires a live packet and "
-                                  "partial_item_ids on this packet and every live packet covering the item.")
-            raise HandleError(f"items must be open/held. {item['id']} is {item['state']}")
+                _require(live[2] and live[0] is None,
+                         f"item {item['id']} is in_packet. Sharing requires a live packet and "
+                         "partial_item_ids on this packet and every live packet covering the item.")
+            elif item["state"] not in ("open", "held", "saved"):
+                raise HandleError(f"items must be open/held. {item['id']} is {item['state']}")
+            if item["last_partial_merge_seq"] and item["id"] not in (partial_item_ids or []):
+                raise HandleError(f"item {item['id']} has merged work. Include it in partial_item_ids "
+                                  "for every remaining part, including the last.")
+
         if execution == "handoff":
             labelled = [i["id"] for i in items if "attached" in i["labels"]]
             _require(not labelled, f'Items labelled "attached" cannot join a hand-off ({", ".join(labelled)}). '
@@ -803,7 +808,8 @@ class Core:
     def _summary(self, p: dict[str, Any], cfg: Config | None = None) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
-            "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
+            "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree",
+            "supersedes", "replaced_by", "moved_item_ids", "builds_on",
             "implementer", "model", "reasoning_effort", "service_tier", "settings_wait",
             "feedback_question", "feedback_outcome", "feedback_reply", "check_fix", "landing",
         )
@@ -820,7 +826,8 @@ class Core:
         if p["state"] == "shelved":
             entry.update({k: p[k] for k in (*SHELF_FIELDS, "pr_url", "pr_state")})
             return _preview(entry, "title", "shelve_reason")
-        for key in ("settings_wait", "urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
+        for key in ("supersedes", "replaced_by", "moved_item_ids",
+                    "settings_wait", "urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
                     "failure", "feedback_question", "feedback_outcome", "restack_attention", "pr_conflicting"):
             if p.get(key):
                 entry[key] = p[key]
@@ -1911,7 +1918,7 @@ class Core:
     def _current_packet(self, p: dict) -> dict:
         state = p["state"]
         entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
-        for key in ("settings_wait", "guide_warning"):
+        for key in ("settings_wait", "guide_warning", "supersedes", "replaced_by", "moved_item_ids"):
             if p.get(key):
                 entry[key] = p[key]
         entry.update(self._review(p))
@@ -2043,7 +2050,12 @@ class Core:
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload, ts=utc_iso(self.clock()))
             state = self._packet(p["id"])["state"]
-        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
+            result = {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
+            if decision == "no_go" and p["supersedes"]:
+                old = self._packet(p["supersedes"])
+                if old["updated_seq"] == ev.seq:
+                    result.update(restored=old["handle"], moved_item_ids=old["moved_item_ids"])
+        return result
 
     @handle("chief", writes=True)
     def packet_settings(self, caller: Caller, id: str, implementer: dict[str, str]) -> dict[str, Any]:
@@ -2665,7 +2677,8 @@ class Core:
         except (OSError, ValueError) as exc:
             raise HandleError(str(exc)) from exc
 
-    def _check_attention(self, members: list[dict], *, attached: bool = False, early: bool = False) -> bool:
+    def _check_attention(self, members: list[dict], *, attached: bool = False, early: bool = False,
+                         replacing: str | None = None) -> bool:
         """Recheck new demands on Justin even when the shaping snapshot is stale."""
         if not attached and not any(i["hands_on"] or "attached" in i["labels"] for i in members):
             return False
@@ -2674,9 +2687,24 @@ class Core:
         _require(not early, "Only hands-off work can be proposed early. Wait for Justin to start it.")
         if not all(i["start_now"] for i in members):
             limit = self._settings().policy["max_hands_on"]
-            _require(arcs.pacing(self.store.conn, limit)["may_propose"],
+            _require(arcs.pacing(self.store.conn, limit, excluding=replacing)["may_propose"],
                      "Hands-on work is full. Use item_attention(hands_on=true) to save open ideas quietly.")
         return True
+
+    def _replacement_target(self, ref: str) -> tuple[str, str | None]:
+        """Resolve under the write lock. Only undecided work has a state to restore."""
+        old = self._packet(ref)
+        _require(not old["replaced_by"], "This proposal has already been replaced")
+        if old["state"] == "abandoned":
+            return old["id"], None
+        _require(old["state"] in DECISIONS["go"][1] and not old["run_started_at"],
+                 f"Packet {old['handle']} is {old['state']}. Only an undecided proposal "
+                 "or an abandoned packet can be replaced.")
+        _require(not old["go_on_clear"], "Cannot replace an urgent request with a conditional go")
+        child = self.store.query_one(f"SELECT handle FROM packets WHERE builds_on=? AND {OPEN_PACKET}", (old["id"],))
+        if child:
+            raise HandleError(f"Packet {child[0]} builds on {old['handle']}. Resolve that dependency first.")
+        return old["id"], old["state"]
 
     @handle("shaper", writes=True)
     def packet_propose(
@@ -2705,24 +2733,30 @@ class Core:
             self._check_implementer({"reasoning_effort": effort})
         packet_id = new_id("pkt")
         with self.store.transaction():
-            members = self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason)
-            paced = self._check_attention(members, attached=execution == "attached", early=bool(early_reason))
+            prior_state = None
+            if supersedes is not None:
+                supersedes, prior_state = self._replacement_target(supersedes)
+            replacing = supersedes if prior_state else None
+            parent = self._parent_id(builds_on, packet_id) if builds_on is not None else None
+            _require(not replacing or parent != replacing, "A replacement cannot build on the proposal it replaces")
+            members = self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason,
+                                               replacing=replacing)
+            paced = self._check_attention(members, attached=execution == "attached", early=bool(early_reason),
+                                          replacing=replacing)
             if early_reason:
                 _require(builds_on is None or self._packet(builds_on)["state"] == "merged",
                          "An early proposal cannot depend on unfinished work")
                 rationale += f"\n\nWhy now: {early_reason}"
             holds.observe(self.store, utc_iso(self.clock()))
             awaiting = self._awaiting_count()
+            if prior_state in AWAITING_DECISION_STATES:
+                awaiting -= 1
             limit = cfg.policy["max_pending_proposals"]
             _require(
                 cfg.may_propose(awaiting),
                 f"{awaiting} packets already await a decision (max_pending_proposals={limit}); "
                 "revise a fitting pending packet, open a tension, hold or subsume",
             )
-            if supersedes is not None:
-                previous = self._packet(supersedes)
-                _require(previous["state"] == "abandoned", "supersedes must name an abandoned packet")
-                supersedes = previous["id"]
             handle = self._new_handle(packet_id)
             ev = self.store.append(
                 "packet_proposed",
@@ -2741,7 +2775,8 @@ class Core:
                     **({"hands_on": True} if paced and execution == "handoff" else {}),
                     "implementer": {"reasoning_effort": effort},
                     "supersedes": supersedes,
-                    "builds_on": self._parent_id(builds_on, packet_id) if builds_on is not None else None,
+                    **({"replaces_state": prior_state} if prior_state else {}),
+                    "builds_on": parent,
                 },
             )
         return {"id": packet_id, "handle": handle, "seq": ev.seq}
