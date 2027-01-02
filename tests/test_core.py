@@ -1028,12 +1028,93 @@ def test_abandon_reopens_items_and_replacement_needs_a_decision(core, stop):
     assert core.packet_get(CHIEF, revised)["supersedes"] == pid
     assert [p["id"] for p in core.status(CHIEF)["awaiting_decision"]] == [revised]
     assert core.packet_get(CHIEF, pid)["failure"] == reason
+    core.packet_decide(CHIEF, revised, "no_go")
+    assert core.packet_get(CHIEF, pid)["state"] == "abandoned"
 
 
-def test_proposal_can_only_supersede_an_abandoned_packet(core):
+@pytest.mark.parametrize("decision", [None, "discuss", "defer"])
+def test_replace_and_restore_proposal(core, decision):
+    keep, release, extra = [core.intake_add(CHIEF, t)["id"] for t in ("keep", "release", "extra")]
+    old = propose(core, [keep, release], body_md="Original brief")
+    if decision:
+        core.packet_decide(CHIEF, old, decision, "Original note")
+    before = core.packet_get(CHIEF, old)
+    core.policy["max_pending_proposals"] = 1
+    new = propose(core, [keep, extra], supersedes=before["handle"])
+    assert core.packet_get(CHIEF, new)["supersedes"] == old
+    assert core.packet_get(CHIEF, old)["replaced_by"] == new
+    assert [p["id"] for p in core.status(CHIEF)["awaiting_decision"]] == [new]
+    with pytest.raises(HandleError, match="abandoned"):
+        core.packet_decide(CHIEF, old, "go")
+    assert core.item_get(CHIEF, release)["state"] == "open"
+    assert core.item_get(CHIEF, keep)["packet_id"] == new
+    core.packet_decide(CHIEF, new, "discuss")
+    core.packet_decide(CHIEF, new, "defer")
+    assert core.packet_get(CHIEF, old)["state"] == "abandoned"
+    result = core.packet_decide(CHIEF, new, "no_go")
+    assert result["restored"] == before["handle"]
+    restored = core.packet_get(CHIEF, old)
+    for key in ("state", "discussion_owner", "body_md", "decision_note", "item_ids"):
+        assert restored[key] == before[key]
+    with pytest.raises(HandleError, match="changed"):
+        core.packet_decide(CHIEF, old, "go", seen_through=before["updated_seq"])
+    assert core.item_get(CHIEF, extra)["state"] == "open"
+    assert all(core.item_get(CHIEF, i)["packet_id"] == old for i in [keep, release])
+    assert core.store.verify() == []
+
+
+def test_replacement_respects_split_siblings_and_restores_whole_coverage(core):
+    item = core.intake_add(CHIEF, "Export")["id"]
+    old = propose(core, [item])
+    new = propose(core, [item], supersedes=old, partial_item_ids=[item])
+    core.packet_decide(CHIEF, new, "no_go")
+    core.packet_decide(CHIEF, old, "go")
+    core.store.append("packet_merged", actor="harvester", subject=old)
+    assert core.item_get(CHIEF, item)["state"] == "in_packet"
+
+    shared = core.intake_add(CHIEF, "Import")["id"]
+    left, right = [propose(core, [shared], partial_item_ids=[shared]) for _ in range(2)]
+    with pytest.raises(HandleError, match="partial_item_ids"):
+        propose(core, [shared], supersedes=left)
+    new = propose(core, [shared], supersedes=left, partial_item_ids=[shared])
+    core.packet_decide(CHIEF, new, "no_go")
+    assert [l["packet_id"] for l in core.item_get(CHIEF, shared)["packet_links"]
+            if l["retired_seq"] is None] == [left, right]
+
+
+def test_restoration_leaves_reassigned_idea_with_new_owner(core):
+    a, b = [core.intake_add(CHIEF, t)["id"] for t in ("one", "two")]
+    old = propose(core, [a, b])
+    new = propose(core, [a], supersedes=old)
+    owner = propose(core, [b])
+    assert core.packet_decide(CHIEF, new, "no_go")["moved_item_ids"] == [b]
+    assert core.packet_get(CHIEF, old)["item_ids"] == [a]
+    core.packet_decide(CHIEF, old, "go")
+    assert core.item_get(CHIEF, b)["packet_id"] == owner
+    assert core.store.verify() == []
+
+
+def test_replacement_protects_dependencies_and_conditional_go(core):
+    a, b = [core.intake_add(CHIEF, t)["id"] for t in ("one", "two")]
+    old = propose(core, [a])
+    propose(core, [b], builds_on=old)
+    urgent = core.fast_track(CHIEF, "Export now", "Export", "S", "Export notes.")["packet_id"]
+    seq = core.store.max_seq()
+    for ref, error in [(old, "builds on"), (urgent, "conditional go")]:
+        with pytest.raises(HandleError, match=error):
+            propose(core, [a], supersedes=ref)
+    assert core.store.max_seq() == seq
+
+
+@pytest.mark.parametrize(("event", "state"), [(None, "approved"), ("run_started", "running"),
+                                             ("packet_shelved", "shelved")])
+def test_replacement_protects_decided_work(core, event, state):
     pid = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     item = core.intake_add(CHIEF, "b")["id"]
-    for ref, error in [(pid, "abandoned packet"), ("bad-ref", "no packet")]:
+    core.packet_decide(CHIEF, pid, "go")
+    if event:
+        core.store.append(event, actor="test", subject=pid)
+    for ref, error in [(pid, state), ("bad-ref", "no packet")]:
         with pytest.raises(HandleError, match=error):
             propose(core, [item], supersedes=ref)
     assert core.item_get(CHIEF, item)["state"] == "open"

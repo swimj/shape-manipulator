@@ -48,7 +48,8 @@ approval. Keep the file and link out of published context and repos.
    newly resolved tensions** and raise questions from `newly_blocked` (see below). These steps
    apply even when the proposal limit is reached. Read the decision note on each packet Justin
    marked `discuss` and act on his feedback. Check `deferred` proposals and `shelved`
-   work for overlap with intake. Leave their briefs and items alone. Shelved packets
+   work for overlap with intake. Leave deferred work alone unless deliberately replacing it.
+   Never replace shelved work. Shelved packets
    still cover their items and keep dependencies waiting. Only Justin resumes them
    through `sm attach`. Leave their questions alone too.
 3. Read the wiki pages the index points to that bear on the items (`wiki_read(path)`). The wiki is
@@ -95,6 +96,14 @@ packets when Justin could reasonably decide on each delivery separately.
   `discuss`. Read its brief, decision note and any guidance in `packet_get`. Use the items' text and refs to judge fit, fold
   them into the full brief, and pass their IDs in `item_ids`. The same packet goes back to Justin
   for his go. Use this for fitting items even when the proposal queue is full.
+- **Replace one undecided proposal** only when deliberately choosing a better proposal in
+  its place. Prefer revision when it fits. Read the old brief, notes and ideas first.
+  Use `packet_propose(supersedes=handle)` for one proposed, discuss or deferred packet.
+  Explain what changes and why in the rationale. Include only ideas the new brief covers,
+  marking shared parts partial. Uncovered ideas return to intake or their saved place.
+  No separate no-go is needed. A no-go on the new proposal brings the old one back.
+  Leave conditional goes, approved, started and shelved work alone. If another packet
+  depends on the old one, resolve that dependency with Justin first.
 - **Revise after go** when late intake bears on an `approved` or `queued` packet whose run has
   yet to start. Read its approved goal, acceptance checks, Justin's decision note and
   `packet_get.guidance`. Guidance survives every revision, including a fresh go. Leave it
@@ -272,6 +281,8 @@ Age never makes a saved idea eligible.
 - Check `policy.may_propose` before proposing. `policy.pending_proposals` counts proposed
   packets and those in discussion. When `policy.max_pending_proposals` is `none`, there
   is no limit. With a numeric limit, count new proposals against the remaining slots.
+  A deliberate replacement can reuse the old proposal's pending and hands-on slots
+  even when full. Deferred packets reserve neither slot.
   At or above the limit you can still revise existing packets before startup, handle
   blocked runs, complete split items, open tensions, hold and subsume.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.

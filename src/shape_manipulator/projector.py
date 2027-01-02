@@ -176,7 +176,10 @@ CREATE TABLE IF NOT EXISTS packets (
     item_ids      TEXT NOT NULL,         -- JSON list
     wiki_refs     TEXT NOT NULL,         -- JSON list
     rationale     TEXT NOT NULL,
-    supersedes    TEXT,                  -- id of the abandoned packet this proposal replaces
+    supersedes    TEXT,                  -- packet this proposal replaces
+    replaced_by   TEXT,                  -- current replacement of an undecided proposal
+    replaced_from TEXT,                  -- restorable state until the replacement gets a go
+    moved_item_ids TEXT,
     builds_on     TEXT,                  -- parent packet id
     owned_branch  TEXT,                  -- remote PR branch created by dispatch
     owned_remote  TEXT,                  -- fingerprint of the single origin push URL
@@ -407,7 +410,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 63
+INDEX_VERSION = 64
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
@@ -586,7 +589,7 @@ def _refresh_packet_items(conn: sqlite3.Connection, e: Event) -> None:
     for item_id, state, packet_id, completed_seq in members:
         links = conn.execute("""
             SELECT l.packet_id, p.state, l.partial, l.retired_seq FROM item_packets l JOIN packets p ON p.id = l.packet_id
-            WHERE l.item_id = ? ORDER BY l.created_seq DESC
+            WHERE l.item_id = ? ORDER BY l.retired_seq IS NULL DESC, l.created_seq DESC
         """, (item_id,)).fetchall()
         latest, status, partial, _ = links[0]
         # Even a past attempt can become live again if Justin recovers a failed run.
@@ -949,6 +952,11 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
         conn.execute("UPDATE packets SET hands_on=1 WHERE id=?", (e.subject,))
     _packet_route(conn, e)
     _link_items(conn, e, item_ids)
+    # Only new events with an explicit prior state retire an undecided packet.
+    # Preserve notes, discussion ownership and guidance for a possible no-go.
+    if p.get("replaces_state") in ("proposed", "discuss", "deferred"):
+        old = replace(e, subject=_str(p.get("supersedes")))
+        _set_packet(conn, old, state="abandoned", replaced_by=e.subject, replaced_from=p["replaces_state"])
 
 
 @_on("packet_revised", "packet_revised_after_go", "packet_reproposed_after_go")
@@ -1206,6 +1214,8 @@ def _item_subsumed(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_go")
 def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
     _packet_route(conn, e)
+    conn.execute("""UPDATE packets SET replaced_from=NULL
+                    WHERE id=(SELECT supersedes FROM packets WHERE id=?) AND replaced_by=?""", (e.subject, e.subject))
     _set_packet(conn, e, state="approved", approved_seq=e.seq, queue_seq=None, queue_front=0,
                 decision_note=_str(e.payload.get("note")) or None)
     if e.payload.get("execution") in EXECUTIONS:
@@ -1284,6 +1294,29 @@ def _packet_deferral(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_no_go")
 def _packet_no_go(conn: sqlite3.Connection, e: Event) -> None:
+    old = conn.execute("""SELECT p.id, p.item_ids, p.replaced_from, n.created_seq
+        FROM packets n JOIN packets p ON p.id=n.supersedes
+        WHERE n.id=? AND p.replaced_by=n.id AND p.replaced_from IS NOT NULL""", (e.subject,)).fetchone()
+    if old:
+        pid, members, state, since = old
+        # Keep existing split siblings. A later delivery or final disposition
+        # takes precedence over bringing the original membership back.
+        moved = [r[0] for r in conn.execute(f"""
+            SELECT i.id FROM items i JOIN item_packets l ON i.id=l.item_id
+            WHERE l.packet_id=? AND (i.state IN ('subsumed','dropped') OR i.split_completed_seq IS NOT NULL
+              OR EXISTS (SELECT 1 FROM item_packets x JOIN packets p ON p.id=x.packet_id
+                         WHERE x.item_id=i.id AND x.packet_id!=? AND x.created_seq>?
+                         AND (p.state IN {LIVE_PACKET_STATES} OR p.state='merged')))
+            ORDER BY i.created_seq""", (pid, e.subject, since))]
+        for item in moved:
+            conn.execute("DELETE FROM item_packets WHERE packet_id=? AND item_id=?", (pid, item))
+        conn.execute("UPDATE item_packets SET retired_seq=NULL WHERE packet_id=?", (pid,))
+        conn.execute("""UPDATE item_packets SET retired_seq=? WHERE packet_id=? AND item_id IN
+                        (SELECT item_id FROM item_packets WHERE packet_id=?)""", (e.seq, e.subject, pid))
+        restored = replace(e, subject=pid)
+        _set_packet(conn, restored, state=state, replaced_by=None, replaced_from=None,
+                    item_ids=_json([i for i in json.loads(members) if i not in moved]), moved_item_ids=_json(moved))
+        _restore_guidance(conn, restored)
     _set_packet(conn, e, state="rejected", decision_note=_str(e.payload.get("note")) or None)
 
 

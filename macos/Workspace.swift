@@ -38,7 +38,7 @@ struct ProjectViewState {
     func selectedPacket(in snapshot: Snapshot) -> Packet? {
         guard let packetID else { return nil }
         if let packet = snapshot.packets.first(where: { $0.id == packetID }) { return packet }
-        if let rejected = snapshot.selected_rejection, rejected.id == packetID, ["rejected", "dismissed"].contains(rejected.state) {
+        if let rejected = snapshot.selected_rejection, rejected.id == packetID, ["rejected", "dismissed", "abandoned"].contains(rejected.state) {
             return rejected
         }
         return archivedSource

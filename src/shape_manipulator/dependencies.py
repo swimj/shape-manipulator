@@ -22,6 +22,31 @@ PACKETS_WITH_PARENT = f"""(
 )"""
 
 
+def replacement_notes(db: sqlite3.Connection, packets: list[dict]) -> None:
+    """Add plain-text context to packet pages without changing briefs or decision notes."""
+    if not packets or db.execute("PRAGMA user_version").fetchone()[0] < 64:
+        return
+    by_id = {p["id"]: p for p in packets}
+    for pid, prior, successor, moved in db.execute("""
+        SELECT p.id, a.handle || ' · ' || a.title, b.handle || ' · ' || b.title,
+               (SELECT group_concat(substr(text,1,120), ', ') FROM items
+                WHERE id IN (SELECT value FROM json_each(p.moved_item_ids)))
+        FROM packets p LEFT JOIN packets a ON a.id=p.supersedes
+                       LEFT JOIN packets b ON b.id=p.replaced_by
+        WHERE p.id IN (SELECT value FROM json_each(?))
+          AND (p.supersedes IS NOT NULL OR p.replaced_by IS NOT NULL OR p.moved_item_ids IS NOT NULL)
+    """, (json.dumps(list(by_id)),)):
+        notes = []
+        if prior:
+            notes.append(("Proposed to replace " if by_id[pid]["state"] == "rejected" else "Replaces ") + prior)
+        if successor:
+            notes.append("Replaced by " + successor)
+        if moved:
+            notes.append("Restored without ideas that moved on: " + moved)
+        if notes:
+            by_id[pid]["replacement_note"] = "\n".join(notes)
+
+
 def _handoff_order(query, handoffs: dict[str, sqlite3.Row]) -> list[str]:
     """Promote ordinary hand-offs by parent rank, preserving sibling order."""
     parents = {p["builds_on"] for p in handoffs.values() if p["builds_on"]}

@@ -301,7 +301,8 @@ class Store:
             # Every producer uses this path. Freeze elapsed deadlines before the
             # outcome changes its evidence, and newly resolved waits immediately
             # afterwards. Replay only projects the resulting events.
-            check_holds = kind in holds.RESOLUTION_EVENTS and conn.execute(
+            check_holds = (kind in holds.RESOLUTION_EVENTS or
+                           (kind == "packet_proposed" and "replaces_state" in payload)) and conn.execute(
                 "SELECT 1 FROM hold_prerequisites LIMIT 1").fetchone() is not None
             if check_holds and conn.execute("SELECT 1 FROM items WHERE revisit_due_seq IS NULL"
                                            " AND revisit_at <= ? LIMIT 1", (ts,)).fetchone():

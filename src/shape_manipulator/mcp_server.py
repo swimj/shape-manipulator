@@ -734,6 +734,7 @@ def registered_tools() -> list[Tool]:
     async def packet_get(ctx: Context, id: str, full: bool = False,
                          after: int | str = 0, view: str = "full") -> dict[str, Any]:
         """Read by id or handle. Use view="current" for progress, reply_queued and merge outcome.
+        Check supersedes and replaced_by for replacements and moved_item_ids for ideas omitted on restoration.
         The default view="full" includes the brief, question, worktree, partial_item_ids, amendments,
         guidance, steers and pr_feedback history. Chief and research see item previews in this view.
         Use item_get for one or full=true in the default view for all item text, refs and packet_links.
@@ -756,6 +757,7 @@ def registered_tools() -> list[Tool]:
         implementer: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Record Justin's explicit decision. Use go or no_go on a proposed, discuss or deferred packet.
+        A no_go on a replacement restores the undecided predecessor and reports moved_item_ids.
         Use discuss on a proposed or deferred packet.
         Use defer to park a proposed or discuss packet unchanged. Use undefer to bring it back as proposed.
         id: the packet's handle as he said it, or its full id; matched exactly, never guessed.
@@ -971,7 +973,10 @@ def registered_tools() -> list[Tool]:
         Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
         Use shaper_context.effort_guide. Give a specific reason in rationale for effort other than medium.
         Set builds_on to the handle or id of a packet whose code this one needs.
-        For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
+        Prefer packet_revise when it fits. To deliberately replace one proposed, discuss or deferred
+        packet, pass its handle or id in supersedes and explain why in rationale. Keep only covered
+        items. A no-go restores the original. Conditional goes and packets with dependents are protected.
+        supersedes also accepts an abandoned packet as before. [shaper]"""
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
             rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
@@ -980,7 +985,8 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def packet_abandon(ctx: Context, id: str, reason: str) -> dict[str, Any]:
-        """Abandon a blocked or failed packet. Items with another live part stay in_packet. Explain how Justin's
+        """Abandon only blocked or failed work. For undecided replacements use packet_propose with supersedes.
+        Items with another live part stay in_packet. Explain how Justin's
         recorded answer changes the brief or rules out the work done. [shaper]"""
         return await call(ctx, "packet_abandon", id=id, reason=reason)
 
