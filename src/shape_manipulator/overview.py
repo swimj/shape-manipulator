@@ -11,7 +11,7 @@ from . import conflicts, landing, replies, upgrade_pending
 from .activity import recent_activity
 from .config import Config
 from .core import DECISIONS, LESSONS_BY_STATE, PacketChanged, _rows, can_prioritize, feedback_stage
-from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks, queue_front_field
+from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks, queue_front_field, replacement_notes
 from .projector import NEEDS_YOU, OPEN_PACKET
 from .restack import rebase_advice, rebase_refusal, stopped_rebase
 from .steering import PACKET_GUIDANCE, RECENT_STEERS
@@ -442,14 +442,19 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet
             # No-go removes a proposal from Work. Keep the open page readable
             # without returning the rejected backlog to every client.
             if selected_packet:
-                rejected = db.execute("""
+                replaced = " OR replaced_by IS NOT NULL" if index_version >= 64 else ""
+                rejected = db.execute(f"""
                     SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note
-                    FROM packets WHERE id=? AND state='rejected'
+                    FROM packets WHERE id=? AND (state='rejected'{replaced})
                 """, (selected_packet,)).fetchone()
                 if rejected:
                     result["selected_rejection"] = dict(rejected)
         else:
             result.update(_wiki_data(db))
+        pages = list(result["packets"])
+        if "selected_rejection" in result:
+            pages.append(result["selected_rejection"])
+        replacement_notes(db, pages)
         if revisions_after is not None:
             result["packet_revisions"] = rows("""
                 SELECT e.seq,e.ts,e.kind,e.subject,p.handle,p.title FROM events e

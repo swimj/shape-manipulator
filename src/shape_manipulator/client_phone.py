@@ -18,7 +18,7 @@ from starlette.responses import Response
 from . import chief_events, config, handins, inspection, replies
 from .client_store import phone_hash
 from .core import DECISIONS, _rows
-from .dependencies import PACKETS_WITH_PARENT, ordered_packets, queue_front_field
+from .dependencies import PACKETS_WITH_PARENT, ordered_packets, queue_front_field, replacement_notes
 from .projector import OPEN_PACKET
 from .store import open_reader
 
@@ -119,6 +119,7 @@ def _packet(db: sqlite3.Connection, packet: str) -> dict | None:
     if not row:
         return None
     data = dict(row)
+    replacement_notes(db, [data])
     if not data.get("shelved_at"):
         data.pop("shelved_at", None)
         data.pop("shelve_reason", None)

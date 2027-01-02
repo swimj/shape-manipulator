@@ -702,3 +702,23 @@ def test_replaced_project_cannot_replay_a_lost_receipt_as_new_work(mini, app):
             empty.append("sync_due", actor="clock", subject="")
         assert app.post(DECIDE, json=data).json() == {"error": "receipt_missing"}
         assert not empty.events(kinds=["packet_go"])
+
+
+def test_replacement_invalidates_offline_go_and_connects_packet_pages(mini, app):
+    from shape_manipulator import client_phone
+    from shape_manipulator.core import Caller, Core
+
+    cfg, _ = mini
+    with closing(Store(cfg.db_path)) as db:
+        core = Core(db)
+        item = core.intake_add(Caller.for_role("chief"), "Better approach")["id"]
+        queued = decision(db.max_seq())
+        new = core.packet_propose(Caller.for_role("shaper", "run_test"), "Better", "S", "Build it",
+                                  [item], "Simpler", supersedes="pkt_open")
+        assert app.post(DECIDE, json=queued).json() == {"error": "stale_packet"}
+        snap = app.get("projects/alpha/snapshot?selected_packet=pkt_open").json()
+        assert new["handle"] in snap["selected_rejection"]["replacement_note"]
+        page = next(p for p in snap["packets"] if p["id"] == new["id"])
+        assert page["replacement_note"].startswith("Replaces ")
+        assert client_phone.read(cfg, "packets/pkt_open")["replacement_note"].startswith("Replaced by ")
+        assert db.verify() == []

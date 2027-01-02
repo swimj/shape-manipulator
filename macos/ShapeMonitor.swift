@@ -1918,6 +1918,7 @@ private struct PacketDetail: View {
             VStack(alignment: .leading, spacing: 12) {
                 status
                 if let label = packet.shelvedLabel, let reason = packet.shelve_reason { note(label, reason) }
+                if let replacement = packet.replacement_note { note("Replacement", replacement) }
                 if let decision = packet.decision_note { note("Decision note", decision) }
                 guidance
                 if let issue = packet.reply_issue { note("Needs you", issue) }

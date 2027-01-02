@@ -210,7 +210,7 @@ function packetPage(packet, item) {
   if (packet.state === "blocked" && !packet.question && packet.stop_reason) {
     page.append(el("p", "", packet.stop_reason.replaceAll("_", " ")));
   }
-  const texts = new Set([packet.question, packet.reply_issue, packet.feedback_question, packet.feedback_reply,
+  const texts = new Set([packet.replacement_note, packet.question, packet.reply_issue, packet.feedback_question, packet.feedback_reply,
     packet.check_issue, packet.check_reply, packet.failure, packet.restack_note, packet.review_note, packet.decision_note]);
   for (const text of texts) if (text) page.append(el("p", "plain", text));
   if (problem || (item && !packet.actions.length)) page.append(elsewhere());

@@ -240,6 +240,7 @@ struct Packet: Codable, Identifiable {
     var urgent: Int?
     let updated_seq, revised_seq, revision_kept_go: Int?
     var decision_note: String?
+    var replacement_note: String?
     let guidance: [PacketGuidance]?
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
