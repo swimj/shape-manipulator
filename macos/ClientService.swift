@@ -147,7 +147,52 @@ struct ServiceEvent {
     }
 }
 
+// Keep the unmodified wire copy with its token. Saved views and snapshots
+// with local decision effects are never eligible as bases.
+private struct SnapshotBase {
+    let token: String
+    let data: Data
+
+    static func expand(_ data: Data, from previous: SnapshotBase?) throws -> SnapshotBase? {
+        guard var result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = result.removeValue(forKey: "_refresh") as? [String: Any] else { return nil }
+        guard let token = info["token"] as? String,
+              token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil else {
+            throw ClientError.incompatible
+        }
+        if info["base"] != nil {
+            guard let previous, info["base"] as? String == previous.token,
+                  let old = try JSONSerialization.jsonObject(with: previous.data) as? [String: Any],
+                  let history = old["history_id"] as? String, result["history_id"] as? String == history,
+                  let reuse = info["reuse"] as? [String],
+                  let packets = result["packets"] as? [Any], let originals = old["packets"] as? [[String: Any]]
+            else { throw ClientError.incompatible }
+            for key in reuse {
+                guard result[key] == nil, let value = old[key] else { throw ClientError.incompatible }
+                result[key] = value
+            }
+            if reuse.contains("backlog") {
+                guard var items = result["backlog"] as? [[String: Any]],
+                      let ages = info["ages"] as? [Double], items.count == ages.count
+                else { throw ClientError.incompatible }
+                for i in items.indices { items[i]["age_hours"] = ages[i] }
+                result["backlog"] = items
+            }
+            result["packets"] = try packets.map { packet -> Any in
+                if let index = packet as? Int {
+                    guard originals.indices.contains(index) else { throw ClientError.incompatible }
+                    return originals[index]
+                }
+                return packet
+            }
+        }
+        return SnapshotBase(token: token, data: try JSONSerialization.data(withJSONObject: result))
+    }
+}
+
 final class ClientService: Sendable {
+    private let bases = OSAllocatedUnfairLock(initialState: [String: SnapshotBase]())
+
     struct Pairing: Decodable {
         let device_id, token: String
         let mini_id: String?
@@ -293,6 +338,8 @@ final class ClientService: Sendable {
         return request
     }
 
+    private struct InvalidBase: Error {}
+
     func get(_ path: [String], query: [String: String] = [:]) async throws -> Data {
         try await get(path, query: query) { $0 }
     }
@@ -307,6 +354,31 @@ final class ClientService: Sendable {
         case "catalog", "research-catalog": kind = .catalog
         default:
             kind = path.dropFirst(2).first == "handins" ? .handins : ConnectionLog.Event(rawValue: path.last ?? "") ?? .other
+        }
+        if kind == .snapshot, path.count == 3, query["view"] ?? "live" == "live" {
+            let project = path[1]
+            let base = bases.withLock { $0[project] }
+            request.setValue("1", forHTTPHeaderField: "X-Sm-Refresh")
+            request.setValue(base?.token, forHTTPHeaderField: "X-Sm-Base")
+            let waiting = WorkObservation.current?.manual == true
+            do {
+                return try await data(request, for: .read, kind: kind, waiting: waiting) { bytes in
+                    do {
+                        let next = try SnapshotBase.expand(bytes, from: base)
+                        let value = try decode(next?.data ?? bytes)
+                        bases.withLock { $0[project] = next }
+                        return value
+                    } catch {
+                        guard base != nil else { throw error }
+                        throw InvalidBase()
+                    }
+                }
+            } catch is InvalidBase {
+                request.setValue(nil, forHTTPHeaderField: "X-Sm-Refresh")
+                request.setValue(nil, forHTTPHeaderField: "X-Sm-Base")
+                bases.withLock { $0[project] = nil }
+                return try await data(request, for: .read, kind: kind, waiting: waiting, decode: decode)
+            }
         }
         return try await data(request, for: path == ["projects"] ? .projects : .read, kind: kind,
                               waiting: kind == .landing || (kind == .snapshot && WorkObservation.current?.manual == true),

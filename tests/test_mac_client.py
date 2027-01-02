@@ -51,6 +51,8 @@ async def app(scope, receive, send):
         cursor = dict(scope["headers"]).get(b"last-event-id", b"").decode()
         with open("requests", "a") as log:
             print(json.dumps([scope["method"], scope["path"], cursor]), file=log)
+        if scope["path"] == "/v1/projects/alpha/snapshot" and b"x-sm-base" in dict(scope["headers"]):
+            Path("refresh").touch()
         if scope["path"] == "/v1/pair" and not Path("paired-once").exists():
             Path("paired-once").touch()
             return await Response("gateway-test", status_code=502)(scope, receive, send)
@@ -256,6 +258,7 @@ def test_service_reads_and_resume(tmp_path):
             (tmp_path / "old").unlink()
             send(registry.pair("Disposable Mac"))
             wait("seeded")
+            assert (tmp_path / "refresh").exists()
             add_notice(beta, "q-1")
             wait("seen")
             (alpha.instance_dir / "config.toml").touch()
