@@ -443,6 +443,28 @@ the observation or changes files during the read.
 | `settings/catalog` | `sm config --json --catalog` |
 | `settings/research-catalog` | `sm config --json --catalog policy.research_model` |
 
+For project lists and project reads, gzip JSON bodies of at least 1 KiB
+when the client accepts gzip and compression saves bytes. Keep update
+streams and Chief traffic outside this path.
+
+**Compact Work reads.** A native live snapshot with `X-Sm-History: 1`
+can opt in with `X-Sm-Refresh: 1`. The first response includes the full
+snapshot and an opaque `_refresh.token`. Keep the reconstructed server
+copy and token together in memory per connection and project. On the
+next read send that token in `X-Sm-Base`. The mini compares freshly
+redacted contents, including file activity and settings. It keeps only
+the last 128 distinct sets of section and packet fingerprints. An unknown
+base or different project history gives a full read.
+
+For a match, `_refresh.base` echoes the token. Start with the new response,
+copy only the named `_refresh.reuse` sections from the base, and replace
+each integer in `packets` with the packet at that zero-based index in the
+base. For reused backlog, replace each item's `age_hours` in order from
+`_refresh.ages`. Validate the result like any full read. An unchanged read
+still updates freshness. Retry without refresh headers if the base cannot
+be used. Never use an optimistic display or disk cache as the base.
+Older clients omit the opt-in and older services return ordinary snapshots.
+
 Each event-backed read uses its own consistent transaction. Follow the
 [Mac paging rules](#native-mac-client) for notices and merges, with limits
 of 1–500. A page's `through_seq` and the stream's opaque cursor serve
