@@ -1,6 +1,7 @@
 """Time the Mac Work view against an isolated client service. See docs/mac-work-latency.md."""
 
 import asyncio
+import gzip
 import json
 import os
 import platform
@@ -125,9 +126,13 @@ class Link:
         if kind == "updates":
             return await self.stream(req, scope, receive, send)
 
+        compressed = False
+
         async def response(message):
+            nonlocal compressed
             if message["type"] == "http.response.start":
                 assert message["status"] == 200, (kind, message["status"])
+                compressed = dict(message["headers"]).get(b"content-encoding") == b"gzip"
                 req.ready = now()
                 req.down = int(dict(message["headers"])[b"content-length"])
                 req.queue = await self.outbound(req.down, self.loss and kind == "snapshot")
@@ -136,7 +141,7 @@ class Link:
             else:
                 body = message["body"]
                 assert len(body) == req.down
-                data = json.loads(body)
+                data = json.loads(gzip.decompress(body) if compressed else body)
                 req.seq = data.get("through_seq", data.get("seq", 0))
                 if req.lost:
                     message = dict(message, body=b"")
@@ -189,9 +194,9 @@ class Link:
                 wire.cancel()
 
 
-def propose(store, name):
+def propose(store, name, brief="x" * 1024):
     return store.append("packet_proposed", actor="shaper", subject="pkt_" + name,
-                        payload={"handle": name, "title": "Work " + name, "body_md": "x" * 1024}).seq
+                        payload={"handle": name, "title": "Work " + name, "body_md": brief}).seq
 
 
 async def run_trial(binary, directory, mode, i):
@@ -216,8 +221,10 @@ async def run_trial(binary, directory, mode, i):
 
     with (closing(Store(cfg.db_path)) as db, socket.socket() as sock,
           patch.object(client_store.ClientStore, "observe", record), patch.object(agents, "wake_after", lambda *_: None)):
+        # Different prose in each brief so gzip sees realistic redundancy.
+        prose = (ROOT / "docs/spec.md").read_text()
         for j in range(8):
-            propose(db, f"batch{j}")
+            propose(db, f"batch{j}", prose[j * 14500:(j + 1) * 14500])
         sock.bind(("127.0.0.1", 0))
         bind = client_service.Settings(port=sock.getsockname()[1])
         link = Link(client_service.application(bind), mode)

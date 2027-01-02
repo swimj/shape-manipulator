@@ -24,7 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
 from . import (
-    chief_events, client_chat, client_phone, client_timing, client_writes, config, connection_log, handins,
+    chief_events, client_chat, client_phone, client_refresh, client_timing, client_writes, config, connection_log, handins,
     inspection, overview, running, settings_view,
 )
 from .client_push import Push
@@ -161,7 +161,8 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
 
 
 def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False,
-             histories: ClientStore | None = None) -> Response:
+             histories: ClientStore | None = None, encodings: str = "",
+             snapshots: client_refresh.Snapshots | None = None, base: str = "") -> Response:
     # Never resolve prefixes, use the process-wide instance selector or accept a path.
     if name not in config.instances(include_unreadable=True):
         return _error(404, "unknown_project")
@@ -173,6 +174,7 @@ def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False
         bound = histories is not None and (view == "snapshot" or view.startswith("handins/")
                                            or phone and view.startswith("packets/"))
         history = histories.history(name, info) if bound else None
+        live = not phone and view == "snapshot" and query.get("view", "live") == "live"
         data = client_phone.read(cfg, view) if phone else _read(cfg, home, view, query)
         if data is None:
             return _error(404, "not_found")
@@ -181,7 +183,11 @@ def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False
                 return _error(503, "project_unavailable")
             data["history_id"] = history
         # Phone reads already redact the source before formatting Markdown.
-        return JSONResponse(data if phone else inspection.client_public(data, cfg), headers=NO_STORE)
+        if not phone:
+            data = inspection.client_public(data, cfg)
+        if live and history and snapshots:
+            data = snapshots.refresh(name, data, base)
+        return client_refresh.response(data, NO_STORE, encodings)
     except BadQuery:
         return _error(400, "invalid_parameters")
     except (Exception, SystemExit):
@@ -334,6 +340,7 @@ def application(bind: Settings) -> Router:
     observer = _Observer(store)
     # Reserve the default executor for discovery, authentication and stream checks.
     # Catalog probes can start provider processes. Bound them separately.
+    snapshots = client_refresh.Snapshots()
     reads = asyncio.Semaphore(6)
     catalogs = asyncio.Semaphore(2)
     # Only one worker per project, including follow-on work like a restart.
@@ -511,13 +518,15 @@ def application(bind: Settings) -> Router:
             return Response(dumps(body), status_code=status, headers=NO_STORE, media_type="application/json")
         if request.method != "GET":
             return _error(405, "method_not_allowed")
+        encodings = ",".join(request.headers.getlist("accept-encoding"))
         if path in ("/v1/projects", "/v1/updates"):
             if query:
                 return _error(400, "invalid_parameters")
             if not observer.fresh():
                 return _error(503, "unavailable")
             if path == "/v1/projects":
-                return JSONResponse(await _projects(store, session, phone=phone), headers=NO_STORE)
+                projects = await _projects(store, session, phone=phone)
+                return client_refresh.response(projects, NO_STORE, encodings)
             cursors = request.headers.getlist("last-event-id")
             if len(cursors) > 1:
                 return _error(400, "invalid_cursor")
@@ -530,7 +539,12 @@ def application(bind: Settings) -> Router:
             name, view = match.groups()
             async with client_timing.queue(catalogs if view.startswith("settings/") else reads):
                 histories = store if request.headers.get("x-sm-history") == "1" else None
-                result = await client_timing.worker(_project, name, view, dict(query), phone=phone, histories=histories)
+                result = await client_timing.worker(
+                    _project, name, view, dict(query), phone=phone, histories=histories,
+                    encodings=encodings,
+                    snapshots=snapshots if request.headers.get("x-sm-refresh") == "1" else None,
+                    base=request.headers.get("x-sm-base", ""),
+                )
             if not await asyncio.to_thread(store.authorize, digest, touch=False):
                 return _error(401, "unauthorized")
             return result

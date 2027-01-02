@@ -65,7 +65,7 @@ private struct MeasureWork {
         Task { @MainActor in
             await vault.save(token, host: project.host, endpoint: endpoint)
             route.select(project.host, account: account)
-            let overview = Overview(refreshes: refreshes, monitor: monitor, settingsDrafts: .constant([:]))
+            let overview = Overview(refreshes: refreshes, monitor: monitor)
             let host = NSHostingView(rootView: overview)
             window.contentView = host
             host.layoutSubtreeIfNeeded()

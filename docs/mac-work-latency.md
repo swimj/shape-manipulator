@@ -10,6 +10,35 @@ These are loopback simulations. Earlier laptop measurements showed about
 sometimes over a second connecting, versus about 1 ms on the mini. Those
 predate the recovery changes. We have no current overseas timings.
 
+## Live snapshot transfer size
+
+A redacted read of a large working project through the installed service's
+live reader, with a same-length stand-in history ID, gave these JSON body
+sizes. Gzip level 5 measured each section independently, so the columns
+do not sum to the whole response.
+
+| Live content | Raw bytes | Gzip bytes |
+| --- | ---: | ---: |
+| 17 packets | 104,719 | 32,526 |
+| 10 backlog items | 12,433 | 5,425 |
+| 40 events | 7,376 | 1,634 |
+| 25 runs | 4,693 | 934 |
+| PR stacks, tensions, lessons, steers (each empty) | 2 each | 22 each |
+| Whole snapshot including keys and metadata | 129,444 | 39,847 |
+
+Running that sample through the compact response encoder gave **39,912
+bytes on first read** and **501 bytes unchanged**. Adding one simulated
+activity line to the first packet in memory, without advancing the event
+sequence, gave **2,724 bytes** versus 129,519 raw. These exclude HTTP
+headers and transport overhead. Actual sizes depend mostly on which
+packet briefs changed. The mini still builds and redacts a fresh view.
+
+One trial with the larger fixture below, a simulated 300 ms round trip and
+2 Mbit/s, transferred 44,202 bytes for the initial snapshot and 874 for an
+outside proposal. Work laid it out 1.24 s after commit. The two snapshot
+reads after Go totaled 1,293 bytes. This checks the real Swift and HTTP
+path on loopback. Overseas performance remains unmeasured.
+
 ## Outside change to Work
 
 The same benchmark ran on `b2fb0f0` and with the service and Mac changes
@@ -173,8 +202,11 @@ UV_CACHE_DIR="$PWD/dist/uv-cache" uv run --frozen python ops/measure-mac-work.py
 ```
 
 The [runner](../ops/measure-mac-work.py) uses a fresh project with eight
-1 KiB proposals, a disposable device and the real Uvicorn service per trial.
-Worker wakes are disabled. The [driver](../ops/mac-work.swift) runs the
+14,500-character proposals sampled from different parts of the spec, a disposable
+device and the real Uvicorn service per trial.
+The earlier timing tables used eight 1 KiB proposals. The runner now counts
+compressed bytes before decoding responses for timing. Worker wakes are disabled.
+The [driver](../ops/mac-work.swift) runs the
 optimized Swift client with temporary storage, in-memory credentials
 and production timeouts. A shared monotonic clock times the ninth proposal
 from commit and Go from `decide` to hidden SwiftUI layout. Physical display

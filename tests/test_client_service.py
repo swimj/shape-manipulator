@@ -544,10 +544,45 @@ def test_unreadable_directory_and_fresh_activity(mini, monkeypatch):
     with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736/v1/") as client:
         client.headers.update(login(client))
         assert client.get("projects").json()["projects"][0]["status"] == "unavailable"
+        client.headers.update({"X-Sm-Refresh": "1", "X-Sm-History": "1"})
         before = client.get("projects/beta/snapshot").json()
+        client.headers["X-Sm-Base"] = before["_refresh"]["token"]
         activity = {"ts": "2026-12-12T00:00:00Z", "kind": "agent", "text": "Editing"}
         (beta.instance_dir / "runs/run_test.activity.jsonl").write_text(json.dumps(activity) + "\n")
         after = client.get("projects/beta/snapshot").json()
         assert after["through_seq"] == before["through_seq"]
         assert before["packets"][0]["activity"] == []
         assert after["packets"][0]["activity"] == [activity]
+
+
+def test_live_refresh(mini):
+    alpha, _ = mini
+    with closing(Store(alpha.db_path)) as store:
+        store.append("item_added", actor="human:chief", subject="idea", payload={"text": "Review"})
+    with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736/v1/") as client:
+        client.headers.update(login(client))
+        client.headers.update({"X-Sm-History": "1", "Accept-Encoding": "br, gzip;q=0"})
+        path = "projects/alpha/snapshot"
+        legacy = client.get(path)
+        assert "content-encoding" not in legacy.headers and "_refresh" not in legacy.json()
+        client.headers.update({"X-Sm-Refresh": "1", "Accept-Encoding": "br, gzip"})
+        full = client.get(path)
+        assert full.headers["content-encoding"] == "gzip"
+        original = full.json()
+        client.headers["X-Sm-Base"] = original["_refresh"]["token"]
+        same = client.get(path)
+        assert "server-timing" in same.headers and same.headers["cache-control"] == "no-store"
+        assert same.json()["packets"] == list(range(len(original["packets"])))
+        assert "events" not in same.json() and "backlog" not in same.json()
+        assert len(same.json()["_refresh"]["ages"]) == 1
+        selected = client.get(path + "?selected_packet=pkt_closed").json()
+        assert selected["selected_rejection"]["id"] == "pkt_closed"
+        append(alpha)
+        changed = client.get(path).json()
+        assert changed["events"][0]["kind"] == "sync_due" and changed["packets"] == same.json()["packets"]
+        alpha.db_path.rename(alpha.db_path.with_suffix(".old"))
+        Store(alpha.db_path).close()
+        client_service._observe(client_store.ClientStore())
+        reset = client.get(path).json()
+        assert reset["history_id"] != original["history_id"]
+        assert "base" not in reset["_refresh"] and reset["backlog"] == reset["packets"] == []
