@@ -343,6 +343,7 @@ if mode == "silence" {
     }
     try await Task.sleep(for: .seconds(11))
     precondition(connected && chat.ready && drops == 0)
+    precondition(inbox.refreshing(project) && FileManager.default.fileExists(atPath: root.appending(path: "held").path))
     let start = ContinuousClock.now
     try Data().write(to: root.appending(path: "silent"))
     try await until { log.text.contains("chief dropped silent") && log.text.contains("updates dropped silent") }
@@ -350,6 +351,11 @@ if mode == "silence" {
     precondition(log.text.components(separatedBy: "(received events)").count == 3 && !log.showBufferingHint)
     try await until { connected && chat.ready && log.text.contains("updates connected recovered") }
     precondition(drops == 1 && chat.session == sessionID)
+    // No changes during the gap. Let the original page finish, with no
+    // cancellation or second read queued by the matching baseline.
+    try FileManager.default.removeItem(at: root.appending(path: "hold-notices"))
+    try await until { inbox.verified([project]) && !inbox.refreshing(project) }
+    precondition(log.text.components(separatedBy: "read notices ").count == 2)
     chat.detach()
     live.cancel()
     await live.value

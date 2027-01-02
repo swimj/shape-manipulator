@@ -4144,8 +4144,11 @@ stderr, credentials and proxy details out of view. Leave system proxy routing
 and certificate verification intact. Treat an unexpected update stream end as
 missed contact. A 503 with `project_unavailable` remains a project error.
 
-**Service recovery.** Follow the ping interval on each SSE response. The
-update and Chief streams can reconnect on different sides of an upgrade.
+**Service recovery.** Give the update stream its own ephemeral URLSession
+to keep pings from [queueing behind large HTTP/2 reads](mac-work-latency.md#when-a-download-delays-update-pings).
+Close both sessions on sign-out or a change of mini. Follow the ping
+interval on each SSE response. The update and Chief streams can reconnect
+on different sides of an upgrade.
 With the three-second interval, check for incoming bytes each second.
 Allow nine seconds of silence on a quick path. Allow 15 seconds when
 opening took at least 250 ms or the stream has stalled repeatedly. This
@@ -4281,14 +4284,18 @@ reconnects request the baseline in the stream when supported. Verify it
 like the independent list before accepting any changes. If the mini no
 longer sends it, retry with a separate list.
 Resume with the last saved stream ID. While replaying to the current
-baseline keep the last complete batch ID and accumulated reset flags in
-memory across interrupted attempts. On `reload` use a fresh baseline and
-retain any known resets. On relaunch replay from the durable checkpoint.
+baseline keep the last complete batch ID, affected project names and
+accumulated reset flags in memory across interrupted attempts. On `reload`
+use a fresh baseline and retain any known resets. On relaunch replay from
+the durable checkpoint.
 Start the stream's catch-up reads only after reconciling the baseline.
 Wait for a successful SSE response before announcing
 the connection. Each atomic checkpoint in ReadCache contains
-the opaque cursor, history IDs and the full list of projects to refresh on
-every reconnect. Refresh from each view's own saved state. On a reset,
+the opaque cursor, history IDs and the full list of projects. Refresh all
+projects from their own saved state on launch, wake and `reload`. On a warm
+reconnect refresh only projects named in replay (even at equal sequence)
+or with changed positions or resets. Catch up a reopened workspace even
+if it missed changes while closed. On a reset,
 invalidate in-flight reads and clear only that project's snapshot, wiki,
 settings, Merges and Inbox archives before saving the checkpoint. Seed
 its new Inbox silently.
@@ -4311,6 +4318,11 @@ If the check fails, keep the saved copy and time. These checks never
 advance the stream cursor or mark Inbox pages read. Stop on revocation
 or a different mini. A successful snapshot makes the project current
 independently of the stream. Keep grant and receipt checks in force.
+
+Keep pending and in-flight background snapshots and Inbox pages through
+stream drops. Apply valid results even while reconnecting. A read with
+no data for 30 seconds times out and can retry after 15 seconds. A reset,
+sign-out or different mini still invalidates outstanding reads.
 
 Each batch triggers independent Inbox reads and, with the window open,
 snapshot reads for the affected projects. Refresh visible Merges and

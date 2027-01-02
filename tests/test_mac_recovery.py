@@ -44,14 +44,15 @@ async def app(scope, receive, send):
         if path == "snapshot":
             with open("reads", "a") as log:
                 print(scope["path"], file=log)
-            if Path("hold").exists():
-                async def delay(message):
-                    if message.get("body"):
-                        Path("held").touch()
-                        while Path("hold").exists():
-                            await asyncio.sleep(.02)
-                    await send(message)
-                return await serve(scope, receive, delay)
+        hold = Path("hold-notices" if path == "notices" else "hold")
+        if path in {"snapshot", "notices"} and hold.exists():
+            async def delay(message):
+                if message.get("body"):
+                    Path("held").touch()
+                    while hold.exists():
+                        await asyncio.sleep(.02)
+                await send(message)
+            return await serve(scope, receive, delay)
         if path in {"projects", "updates", "attach", "chat"}:
             with open("requests", "a") as log:
                 print(path, file=log)
@@ -175,6 +176,7 @@ def connected(mini, detached, tmp_path, mode):
 
 
 def test_mac_stream_silence(mini, detached, tmp_path):
+    (tmp_path / "hold-notices").touch()
     with connected(mini, detached, tmp_path, "silence") as (_, _, _, app, _, wait):
         wait("recovered")
         assert app.wait(timeout=10) == 0

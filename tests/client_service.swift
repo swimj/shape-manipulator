@@ -306,6 +306,7 @@ try await until { changes.last?.changed == ["alpha"] }
 signal("config")
 try await until { !disconnected.isEmpty && inbox.verified([a, b]) &&
     inbox.items(for: [b]).contains { $0.notice.line.contains("q-2") } }
+precondition(changes.last?.baseline == true && changes.last?.changed == ["alpha", "beta"])
 precondition(!inbox.items(for: [b]).contains { $0.id == arrival.id } && banners.count == 1)
 live.cancel()
 await live.value

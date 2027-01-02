@@ -200,6 +200,8 @@ final class ClientService: Sendable {
 
     private let endpoint: ServiceEndpoint
     private let session: URLSession
+    // Keep update pings off the HTTP/2 connection carrying large reads.
+    private let updateSession: URLSession
     private let token: String
     private let log: ConnectionLog?
 
@@ -208,6 +210,7 @@ final class ClientService: Sendable {
         self.token = token
         self.log = log
         session = URLSession(configuration: Self.configuration())
+        updateSession = URLSession(configuration: Self.configuration())
     }
 
     private static func configuration() -> URLSessionConfiguration {
@@ -219,7 +222,10 @@ final class ClientService: Sendable {
         return config
     }
 
-    func stop() { session.invalidateAndCancel() }
+    func stop() {
+        updateSession.invalidateAndCancel()
+        session.invalidateAndCancel()
+    }
 
     static func uploadSession() -> URLSession {
         let config = configuration()
@@ -536,18 +542,20 @@ final class ClientService: Sendable {
                 receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         try Task.checkCancellation()
         trace.requesting()
-        let open = DirectRequests(log, .stream, request.httpMethod == "POST" ? .attach : .updates)
+        let attaching = request.httpMethod == "POST"
+        let streamSession = attaching ? session : updateSession
+        let open = DirectRequests(log, .stream, attaching ? .attach : .updates)
         let start = open.start
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
-        do { (bytes, response) = try await session.bytes(for: request, delegate: open) }
+        do { (bytes, response) = try await streamSession.bytes(for: request, delegate: open) }
         catch {
             open.finish(Task.isCancelled ? .cancelled : ConnectionReason(error), nil)
             throw error
         }
         defer { bytes.task.cancel() }
         do {
-            if request.httpMethod == "POST", (response as? HTTPURLResponse)?.statusCode != 200 {
+            if attaching, (response as? HTTPURLResponse)?.statusCode != 200 {
                 var body = Data()
                 for try await byte in bytes {
                     guard body.count < 4096 else { break }

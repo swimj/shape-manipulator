@@ -39,6 +39,47 @@ outside proposal. Work laid it out 1.24 s after commit. The two snapshot
 reads after Go totaled 1,293 bytes. This checks the real Swift and HTTP
 path on loopback. Overseas performance remains unmeasured.
 
+## When a download delays update pings
+
+In a separate loopback experiment, the Mac received no update bytes for
+16 seconds while the service kept sending pings every three seconds.
+HTTP/2 put those pings behind a compressed snapshot already queued on
+the same TCP connection. The Mac dropped the stream twice and cancelled
+both the snapshot and the pending Inbox page each time.
+
+| One 65-second trial per build | Shared session (`df0192d`) | Separate update session |
+| --- | ---: | ---: |
+| Update stream drops | 2 | 0 |
+| Cancelled snapshot / notice reads | 2 / 2 | 0 / 0 |
+| Background snapshots started / saved | 3 / 0 | 1 / 1 |
+| Background Inbox pages started / applied | 3 / 0 | 1 / 1 |
+
+The ordinary runner below uses HTTP/1.1. For this experiment a temporary
+variant ran the same Swift Work driver against the service on Hypercorn
+with HTTP/2 and a disposable loopback TLS certificate pinned in the probe.
+Keep the selected project small and put the eight large proposals in a
+second project (about 44,290 compressed bytes). Delay requests by 300 ms
+and that project's notice reply by another 600 ms so it queues behind the
+snapshot. Forward encrypted replies in order per socket, sharing one
+1,800 byte/s limit in turns of up to 400 bytes after connection setup.
+Count requests and ping sends at the service, cancellations and stream
+drops in the client, and successful snapshot saves and final Inbox pages
+in the models.
+
+The original requests all used one client port. With a 654-byte snapshot
+instead, that build had no drops in 40 seconds. Changing only the update
+session gave updates their own port and eliminated drops over 42 seconds
+at the original payload and shared bandwidth. This explains the simulated
+silence. The overseas connection's queueing and protocol are unverified.
+
+With the full fix, suppressing pings on the first stream forced a drop
+mid-transfer. Work and Inbox used the original reads after about 27 seconds
+without reissuing either one. At 1,150 bytes/s the snapshot still saved
+after 42 seconds. The notice request received no data for 30 seconds,
+timed out and succeeded on retry. In a separate stall test at 3,200 bytes/s,
+both responses stopped after 100 bytes. Both timed out after 30 seconds,
+retried 15 seconds later and succeeded.
+
 ## Outside change to Work
 
 The same benchmark ran on `b2fb0f0` and with the service and Mac changes
